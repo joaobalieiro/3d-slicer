@@ -5,7 +5,6 @@
 *.slo
 *.lo
 *.o
-*.obj
 
 # Precompiled Headers
 *.gch
@@ -66,3 +65,15 @@ vcpkg_installed/
 # test output & cache
 Testing/
 .cache/
+
+# Build directories
+/build/
+/out/
+
+# Local configurations
+/.vscode/
+CMakeUserPresets.json
+
+# CMake generated files
+CMakeCache.txt
+CMakeFiles/
