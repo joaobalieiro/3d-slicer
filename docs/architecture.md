@@ -16,6 +16,7 @@ designed as independent components.
 | app | Application initialization and lifecycle |
 | core | Independent domain logic |
 | core/math | Mathematical and geometric operations |
+| core/geometry | Indexed triangular mesh representation |
 | ui | Graphical user interface and OpenGL viewport |
 | render | OpenGL shaders, buffers and rendering |
 | tests | Automated tests |
@@ -138,6 +139,34 @@ Future mathematical and geometric operations include:
 - Axis-aligned bounding boxes.
 - Geometric intersections.
 - Barycentric coordinates.
+
+### Indexed Mesh Representation
+
+The geometry module represents triangular surface
+meshes using separate vertex and face containers.
+
+Each vertex stores three double-precision coordinates
+in the local coordinate system, measured in millimeters.
+
+Each triangular face contains three vertex indices.
+
+The mesh preserves the original vertex positions,
+duplicate coordinates and face winding.
+
+Non-finite coordinates and out-of-range vertex
+indices are rejected during insertion.
+
+Geometric degeneracy is preserved for subsequent
+diagnostics. Structural validity does not imply
+geometric or topological validity.
+
+Mesh storage is independent of Qt and OpenGL.
+
+The mesh provides read-only access to its internal
+containers and controlled insertion methods.
+
+Storage complexity is O(V + F), where V is the
+number of vertices and F is the number of faces.
 
 ## 9. Numerical Precision
 

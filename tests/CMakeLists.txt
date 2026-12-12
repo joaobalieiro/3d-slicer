@@ -13,3 +13,16 @@ add_test(
     NAME vector_tests
     COMMAND vector_tests
 )
+
+add_executable(mesh_tests
+    test_mesh.cpp
+)
+
+target_link_libraries(mesh_tests PRIVATE
+    slicer_core
+)
+
+add_test(
+    NAME mesh_tests
+    COMMAND mesh_tests
+)

@@ -3,6 +3,8 @@
 add_library(slicer_core STATIC
     math/Vector.hpp
     math/Vector.cpp
+    geometry/Mesh.hpp
+    geometry/Mesh.cpp
 )
 
 # Expose core headers to dependent targets, allowing the application
