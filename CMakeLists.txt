@@ -10,14 +10,18 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+# Generate compile_commands.json so VS Code IntelliSense can
+# access the compiler flags and external library include paths.
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+# Allow the mathematical core and tests to run in environments
+# without Qt, including future automated testing pipelines.
 option(SLICER_BUILD_GUI "Build the graphical application" ON)
 
-# Mathematical core
 add_subdirectory(src/core)
 
-# Graphical application
+# Qt dependencies are restricted to graphical builds,
+# preserving the independence of the mathematical core.
 if(SLICER_BUILD_GUI)
 
     find_package(Qt6 REQUIRED COMPONENTS Widgets)
@@ -39,7 +43,8 @@ if(SLICER_BUILD_GUI)
 
 endif()
 
-# Automated tests
+# CTest provides the BUILD_TESTING option, allowing tests
+# to be enabled independently of the graphical application.
 include(CTest)
 
 if(BUILD_TESTING)

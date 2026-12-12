@@ -1,8 +1,12 @@
+# Independent static library containing mathematical operations
+# and domain logic, without Qt or OpenGL dependencies.
 add_library(slicer_core STATIC
     math/Vector.hpp
     math/Vector.cpp
 )
 
+# Expose core headers to dependent targets, allowing the application
+# and unit tests to share the same mathematical implementation.
 target_include_directories(slicer_core PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
 )
