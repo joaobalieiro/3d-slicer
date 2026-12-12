@@ -91,3 +91,17 @@ add_test(
     NAME render_mesh_tests
     COMMAND render_mesh_tests
 )
+
+add_executable(stl_reader_tests
+    test_stl_reader.cpp
+)
+
+target_link_libraries(stl_reader_tests PRIVATE
+    slicer_io
+    slicer_render_data
+)
+
+add_test(
+    NAME stl_reader_tests
+    COMMAND stl_reader_tests
+)

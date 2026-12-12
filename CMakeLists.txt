@@ -19,6 +19,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 option(SLICER_BUILD_GUI "Build the graphical application" ON)
 
 add_subdirectory(src/core)
+add_subdirectory(src/io)
 add_subdirectory(src/render)
 
 # Qt dependencies are restricted to graphical builds,

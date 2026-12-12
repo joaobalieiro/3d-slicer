@@ -1,0 +1,15 @@
+# Independent mesh import library.
+# File readers must not depend on Qt or OpenGL.
+
+add_library(slicer_io STATIC
+    StlReader.hpp
+    StlReader.cpp
+)
+
+target_include_directories(slicer_io PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/..
+)
+
+target_link_libraries(slicer_io PUBLIC
+    slicer_core
+)

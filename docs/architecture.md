@@ -17,6 +17,7 @@ designed as independent components.
 | core | Independent domain logic |
 | core/math | Vector and matrix operations |
 | core/geometry | Indexed meshes, primitives, geometric analysis and topology |
+| io | ASCII and binary STL mesh import |
 | ui | Graphical user interface and OpenGL viewport |
 | render | CPU-side attribute preparation and OpenGL rendering |
 | tests | Automated tests |
@@ -65,11 +66,187 @@ projection with a viewport-dependent aspect ratio.
 Non-uniform model scaling will require an appropriate
 inverse-transpose normal transformation.
 
+### Mesh Import
+
+The io module provides file-based mesh import
+independently of the graphical application.
+
+The StlReader module supports ASCII and binary STL
+representations through the readStl function.
+
+The public import interface accepts a
+std::filesystem::path and returns a StlImportResult.
+
+The import result contains:
+
+- An indexed triangular Mesh.
+- The detected STL representation.
+- The number of binary triangle records with
+  nonzero attribute fields.
+
+#### Format Detection
+
+Binary STL uses an 80-byte header, a 4-byte
+triangle count and 50 bytes per triangle.
+
+The expected file size is:
+
+    B = 84 + 50 * F
+
+The expected size is calculated using unsigned
+64-bit arithmetic to prevent 32-bit overflow.
+
+Binary size matching takes priority over the ASCII
+solid keyword because binary headers may also
+begin with solid.
+
+If the binary size does not match, the reader
+checks for a compatible ASCII header.
+
+The selected parser validates the complete file.
+Parser errors do not trigger automatic format
+reinterpretation.
+
+#### ASCII STL
+
+The ASCII parser supports a single solid block
+containing triangular facets.
+
+Each facet requires:
+
+- A declared normal vector.
+- An outer loop directive.
+- Exactly three vertex directives.
+- An endloop directive.
+- An endfacet directive.
+
+The parser uses lowercase directives organized
+by line.
+
+Spaces, horizontal tabs, blank lines, LF and CRLF
+line endings are supported.
+
+Solid names are optional and are not used as
+geometric identifiers.
+
+Opening and closing solid names do not need
+to match.
+
+Numeric values are parsed directly into double
+precision using std::from_chars.
+
+Numeric parsing is independent of system locale
+and requires complete token consumption.
+
+UTF-8 byte order marks, non-ASCII characters,
+multiple solid blocks and unexpected trailing
+content are not supported.
+
+#### Binary STL
+
+Binary records are decoded explicitly using
+little-endian byte ordering.
+
+IEEE 754 single-precision coordinates are
+decoded using std::bit_cast and converted
+to double precision.
+
+Triangle records are processed sequentially
+without loading the entire file into memory.
+
+Nonzero attribute fields are counted but their
+contents are not interpreted.
+
+Nonstandard binary color extensions are
+outside the current scope.
+
+#### Exact Vertex Indexing
+
+STL stores independent triangle vertices rather
+than globally indexed mesh connectivity.
+
+Both STL parsers use a common vertex indexer
+to reconstruct shared vertex indices.
+
+Vertices are identified through exact numerical
+equality of their three coordinates.
+
+Positive and negative zero are treated as equal
+when constructing vertex lookup keys.
+
+The original coordinates of the first occurrence
+are preserved.
+
+A hash table maps coordinate keys to mesh indices.
+
+Vertex indices follow deterministic first-occurrence
+ordering.
+
+No approximate coordinate matching, rounding
+or tolerance-based vertex welding is performed.
+
+Exact coordinate matching may connect geometrically
+coincident parts whose original separation cannot
+be recovered from the STL representation.
+
+#### Validation Policy
+
+The import process preserves triangle order,
+face winding, duplicate faces and degenerate
+triangles.
+
+Declared facet normals are validated for finiteness
+but are not stored in the resulting mesh.
+
+Geometric normals are derived from vertex winding.
+
+Non-finite coordinates, malformed records,
+invalid numeric tokens and files containing
+no triangles are rejected.
+
+Invalid or incomplete files do not produce
+partially imported results.
+
+Structural import errors are reported through
+exceptions.
+
+ASCII parsing errors include line numbers.
+Binary record errors include triangle numbers
+when applicable.
+
+Successful import does not establish geometric
+validity, topological validity or printability.
+
+Geometric and topological diagnostics remain
+separate operations.
+
+STL coordinates are interpreted in millimeters
+without automatic unit conversion.
+
+#### Computational Complexity
+
+Let B represent file size, F the number of
+triangles, V the number of unique vertices
+and L the maximum ASCII line length.
+
+Average import time complexity is O(B + F).
+
+Worst-case time complexity is O(B + F^2)
+because vertex indexing uses a hash table.
+
+Total space complexity is O(V + F + L).
+
+Binary record decoding requires constant
+additional buffer space.
+
+Configurable import size limits, performance
+benchmarks and broader exporter compatibility
+will be evaluated when required.
+
 ## 3. Future Modules
 
 | Module | Responsibility |
 |---|---|
-| io | STL and OBJ mesh import |
 | input | Mouse, keyboard and object selection |
 | supports | Support generation and validation |
 | slicing | Geometric slicing and layer generation |
@@ -78,11 +255,19 @@ inverse-transpose normal transformation.
 
 Future modules will be introduced incrementally.
 
+The existing io module will be extended with
+OBJ import and a common mesh loading interface.
+
+Graphical file selection and scene replacement
+will be introduced during application integration.
+
 ## 4. Dependency Rules
 
 - The graphical interface may depend on the core.
-- Tests may depend on the core and CPU-side rendering data.
+- Tests may depend on the core, mesh import and CPU-side rendering data.
 - The core must not depend on Qt or OpenGL.
+- Mesh import may depend on the core.
+- Mesh import must not depend on Qt, OpenGL or rendering modules.
 - CPU-side rendering data may depend on the core.
 - CPU-side rendering data must not depend on Qt or OpenGL.
 - GPU resource management requires a current OpenGL context.
@@ -508,7 +693,13 @@ as a separate static library named slicer_render_data.
 The slicer_render_data target depends on slicer_core
 but does not require Qt or OpenGL.
 
-Both static libraries are available when
+Mesh import is compiled as a separate static
+library named slicer_io.
+
+The slicer_io target depends on slicer_core
+but does not require Qt or OpenGL.
+
+All three static libraries are available when
 SLICER_BUILD_GUI is disabled.
 
 Qt and OpenGL dependencies remain restricted to
@@ -534,7 +725,8 @@ The current test executables are:
 | matrix_tests | Homogeneous matrix transformations | 50 |
 | mesh_primitives_tests | Primitive mesh construction | 28 |
 | render_mesh_tests | CPU-side rendering attributes | 12 |
-| Total | | 278 |
+| stl_reader_tests | ASCII and binary STL import | 59 |
+| Total | | 337 |
 
 Each executable reports individual test results
 and returns a nonzero exit code if any test fails.
@@ -552,6 +744,32 @@ model-view-projection transformation.
 
 CPU-side rendering attribute tests do not require
 a graphical context.
+
+STL import tests generate controlled ASCII and
+binary fixtures in an exclusive temporary directory.
+
+Temporary files are removed through RAII when
+the test directory object is destroyed.
+
+The binary test suite includes manually encoded
+IEEE 754 records to independently validate
+little-endian decoding.
+
+The STL test suite validates:
+
+- Format detection.
+- ASCII syntax and numeric parsing.
+- Binary record decoding.
+- Exact vertex indexing.
+- Preservation of face order and winding.
+- Duplicate and degenerate triangles.
+- Geometry and topology integration.
+- CPU-side rendering attribute compatibility.
+- Binary attribute metadata.
+- Invalid and incomplete files.
+- Filesystem access.
+
+STL tests do not require Qt or OpenGL.
 
 GPU integration is currently validated through
 manual application execution, shader compilation
