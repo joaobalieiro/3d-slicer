@@ -24,7 +24,11 @@ add_subdirectory(src/core)
 # preserving the independence of the mathematical core.
 if(SLICER_BUILD_GUI)
 
-    find_package(Qt6 REQUIRED COMPONENTS Widgets)
+    find_package(Qt6 REQUIRED COMPONENTS
+    Widgets
+    OpenGL
+    OpenGLWidgets
+    )
 
     add_executable(slicer
         src/app/main.cpp
@@ -38,6 +42,8 @@ if(SLICER_BUILD_GUI)
 
     target_link_libraries(slicer PRIVATE
         Qt6::Widgets
+        Qt6::OpenGL
+        Qt6::OpenGLWidgets
         slicer_core
     )
 

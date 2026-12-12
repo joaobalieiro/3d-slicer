@@ -66,14 +66,9 @@ vcpkg_installed/
 Testing/
 .cache/
 
-# Build directories
-/build/
+# Additional build directories
 /out/
 
 # Local configurations
 /.vscode/
 CMakeUserPresets.json
-
-# CMake generated files
-CMakeCache.txt
-CMakeFiles/
