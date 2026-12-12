@@ -16,7 +16,8 @@ designed as independent components.
 | app | Application initialization and lifecycle |
 | core | Independent domain logic |
 | core/math | Mathematical and geometric operations |
-| ui | Graphical user interface |
+| ui | Graphical user interface and OpenGL viewport |
+| render | OpenGL shaders, buffers and rendering |
 | tests | Automated tests |
 | docs | Technical documentation |
 
@@ -25,7 +26,6 @@ designed as independent components.
 | Module | Responsibility |
 |---|---|
 | io | STL and OBJ mesh import |
-| render | OpenGL rendering and camera |
 | input | Mouse, keyboard and object selection |
 | supports | Support generation and validation |
 | slicing | Geometric slicing and layer generation |
@@ -96,30 +96,78 @@ These transformations use homogeneous coordinates.
 
 ## 8. Mathematical Core
 
-The current mathematical core implements:
+The mathematical core implements three-dimensional
+Euclidean vector operations using double precision.
 
-- Three-dimensional vector representation.
-- Dot product.
+### Vector Operations
 
-Future operations include:
+| Function | Operation | Return type |
+|---|---|---|
+| dot | Euclidean dot product | double |
+| add | Vector addition | Vector3 |
+| subtract | Vector subtraction | Vector3 |
+| scale | Scalar multiplication | Vector3 |
+| cross | Cross product | Vector3 |
+| squaredNorm | Squared Euclidean norm | double |
+| norm | Euclidean norm | double |
+| normalize | Vector normalization | std::optional<Vector3> |
 
-- Vector addition and subtraction.
-- Cross product.
-- Euclidean norm.
-- Vector normalization.
+All operations preserve their input vectors.
+
+Vector addition and subtraction require compatible
+units and a common coordinate system.
+
+Dot and cross products use the product of the
+input units. The squared norm uses squared units,
+while the Euclidean norm preserves the input units.
+
+Normalization produces a dimensionless unit vector.
+
+Zero vectors and vectors containing non-finite
+components are rejected during normalization.
+Invalid normalization returns std::nullopt.
+
+All current vector operations have constant time
+and auxiliary space complexity.
+
+Future mathematical and geometric operations include:
+
 - Matrix operations.
+- Triangle geometry.
+- Surface normals.
+- Axis-aligned bounding boxes.
 - Geometric intersections.
 - Barycentric coordinates.
 
 ## 9. Numerical Precision
 
-The initial absolute tolerance for dot product
-unit tests is 1e-9.
+The mathematical core uses double precision.
 
-This tolerance is specific to the current tests.
+The Euclidean norm is calculated using std::hypot
+to reduce intermediate overflow and underflow.
+
+Normalization rescales the input vector before
+calculating its magnitude, improving numerical
+stability for extreme component values.
+
+The squared norm uses the dot product directly
+and requires representable intermediate results.
+
+Small-scale dimensionless unit tests use a default
+absolute tolerance of 1e-9.
+
+Tests involving extreme magnitudes define specific
+tolerances appropriate to their reference values.
+
+These numerical test tolerances are not global
+geometric tolerances.
 
 Future geometric algorithms must define tolerances
-according to their scale and numerical requirements.
+according to their units, scale and numerical
+requirements.
+
+The mathematical core does not apply implicit
+geometric corrections or degeneracy thresholds.
 
 ## 10. Build System
 
