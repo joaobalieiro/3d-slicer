@@ -1,4 +1,5 @@
 #include "MainWindow.hpp"
+#include "Viewport.hpp"
 
 MainWindow::MainWindow(QWidget* parent)
     : QMainWindow(parent)
@@ -8,4 +9,8 @@ MainWindow::MainWindow(QWidget* parent)
     resize(1280, 720);
 
     setMinimumSize(800, 600);
+
+    auto* viewport = new Viewport(this);
+
+    setCentralWidget(viewport);
 }

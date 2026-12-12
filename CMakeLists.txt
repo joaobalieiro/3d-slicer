@@ -25,15 +25,17 @@ add_subdirectory(src/core)
 if(SLICER_BUILD_GUI)
 
     find_package(Qt6 REQUIRED COMPONENTS
-    Widgets
-    OpenGL
-    OpenGLWidgets
+        Widgets
+        OpenGL
+        OpenGLWidgets
     )
 
     add_executable(slicer
         src/app/main.cpp
         src/ui/MainWindow.hpp
         src/ui/MainWindow.cpp
+        src/ui/Viewport.hpp
+        src/ui/Viewport.cpp
     )
 
     target_include_directories(slicer PRIVATE
