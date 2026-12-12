@@ -21,6 +21,37 @@ bool Renderer::initialize(QOpenGLFunctions_3_3_Core& gl)
     return true;
 }
 
+void Renderer::renderTriangle(QOpenGLFunctions_3_3_Core& gl)
+{
+    if (!m_shaderProgram.bind())
+    {
+        qCritical() << "Failed to bind shader program.";
+        return;
+    }
+
+    {
+        // Binding the VAO restores the vertex attribute
+        // configuration and the associated index buffer.
+        QOpenGLVertexArrayObject::Binder vaoBinder(&m_vao);
+
+        gl.glDrawElements(
+            GL_TRIANGLES,
+            3,
+            GL_UNSIGNED_INT,
+            nullptr
+        );
+    }
+
+    m_shaderProgram.release();
+
+    const GLenum error = gl.glGetError();
+
+    if (error != GL_NO_ERROR)
+    {
+        qCritical() << "OpenGL rendering error:" << error;
+    }
+}
+
 bool Renderer::initializeShaders()
 {
     if (!m_shaderProgram.addShaderFromSourceFile(

@@ -30,6 +30,22 @@ public:
      */
     bool initialize(QOpenGLFunctions_3_3_Core& gl);
 
+    /**
+     * @brief Renders the indexed test triangle.
+     *
+     * Uses the previously initialized shader program,
+     * vertex buffer and index buffer.
+     *
+     * The triangle is defined in dimensionless clip-space
+     * coordinates and is intended for rendering validation.
+     *
+     * @param gl Initialized OpenGL 3.3 Core functions.
+     *
+     * @pre The renderer must be successfully initialized.
+     * @pre The corresponding OpenGL context must be current.
+     */
+    void renderTriangle(QOpenGLFunctions_3_3_Core& gl);
+
 private:
     /**
      * @brief Compiles and links the basic shader program.

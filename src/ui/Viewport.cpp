@@ -103,6 +103,11 @@ void Viewport::paintGL()
         GL_DEPTH_BUFFER_BIT |
         GL_STENCIL_BUFFER_BIT
     );
+
+    if (m_renderer)
+    {
+        m_renderer->renderTriangle(*this);
+    }
 }
 
 void Viewport::resizeGL(int width, int height)
