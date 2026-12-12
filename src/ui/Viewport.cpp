@@ -1,12 +1,20 @@
 #include "Viewport.hpp"
+#include "render/Renderer.hpp"
 
 #include <QDebug>
 #include <QOpenGLContext>
 #include <QSurfaceFormat>
 
+#include <utility>
+
 Viewport::Viewport(QWidget* parent)
     : QOpenGLWidget(parent)
 {
+}
+
+Viewport::~Viewport()
+{
+    cleanupGL();
 }
 
 void Viewport::initializeGL()
@@ -53,6 +61,24 @@ void Viewport::initializeGL()
                    glGetString(GL_SHADING_LANGUAGE_VERSION));
 
     qInfo() << "OpenGL profile: Core";
+
+    auto renderer = std::make_unique<Renderer>();
+
+    if (!renderer->initialize(*this))
+    {
+        qCritical() << "Renderer initialization failed.";
+        return;
+    }
+
+    m_renderer = std::move(renderer);
+
+    connect(
+        context(),
+        &QOpenGLContext::aboutToBeDestroyed,
+        this,
+        &Viewport::cleanupGL,
+        Qt::DirectConnection
+    );
 }
 
 void Viewport::paintGL()
@@ -134,4 +160,29 @@ void Viewport::resizeGL(int width, int height)
     {
         qWarning() << "Framebuffer has fewer bits than requested.";
     }
+}
+
+void Viewport::cleanupGL()
+{
+    if (!m_renderer)
+    {
+        return;
+    }
+
+    makeCurrent();
+
+    m_renderer.reset();
+
+    doneCurrent();
+
+    m_functionsReady = false;
+
+    disconnect(
+        context(),
+        &QOpenGLContext::aboutToBeDestroyed,
+        this,
+        &Viewport::cleanupGL
+    );
+
+    qInfo() << "Renderer resources released.";
 }

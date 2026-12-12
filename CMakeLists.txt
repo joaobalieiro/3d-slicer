@@ -36,6 +36,17 @@ if(SLICER_BUILD_GUI)
         src/ui/MainWindow.cpp
         src/ui/Viewport.hpp
         src/ui/Viewport.cpp
+        src/render/Renderer.hpp
+        src/render/Renderer.cpp
+    )
+
+    # Embed shader sources to avoid runtime filesystem dependencies.
+    qt_add_resources(slicer "slicer_shaders"
+        PREFIX "/shaders"
+        BASE "${CMAKE_CURRENT_SOURCE_DIR}/src/render/shaders"
+        FILES
+            src/render/shaders/basic.vert
+            src/render/shaders/basic.frag
     )
 
     target_include_directories(slicer PRIVATE

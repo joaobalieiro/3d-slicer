@@ -2,6 +2,9 @@
 
 #include <QOpenGLWidget>
 #include <QOpenGLFunctions_3_3_Core>
+#include <memory>
+
+class Renderer;
 
 /**
  * @brief Provides an OpenGL rendering area for the application.
@@ -21,6 +24,11 @@ public:
      * @param parent Optional parent widget responsible for ownership.
      */
     explicit Viewport(QWidget* parent = nullptr);
+    
+    /**
+     * @brief Releases the renderer and its OpenGL resources.
+     */
+    ~Viewport() override;
 
 protected:
     /**
@@ -46,5 +54,12 @@ protected:
     void resizeGL(int width, int height) override;
 
 private:
+    /**
+     * @brief Releases renderer resources with the context current.
+     */
+    void cleanupGL();
+
+    std::unique_ptr<Renderer> m_renderer;
+
     bool m_functionsReady = false;
 };
