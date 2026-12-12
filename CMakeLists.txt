@@ -38,3 +38,10 @@ if(SLICER_BUILD_GUI)
     )
 
 endif()
+
+# Automated tests
+include(CTest)
+
+if(BUILD_TESTING)
+    add_subdirectory(tests)
+endif()
