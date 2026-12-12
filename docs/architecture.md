@@ -15,8 +15,8 @@ designed as independent components.
 |---|---|
 | app | Application initialization and lifecycle |
 | core | Independent domain logic |
-| core/math | Mathematical and geometric operations |
-| core/geometry | Indexed triangular mesh representation |
+| core/math | Fundamental mathematical operations |
+| core/geometry | Indexed meshes, geometric analysis and topology |
 | ui | Graphical user interface and OpenGL viewport |
 | render | OpenGL shaders, buffers and rendering |
 | tests | Automated tests |
@@ -134,11 +134,11 @@ and auxiliary space complexity.
 Future mathematical and geometric operations include:
 
 - Matrix operations.
-- Triangle geometry.
-- Surface normals.
-- Axis-aligned bounding boxes.
 - Geometric intersections.
 - Barycentric coordinates.
+- Mesh volume calculations.
+- Robust geometric predicates.
+- Advanced mesh validation and repair.
 
 ### Indexed Mesh Representation
 
@@ -167,6 +167,127 @@ containers and controlled insertion methods.
 
 Storage complexity is O(V + F), where V is the
 number of vertices and F is the number of faces.
+
+### Mesh Geometry
+
+The MeshGeometry module provides geometric analysis
+without modifying the original mesh.
+
+| Function | Responsibility | Complexity |
+|---|---|---|
+| faceNormalVector | Unnormalized face normal | O(1) |
+| faceUnitNormal | Unit face normal | O(1) |
+| faceArea | Triangle area | O(1) |
+| surfaceArea | Sum of triangle areas | O(F) |
+| boundingBox | Axis-aligned bounding box | O(V) |
+| AABB::center | Bounding box center | O(1) |
+| AABB::dimensions | Bounding box dimensions | O(1) |
+| isFaceDegenerate | Area-based degeneracy check | O(1) |
+| countDegenerateFaces | Count degenerate faces | O(F) |
+
+All geometric calculations use local coordinates.
+
+Unnormalized face normals are expressed in mm^2,
+while unit normals are dimensionless.
+
+Face areas and surface areas are expressed in mm^2.
+
+Surface area accumulation uses Kahan compensated
+summation to reduce floating-point rounding errors.
+
+The axis-aligned bounding box includes all stored
+vertices, including vertices not referenced by faces.
+
+Bounding box centers are calculated using std::midpoint
+to avoid unnecessary intermediate overflow.
+
+The bounding box center is not necessarily the
+geometric centroid or center of mass.
+
+### Mesh Topology
+
+The MeshTopology module analyzes connectivity
+using the original vertex indices.
+
+Each undirected edge is identified by a canonical
+pair of vertex indices:
+
+    edge = (min(a, b), max(a, b))
+
+Edge incidence records preserve the original
+orientation of each incident face.
+
+The topology report includes:
+
+- Unique edges.
+- Edge-to-face incidences.
+- Face-to-edge relationships.
+- Boundary edge count.
+- Two-face edge count.
+- Non-manifold edge count.
+- Inconsistent winding edge count.
+- Connected face components.
+- Faces excluded due to repeated vertex indices.
+
+The edge classification is based on the number
+of incident faces.
+
+| Incident faces | Classification |
+|---|---|
+| 1 | Boundary edge |
+| 2 | Two-face edge |
+| More than 2 | Non-manifold edge |
+
+Local winding consistency is evaluated on edges
+with exactly two incident faces.
+
+Connected face components are identified using
+breadth-first search through edge incidences.
+
+Each edge is processed only once during the search,
+avoiding explicit quadratic adjacency structures
+for highly non-manifold edges.
+
+Topology analysis uses a hash table for edge lookup.
+
+Average time complexity is O(F).
+Worst-case time complexity is O(F^2).
+Space complexity is O(F + E).
+
+The adjacentFaces function returns sorted and unique
+neighboring face indices.
+
+Connectivity is defined through shared edges.
+Vertex-only contact does not establish face adjacency.
+
+Faces with repeated vertex indices are excluded
+from topology analysis but preserved in the mesh.
+
+Geometrically coincident vertices with distinct
+indices remain topologically distinct.
+
+Topology reports must be rebuilt after changes
+to mesh connectivity.
+
+### Validation Limitations
+
+Structural, geometric and topological validity
+are evaluated separately.
+
+The current diagnostics do not establish complete
+mesh printability or solid validity.
+
+Additional validation will be required for:
+
+- Duplicate faces.
+- Non-manifold vertices.
+- Self-intersections.
+- Global surface orientation.
+- Enclosed volume.
+- Printer-specific geometric constraints.
+
+No automatic mesh repair or vertex welding is
+performed by the analysis modules.
 
 ## 9. Numerical Precision
 
@@ -198,6 +319,24 @@ requirements.
 The mathematical core does not apply implicit
 geometric corrections or degeneracy thresholds.
 
+Area-based degeneracy analysis requires an explicit
+finite and non-negative tolerance in mm^2.
+
+A face satisfies the degeneracy criterion when
+its computed area is less than or equal to the
+provided threshold.
+
+A zero tolerance identifies numerically zero areas.
+
+Unit normal calculations do not apply an implicit
+geometric degeneracy tolerance.
+
+Non-finite intermediate geometric results caused
+by overflow are reported through exceptions.
+
+Floating-point cancellation and underflow remain
+limitations of the current geometric algorithms.
+
 ## 10. Build System
 
 The project uses CMake and Ninja.
@@ -216,6 +355,23 @@ Mathematical functions must be tested independently
 of the graphical interface.
 
 CTest manages the execution of automated tests.
+
+The current test executables are:
+
+| Executable | Responsibility | Test cases |
+|---|---|---|
+| vector_tests | Fundamental vector operations | 69 |
+| mesh_tests | Indexed mesh structural integrity | 21 |
+| mesh_geometry_tests | Geometric calculations | 63 |
+| mesh_topology_tests | Edge incidence and connectivity | 35 |
+| Total | | 188 |
+
+Each executable reports individual test results
+and returns a nonzero exit code if any test fails.
+
+The test suite includes ordinary geometric cases,
+degenerate geometry, invalid arguments, numerical
+overflow and disconnected mesh components.
 
 Future testing categories include:
 

@@ -26,3 +26,29 @@ add_test(
     NAME mesh_tests
     COMMAND mesh_tests
 )
+
+add_executable(mesh_geometry_tests
+    test_mesh_geometry.cpp
+)
+
+target_link_libraries(mesh_geometry_tests PRIVATE
+    slicer_core
+)
+
+add_test(
+    NAME mesh_geometry_tests
+    COMMAND mesh_geometry_tests
+)
+
+add_executable(mesh_topology_tests
+    test_mesh_topology.cpp
+)
+
+target_link_libraries(mesh_topology_tests PRIVATE
+    slicer_core
+)
+
+add_test(
+    NAME mesh_topology_tests
+    COMMAND mesh_topology_tests
+)
