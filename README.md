@@ -154,7 +154,7 @@ ctest --test-dir out/core --output-on-failure
 
 ## Development Roadmap
 
-- [ ] Phase 0: Project foundation
+- [x] Phase 0: Project foundation
 - [ ] Phase 1: Mesh import and visualization
 - [ ] Phase 2: Object manipulation
 - [ ] Phase 3: Manual support generation
@@ -176,11 +176,18 @@ Future development will investigate:
 
 ## Project Status
 
-Under active development.
+Current version: v0.1.0
 
-This project is currently an early-stage
-implementation and is not yet intended for
-production printing.
+Phase 0 — Project Foundation — completed.
+
+The project currently provides a functional desktop
+application foundation, an independent mathematical
+core and automated unit tests.
+
+The next development phase focuses on mesh import
+and three-dimensional visualization using OpenGL.
+
+This project is not yet intended for production printing.
 
 ## Author
 
