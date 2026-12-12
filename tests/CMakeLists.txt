@@ -52,3 +52,42 @@ add_test(
     NAME mesh_topology_tests
     COMMAND mesh_topology_tests
 )
+
+add_executable(matrix_tests
+    test_matrix.cpp
+)
+
+target_link_libraries(matrix_tests PRIVATE
+    slicer_core
+)
+
+add_test(
+    NAME matrix_tests
+    COMMAND matrix_tests
+)
+
+add_executable(mesh_primitives_tests
+    test_mesh_primitives.cpp
+)
+
+target_link_libraries(mesh_primitives_tests PRIVATE
+    slicer_core
+)
+
+add_test(
+    NAME mesh_primitives_tests
+    COMMAND mesh_primitives_tests
+)
+
+add_executable(render_mesh_tests
+    test_render_mesh.cpp
+)
+
+target_link_libraries(render_mesh_tests PRIVATE
+    slicer_render_data
+)
+
+add_test(
+    NAME render_mesh_tests
+    COMMAND render_mesh_tests
+)

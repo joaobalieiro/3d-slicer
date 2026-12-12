@@ -1,17 +1,68 @@
 #include "Renderer.hpp"
+#include "RenderMesh.hpp"
 
 #include <QDebug>
 
 #include <array>
+#include <cmath>
+#include <exception>
+#include <limits>
+#include <numbers>
+#include <stdexcept>
 
-bool Renderer::initialize(QOpenGLFunctions_3_3_Core& gl)
+#include "math/Matrix.hpp"
+
+namespace
+{
+    std::array<GLfloat, 16> toGpuMatrix(
+        const slicer::math::Matrix4& matrix
+    )
+    {
+        std::array<GLfloat, 16> result{};
+
+        constexpr double limit =
+            static_cast<double>(
+                std::numeric_limits<GLfloat>::max()
+            );
+
+        // Matrix4 already uses column-major storage.
+        const auto& elements = matrix.elements();
+
+        for (
+            std::size_t i = 0;
+            i < elements.size();
+            ++i
+        )
+        {
+            const double value = elements[i];
+
+            if (!std::isfinite(value) ||
+                value > limit ||
+                value < -limit)
+            {
+                throw std::overflow_error(
+                    "Matrix coefficient exceeds the GPU float range."
+                );
+            }
+
+            result[i] = static_cast<GLfloat>(value);
+        }
+
+        return result;
+    }
+}
+
+bool Renderer::initialize(
+    QOpenGLFunctions_3_3_Core& gl,
+    const slicer::geometry::Mesh& mesh
+)
 {
     if (!initializeShaders())
     {
         return false;
     }
 
-    if (!initializeBuffers(gl))
+    if (!initializeBuffers(gl, mesh))
     {
         return false;
     }
@@ -21,24 +72,90 @@ bool Renderer::initialize(QOpenGLFunctions_3_3_Core& gl)
     return true;
 }
 
-void Renderer::renderTriangle(QOpenGLFunctions_3_3_Core& gl)
+void Renderer::renderMesh(
+    QOpenGLFunctions_3_3_Core& gl,
+    int viewportWidth,
+    int viewportHeight
+)
 {
+    if (viewportWidth <= 0 ||
+        viewportHeight <= 0 ||
+        m_vertexCount == 0)
+    {
+        return;
+    }
+
+    using namespace slicer::math;
+
+    std::array<GLfloat, 16> gpuModel{};
+    std::array<GLfloat, 16> gpuMvp{};
+
+    try
+    {
+        const double aspectRatio =
+            static_cast<double>(viewportWidth) /
+            static_cast<double>(viewportHeight);
+
+        const Matrix4 model = identity();
+
+        const Matrix4 view = lookAt(
+            {45.0, -60.0, 40.0},
+            {0.0, 0.0, 0.0},
+            {0.0, 0.0, 1.0}
+        );
+
+        const Matrix4 projection = perspective(
+            std::numbers::pi / 4.0,
+            aspectRatio,
+            1.0,
+            500.0
+        );
+
+        const Matrix4 mvp = multiply(
+            projection,
+            multiply(view, model)
+        );
+
+        gpuModel = toGpuMatrix(model);
+        gpuMvp = toGpuMatrix(mvp);
+    }
+    catch (const std::exception& error)
+    {
+        qCritical() << "Matrix preparation failed:"
+                    << error.what();
+
+        return;
+    }
+
     if (!m_shaderProgram.bind())
     {
         qCritical() << "Failed to bind shader program.";
         return;
     }
 
+    // Column-major matrix data is uploaded without
+    // transposition. GLSL uses column-vector mathematics.
+    gl.glUniformMatrix4fv(
+        m_modelLocation,
+        1,
+        GL_FALSE,
+        gpuModel.data()
+    );
+
+    gl.glUniformMatrix4fv(
+        m_mvpLocation,
+        1,
+        GL_FALSE,
+        gpuMvp.data()
+    );
+
     {
-        // Binding the VAO restores the vertex attribute
-        // configuration and the associated index buffer.
         QOpenGLVertexArrayObject::Binder vaoBinder(&m_vao);
 
-        gl.glDrawElements(
+        gl.glDrawArrays(
             GL_TRIANGLES,
-            3,
-            GL_UNSIGNED_INT,
-            nullptr
+            0,
+            m_vertexCount
         );
     }
 
@@ -82,29 +199,74 @@ bool Renderer::initializeShaders()
         return false;
     }
 
+    m_modelLocation =
+        m_shaderProgram.uniformLocation("uModel");
+
+    m_mvpLocation =
+        m_shaderProgram.uniformLocation("uMVP");
+
+    if (m_modelLocation < 0 ||
+        m_mvpLocation < 0)
+    {
+        qCritical() << "Required matrix uniforms are unavailable.";
+
+        return false;
+    }
+
     qInfo() << "Shader program linked successfully.";
+
+    qInfo() << "Matrix uniforms located successfully.";
 
     return true;
 }
 
-bool Renderer::initializeBuffers(QOpenGLFunctions_3_3_Core& gl)
+bool Renderer::initializeBuffers(
+    QOpenGLFunctions_3_3_Core& gl,
+    const slicer::geometry::Mesh& mesh
+)
 {
-    // Dimensionless positions used exclusively for rendering validation.
-    constexpr std::array<GLfloat, 9> vertices = {
-        -0.5f, -0.5f, 0.0f,
-         0.5f, -0.5f, 0.0f,
-         0.0f,  0.5f, 0.0f
-    };
+    using slicer::render::RenderMesh;
+    using slicer::render::buildRenderMesh;
 
-    constexpr std::array<GLuint, 3> indices = {
-        0, 1, 2
-    };
+    const RenderMesh data = buildRenderMesh(mesh);
 
-    constexpr int vertexBytes =
-        static_cast<int>(vertices.size() * sizeof(GLfloat));
+    if (data.vertexCount() == 0)
+    {
+        qCritical() << "Mesh has no renderable triangles.";
+        return false;
+    }
 
-    constexpr int indexBytes =
-        static_cast<int>(indices.size() * sizeof(GLuint));
+    // QOpenGLBuffer::allocate accepts a signed int byte count.
+    if (data.attributes.size() >
+        static_cast<std::size_t>(
+            std::numeric_limits<int>::max()
+        ) / sizeof(float))
+    {
+        qCritical() << "Mesh exceeds the supported VBO size.";
+        return false;
+    }
+
+    // glDrawArrays accepts a GLsizei vertex count.
+    if (data.vertexCount() >
+        static_cast<std::size_t>(
+            std::numeric_limits<GLsizei>::max()
+        ))
+    {
+        qCritical() << "Mesh exceeds the supported draw count.";
+        return false;
+    }
+
+    static_assert(sizeof(float) == sizeof(GLfloat));
+
+    const int vertexBytes =
+        static_cast<int>(
+            data.attributes.size() * sizeof(float)
+        );
+
+    constexpr GLsizei stride =
+        static_cast<GLsizei>(
+            RenderMesh::componentsPerVertex * sizeof(float)
+        );
 
     if (!m_vao.create())
     {
@@ -113,10 +275,8 @@ bool Renderer::initializeBuffers(QOpenGLFunctions_3_3_Core& gl)
     }
 
     GLint actualVertexBytes = 0;
-    GLint actualIndexBytes = 0;
 
     {
-        // The binder releases the VAO automatically when leaving scope.
         QOpenGLVertexArrayObject::Binder vaoBinder(&m_vao);
 
         if (!m_vbo.create() || !m_vbo.bind())
@@ -127,7 +287,10 @@ bool Renderer::initializeBuffers(QOpenGLFunctions_3_3_Core& gl)
 
         m_vbo.setUsagePattern(QOpenGLBuffer::StaticDraw);
 
-        m_vbo.allocate(vertices.data(), vertexBytes);
+        m_vbo.allocate(
+            data.attributes.data(),
+            vertexBytes
+        );
 
         gl.glGetBufferParameteriv(
             GL_ARRAY_BUFFER,
@@ -135,64 +298,73 @@ bool Renderer::initializeBuffers(QOpenGLFunctions_3_3_Core& gl)
             &actualVertexBytes
         );
 
-        if (!m_ebo.create() || !m_ebo.bind())
-        {
-            qCritical() << "Failed to initialize EBO.";
-            return false;
-        }
-
-        m_ebo.setUsagePattern(QOpenGLBuffer::StaticDraw);
-
-        m_ebo.allocate(indices.data(), indexBytes);
-
-        gl.glGetBufferParameteriv(
-            GL_ELEMENT_ARRAY_BUFFER,
-            GL_BUFFER_SIZE,
-            &actualIndexBytes
-        );
-
-        // Match the position attribute declared in basic.vert.
+        // Position: first three components of each record.
         gl.glVertexAttribPointer(
             0,
             3,
             GL_FLOAT,
             GL_FALSE,
-            3 * sizeof(GLfloat),
+            stride,
             nullptr
         );
 
         gl.glEnableVertexAttribArray(0);
 
-        m_vbo.release();
+        // Normal: next three components of each record.
+        gl.glVertexAttribPointer(
+            1,
+            3,
+            GL_FLOAT,
+            GL_FALSE,
+            stride,
+            reinterpret_cast<const void*>(
+                3 * sizeof(float)
+            )
+        );
 
-        // Keep the EBO associated with the VAO.
-        // Releasing it here would remove that association.
+        gl.glEnableVertexAttribArray(1);
+
+        m_vbo.release();
     }
 
     const GLenum error = gl.glGetError();
 
     if (error != GL_NO_ERROR)
     {
-        qCritical() << "OpenGL buffer initialization error:" << error;
+        qCritical() << "OpenGL buffer initialization error:"
+                    << error;
+
         return false;
     }
 
-    if (actualVertexBytes != vertexBytes ||
-        actualIndexBytes != indexBytes)
+    if (actualVertexBytes != vertexBytes)
     {
         qCritical() << "Unexpected GPU buffer size.";
         return false;
     }
 
+    m_vertexCount =
+        static_cast<GLsizei>(data.vertexCount());
+
     qInfo() << "VAO configured successfully.";
 
-    qInfo() << "VBO allocated:" << actualVertexBytes << "bytes";
+    qInfo() << "VBO allocated:"
+            << actualVertexBytes << "bytes";
 
-    qInfo() << "EBO allocated:" << actualIndexBytes << "bytes";
+    qInfo() << "Source vertex count:"
+            << mesh.vertexCount();
 
-    qInfo() << "Vertex count:" << vertices.size() / 3;
+    qInfo() << "Source face count:"
+            << mesh.faceCount();
 
-    qInfo() << "Index count:" << indices.size();
+    qInfo() << "Render vertex count:"
+            << m_vertexCount;
+
+    qInfo() << "Rendered triangle count:"
+            << m_vertexCount / 3;
+
+    qInfo() << "Skipped face count:"
+            << data.skippedFaceCount;
 
     return true;
 }

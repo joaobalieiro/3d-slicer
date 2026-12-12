@@ -15,12 +15,55 @@ designed as independent components.
 |---|---|
 | app | Application initialization and lifecycle |
 | core | Independent domain logic |
-| core/math | Fundamental mathematical operations |
-| core/geometry | Indexed meshes, geometric analysis and topology |
+| core/math | Vector and matrix operations |
+| core/geometry | Indexed meshes, primitives, geometric analysis and topology |
 | ui | Graphical user interface and OpenGL viewport |
-| render | OpenGL shaders, buffers and rendering |
+| render | CPU-side attribute preparation and OpenGL rendering |
 | tests | Automated tests |
 | docs | Technical documentation |
+
+### Rendering Pipeline
+
+The rendering module separates CPU-side attribute
+preparation from GPU resource management.
+
+RenderMesh converts indexed triangular meshes into
+expanded, interleaved vertex attributes.
+
+Each graphical vertex contains three position
+components and three normal components.
+
+The original mesh remains unchanged.
+
+Faces with a zero computed normal are skipped during
+render data preparation and counted explicitly.
+
+The Renderer manages shader programs, vertex array
+objects, vertex buffers and transformation uniforms.
+
+The current implementation uses glDrawArrays instead
+of an index buffer because triangle attributes are
+fully expanded for flat shading.
+
+The Viewport manages the OpenGL context and
+presents the rendered scene.
+
+The vertex shader applies the model-view-projection
+transformation.
+
+The fragment shader implements ambient and diffuse
+Lambert lighting in world coordinates.
+
+Depth testing resolves surface visibility.
+Back-face culling is enabled for the outward-oriented
+reference cube.
+
+The current model transformation is the identity matrix.
+The reference camera is fixed and uses perspective
+projection with a viewport-dependent aspect ratio.
+
+Non-uniform model scaling will require an appropriate
+inverse-transpose normal transformation.
 
 ## 3. Future Modules
 
@@ -38,8 +81,11 @@ Future modules will be introduced incrementally.
 ## 4. Dependency Rules
 
 - The graphical interface may depend on the core.
-- Tests may depend on the core.
+- Tests may depend on the core and CPU-side rendering data.
 - The core must not depend on Qt or OpenGL.
+- CPU-side rendering data may depend on the core.
+- CPU-side rendering data must not depend on Qt or OpenGL.
+- GPU resource management requires a current OpenGL context.
 - Mathematical operations must be independently testable.
 - External libraries must not unnecessarily define
   the internal domain representation.
@@ -133,12 +179,68 @@ and auxiliary space complexity.
 
 Future mathematical and geometric operations include:
 
-- Matrix operations.
 - Geometric intersections.
 - Barycentric coordinates.
 - Mesh volume calculations.
 - Robust geometric predicates.
 - Advanced mesh validation and repair.
+
+### Matrix Operations
+
+The Matrix module implements double-precision
+4x4 matrices and homogeneous vectors.
+
+Matrices use column-major storage and
+column-vector mathematics.
+
+The default Matrix4 contains sixteen zero values.
+
+Matrix elements are accessed using zero-based
+row and column indices.
+
+| Function | Responsibility |
+|---|---|
+| identity | Identity matrix construction |
+| multiply | Matrix-matrix multiplication |
+| transform | Matrix-vector multiplication |
+| translation | Translation matrix |
+| scaling | Scaling matrix |
+| rotationX | Right-handed X-axis rotation |
+| rotationY | Right-handed Y-axis rotation |
+| rotationZ | Right-handed Z-axis rotation |
+| lookAt | World-to-camera transformation |
+| perspective | OpenGL perspective projection |
+
+All current matrix operations have constant time
+and auxiliary space complexity because matrix
+dimensions are fixed.
+
+Homogeneous points use w = 1 and directions use w = 0
+when applying affine transformations.
+
+The transform function preserves all four components
+and does not perform perspective division.
+
+Translation offsets are measured in millimeters.
+Scaling factors are dimensionless.
+Rotation angles are expressed in radians.
+
+The view matrix uses a right-handed camera system
+with a negative local Z viewing direction.
+
+Perspective projection uses positive near and far
+clipping distances and an NDC depth range of [-1, 1].
+
+The rendering transformation is:
+
+    p_clip = P * V * M * p_local
+
+Matrix coefficients are converted to single precision
+at the rendering boundary.
+
+Determinants, inverse matrices, orthographic
+projection and additional transformation operations
+will be introduced when required by later algorithms.
 
 ### Indexed Mesh Representation
 
@@ -167,6 +269,37 @@ containers and controlled insertion methods.
 
 Storage complexity is O(V + F), where V is the
 number of vertices and F is the number of faces.
+
+### Mesh Primitives
+
+The MeshPrimitives module generates reference
+geometries using the indexed Mesh representation.
+
+The makeCube function constructs a cube centered
+at the local coordinate origin.
+
+The side length is expressed in millimeters and
+must be finite, positive and representable using
+symmetric double-precision coordinates.
+
+The generated cube contains:
+
+- Eight shared geometric vertices.
+- Twelve triangular faces.
+- Eighteen unique topological edges.
+- One edge-connected face component.
+- Outward-facing winding.
+- No boundary or non-manifold edges.
+
+For a cube with side length L, the expected
+surface area is 6 * L^2.
+
+The cube is used as an integration reference for
+geometry, topology and rendering tests.
+
+Additional primitives will be introduced when
+required by support generation and other
+geometric algorithms.
 
 ### Mesh Geometry
 
@@ -337,6 +470,26 @@ by overflow are reported through exceptions.
 Floating-point cancellation and underflow remain
 limitations of the current geometric algorithms.
 
+The lookAt function uses a dimensionless angular
+threshold of 1e-12 to reject nearly parallel
+forward and up directions.
+
+This camera-specific threshold is not a global
+geometric tolerance.
+
+Matrix multiplication and vector transformations
+require finite inputs and reject non-finite results.
+
+Double-precision coordinates and matrix coefficients
+are converted to single precision for GPU rendering.
+
+Values exceeding the float range are rejected
+before conversion.
+
+Single-precision conversion may reduce geometric
+accuracy for extreme dimensions or closely
+spaced coordinates.
+
 ## 10. Build System
 
 The project uses CMake and Ninja.
@@ -348,6 +501,20 @@ Available build options:
 
 The mathematical core is compiled as a static
 library named slicer_core.
+
+CPU-side rendering data preparation is compiled
+as a separate static library named slicer_render_data.
+
+The slicer_render_data target depends on slicer_core
+but does not require Qt or OpenGL.
+
+Both static libraries are available when
+SLICER_BUILD_GUI is disabled.
+
+Qt and OpenGL dependencies remain restricted to
+the graphical application target.
+
+Shader sources are embedded as Qt resources.
 
 ## 11. Testing Strategy
 
@@ -364,7 +531,10 @@ The current test executables are:
 | mesh_tests | Indexed mesh structural integrity | 21 |
 | mesh_geometry_tests | Geometric calculations | 63 |
 | mesh_topology_tests | Edge incidence and connectivity | 35 |
-| Total | | 188 |
+| matrix_tests | Homogeneous matrix transformations | 50 |
+| mesh_primitives_tests | Primitive mesh construction | 28 |
+| render_mesh_tests | CPU-side rendering attributes | 12 |
+| Total | | 278 |
 
 Each executable reports individual test results
 and returns a nonzero exit code if any test fails.
@@ -373,15 +543,25 @@ The test suite includes ordinary geometric cases,
 degenerate geometry, invalid arguments, numerical
 overflow and disconnected mesh components.
 
-Future testing categories include:
+The cube provides an integration reference for
+mesh construction, geometry, topology and
+rendering attribute preparation.
 
-- Unit tests.
-- Integration tests.
-- Regression tests.
-- Performance tests.
+The matrix tests validate the complete
+model-view-projection transformation.
+
+CPU-side rendering attribute tests do not require
+a graphical context.
+
+GPU integration is currently validated through
+manual application execution, shader compilation
+logs, buffer size verification and visual inspection.
+
+Automated GPU integration tests, additional
+regression tests and performance benchmarks
+will be introduced as required.
 
 ## 12. Development Principles
-
 - Incremental implementation.
 - Modular architecture.
 - Separation of concerns.

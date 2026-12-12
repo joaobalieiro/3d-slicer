@@ -1,10 +1,12 @@
 #include "Viewport.hpp"
 #include "render/Renderer.hpp"
+#include "geometry/MeshPrimitives.hpp"
 
 #include <QDebug>
 #include <QOpenGLContext>
 #include <QSurfaceFormat>
 
+#include <exception>
 #include <utility>
 
 Viewport::Viewport(QWidget* parent)
@@ -64,9 +66,22 @@ void Viewport::initializeGL()
 
     auto renderer = std::make_unique<Renderer>();
 
-    if (!renderer->initialize(*this))
+    try
     {
-        qCritical() << "Renderer initialization failed.";
+        const auto cube =
+            slicer::geometry::makeCube(20.0);
+
+        if (!renderer->initialize(*this, cube))
+        {
+            qCritical() << "Renderer initialization failed.";
+            return;
+        }
+    }
+    catch (const std::exception& error)
+    {
+        qCritical() << "Mesh preparation failed:"
+                    << error.what();
+
         return;
     }
 
@@ -88,10 +103,15 @@ void Viewport::paintGL()
         return;
     }
 
-    // Configure the rendering state for the current frame.
+    // Resolve visibility using the depth buffer.
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_LESS);
     glDepthMask(GL_TRUE);
+
+    // The reference cube has outward-facing CCW winding.
+    glEnable(GL_CULL_FACE);
+    glCullFace(GL_BACK);
+    glFrontFace(GL_CCW);
 
     glClearColor(0.125f, 0.145f, 0.180f, 1.0f);
     glClearDepth(1.0);
@@ -106,7 +126,11 @@ void Viewport::paintGL()
 
     if (m_renderer)
     {
-        m_renderer->renderTriangle(*this);
+        m_renderer->renderMesh(
+            *this,
+            width(),
+            height()
+        );
     }
 }
 
