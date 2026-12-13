@@ -8,6 +8,8 @@ add_library(slicer_io STATIC
     ObjReader.cpp
     MeshLoader.hpp
     MeshLoader.cpp
+    ImportedModel.hpp
+    ImportedModel.cpp
 )
 
 target_include_directories(slicer_io PUBLIC

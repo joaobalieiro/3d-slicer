@@ -36,6 +36,8 @@ if(SLICER_BUILD_GUI)
         src/app/main.cpp
         src/ui/MainWindow.hpp
         src/ui/MainWindow.cpp
+        src/ui/ModelInformationPanel.hpp
+        src/ui/ModelInformationPanel.cpp
         src/ui/Viewport.hpp
         src/ui/Viewport.cpp
         src/render/Renderer.hpp
@@ -65,6 +67,7 @@ if(SLICER_BUILD_GUI)
         Qt6::OpenGLWidgets
         slicer_core
         slicer_render_data
+        slicer_io
     )
 
 endif()

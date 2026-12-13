@@ -160,3 +160,18 @@ add_test(
     NAME reference_grid_tests
     COMMAND reference_grid_tests
 )
+
+add_executable(imported_model_tests
+    ImportTestSupport.hpp
+    test_imported_model.cpp
+)
+
+target_link_libraries(imported_model_tests PRIVATE
+    slicer_io
+    slicer_render_data
+)
+
+add_test(
+    NAME imported_model_tests
+    COMMAND imported_model_tests
+)

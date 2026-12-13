@@ -2,7 +2,6 @@
 #include "render/Renderer.hpp"
 #include "render/ReferenceRenderer.hpp"
 #include "render/ReferenceGrid.hpp"
-#include "geometry/MeshPrimitives.hpp"
 
 #include <QDebug>
 #include <QOpenGLContext>
@@ -10,8 +9,10 @@
 #include <QMouseEvent>
 #include <QWheelEvent>
 #include <QKeyEvent>
+#include <QScopeGuard>
 
 #include <exception>
+#include <stdexcept>
 #include <utility>
 
 namespace
@@ -40,6 +41,144 @@ Viewport::~Viewport()
 {
     cleanupGL();
 }
+
+// =============================================================
+// ACTIVE MODEL MANAGEMENT
+// =============================================================
+
+const slicer::io::ImportedModel*
+Viewport::activeModel() const noexcept
+{
+    return m_model.get();
+}
+
+void Viewport::replaceModel(
+    std::unique_ptr<slicer::io::ImportedModel> candidate
+)
+{
+    if (!candidate)
+    {
+        throw std::invalid_argument(
+            "Cannot replace the scene with a null model."
+        );
+    }
+
+    if (
+        !m_functionsReady ||
+        !m_referenceRenderer ||
+        !m_referenceBounds ||
+        !isValid() ||
+        !context() ||
+        width() <= 0 ||
+        height() <= 0
+    )
+    {
+        throw std::runtime_error(
+            "The graphical viewport is not ready."
+        );
+    }
+
+    const double aspectRatio =
+        static_cast<double>(width()) /
+        static_cast<double>(height());
+
+    // =========================================================
+    // PREPARE CANDIDATE CAMERA
+    // =========================================================
+
+    // Copy the current camera to preserve its orientation.
+    // Framing modifies only the candidate until all
+    // preparation steps have completed successfully.
+    auto candidateCamera = m_camera;
+
+    candidateCamera.fitToBounds(
+        candidate->bounds,
+        aspectRatio
+    );
+
+    const auto candidateView =
+        candidateCamera.viewMatrix();
+
+    const auto candidateProjection =
+        candidateCamera.projectionMatrix(
+            aspectRatio,
+            *m_referenceBounds
+        );
+
+    // Validate the initial combined transformation
+    // before allocating candidate GPU resources.
+    Renderer::validateTransformation(
+        candidateView,
+        candidateProjection
+    );
+
+    // =========================================================
+    // ACTIVATE OPENGL CONTEXT
+    // =========================================================
+
+    makeCurrent();
+
+    if (QOpenGLContext::currentContext() != context())
+    {
+        throw std::runtime_error(
+            "Unable to activate the viewport OpenGL context."
+        );
+    }
+
+    // Release the current context on both successful
+    // completion and exception-driven scope exit.
+    const auto contextGuard = qScopeGuard(
+        [this]()
+        {
+            doneCurrent();
+        }
+    );
+
+    // =========================================================
+    // PREPARE CANDIDATE RENDERER
+    // =========================================================
+
+    // The existing renderer remains alive until the
+    // replacement has successfully uploaded its mesh.
+    auto candidateRenderer =
+        std::make_unique<Renderer>();
+
+    if (!candidateRenderer->initialize(
+            *this,
+            candidate->imported.mesh))
+    {
+        throw std::runtime_error(
+            "Unable to initialize the imported mesh renderer. "
+            "See the application log for details."
+        );
+    }
+
+    // =========================================================
+    // COMMIT MODEL REPLACEMENT
+    // =========================================================
+
+    // All potentially failing preparation operations
+    // have completed. Transfer ownership without
+    // copying the original mesh vertex and face buffers.
+    //
+    // Assigning the renderer releases the previous GPU
+    // resources while the OpenGL context is still current.
+    m_renderer = std::move(candidateRenderer);
+
+    m_model = std::move(candidate);
+
+    m_camera = candidateCamera;
+
+    qInfo() << "Active model replaced successfully.";
+
+    // Schedule a repaint rather than drawing directly
+    // from the file selection event handler.
+    update();
+}
+
+// =============================================================
+// OPENGL INITIALIZATION
+// =============================================================
 
 void Viewport::initializeGL()
 {
@@ -86,40 +225,26 @@ void Viewport::initializeGL()
 
     qInfo() << "OpenGL profile: Core";
 
+    // Register cleanup for every initialized context.
+    // CPU-side model ownership is independent of this
+    // graphical resource lifecycle.
+    connect(
+        context(),
+        &QOpenGLContext::aboutToBeDestroyed,
+        this,
+        &Viewport::cleanupGL,
+        Qt::DirectConnection
+    );
+
     try
     {
-        const auto cube =
-            slicer::geometry::makeCube(20.0);
-
-        const auto bounds =
-            slicer::geometry::boundingBox(cube);
-
-        if (!bounds)
-        {
-            qCritical()
-                << "Reference mesh has no scene bounds.";
-
-            return;
-        }
-
-        // Generate the spatial reference attributes
-        // once during graphical resource initialization.
+        // Spatial references are available even when
+        // no printable model has been imported.
         const auto references =
             slicer::render::buildReferenceGrid();
 
-        auto renderer =
-            std::make_unique<Renderer>();
-
         auto referenceRenderer =
             std::make_unique<ReferenceRenderer>();
-
-        if (!renderer->initialize(*this, cube))
-        {
-            qCritical()
-                << "Renderer initialization failed.";
-
-            return;
-        }
 
         if (!referenceRenderer->initialize(
                 *this,
@@ -131,37 +256,58 @@ void Viewport::initializeGL()
             return;
         }
 
-        // Commit both renderers only after successful
-        // initialization of their GPU resources.
-        //
-        // Local renderer instances are destroyed with
-        // the OpenGL context still current on failure.
-        m_renderer = std::move(renderer);
-
         m_referenceRenderer =
             std::move(referenceRenderer);
-
-        // Printable geometry and visual references
-        // maintain independent world-space bounds.
-        m_sceneBounds = bounds;
 
         m_referenceBounds = references.bounds;
     }
     catch (const std::exception& error)
     {
         qCritical()
-            << "Scene preparation failed:"
+            << "Reference scene preparation failed:"
             << error.what();
 
         return;
     }
-    connect(
-        context(),
-        &QOpenGLContext::aboutToBeDestroyed,
-        this,
-        &Viewport::cleanupGL,
-        Qt::DirectConnection
-    );
+
+    // The initial application scene contains only
+    // spatial references. No demonstration mesh is created.
+    if (!m_model)
+    {
+        qInfo() << "Empty scene initialized successfully.";
+
+        return;
+    }
+
+    // A retained CPU-side model may need new GPU
+    // resources after OpenGL context recreation.
+    try
+    {
+        auto renderer =
+            std::make_unique<Renderer>();
+
+        if (!renderer->initialize(
+                *this,
+                m_model->imported.mesh))
+        {
+            qCritical()
+                << "Retained model renderer initialization failed.";
+
+            return;
+        }
+
+        m_renderer = std::move(renderer);
+
+        // Preserve the existing camera state when
+        // reconstructing resources for the same model.
+        qInfo() << "Retained model renderer restored.";
+    }
+    catch (const std::exception& error)
+    {
+        qCritical()
+            << "Retained model restoration failed:"
+            << error.what();
+    }
 }
 
 void Viewport::paintGL()
@@ -202,7 +348,6 @@ void Viewport::paintGL()
     );
 
     if (
-        !m_renderer ||
         !m_referenceRenderer ||
         !m_referenceBounds ||
         width() <= 0 ||
@@ -230,13 +375,19 @@ void Viewport::paintGL()
                 *m_referenceBounds
             );
 
-        // Render opaque mesh geometry first.
-        // Its visible surfaces populate the depth buffer.
-        m_renderer->renderMesh(
-            *this,
-            view,
-            projection
-        );
+        // Render opaque mesh geometry only when an
+        // active graphical mesh representation exists.
+        //
+        // Its visible surfaces populate the depth buffer
+        // before spatial reference rendering.
+        if (m_renderer)
+        {
+            m_renderer->renderMesh(
+                *this,
+                view,
+                projection
+            );
+        }
 
         // Render spatial references using the same
         // camera matrices and existing depth buffer.
@@ -324,7 +475,7 @@ void Viewport::mousePressEvent(
 {
     if (
         m_functionsReady &&
-        m_renderer &&
+        m_referenceRenderer &&
         (
             event->button() == Qt::RightButton ||
             event->button() == Qt::MiddleButton
@@ -361,7 +512,7 @@ void Viewport::mouseMoveEvent(
 
     if (
         !m_functionsReady ||
-        !m_renderer ||
+        !m_referenceRenderer ||
         (!orbitActive && !panActive)
     )
     {
@@ -443,7 +594,7 @@ void Viewport::mouseReleaseEvent(
 {
     if (
         m_functionsReady &&
-        m_renderer &&
+        m_referenceRenderer &&
         (
             event->button() == Qt::RightButton ||
             event->button() == Qt::MiddleButton
@@ -470,7 +621,7 @@ void Viewport::wheelEvent(
     QWheelEvent* event
 )
 {
-    if (!m_functionsReady || !m_renderer)
+    if (!m_functionsReady || !m_referenceRenderer)
     {
         QOpenGLWidget::wheelEvent(event);
 
@@ -558,8 +709,9 @@ void Viewport::fitScene()
 {
     if (
         !m_functionsReady ||
+        !m_model ||
         !m_renderer ||
-        !m_sceneBounds ||
+        !m_referenceBounds ||
         width() <= 0 ||
         height() <= 0
     )
@@ -573,56 +725,105 @@ void Viewport::fitScene()
             static_cast<double>(width()) /
             static_cast<double>(height());
 
-        m_camera.fitToBounds(
-            *m_sceneBounds,
+        // Prepare the framing operation independently
+        // to preserve the previous camera if extended
+        // clipping or GPU matrix validation fails.
+        auto candidateCamera = m_camera;
+
+        candidateCamera.fitToBounds(
+            m_model->bounds,
             aspectRatio
         );
+
+        const auto view =
+            candidateCamera.viewMatrix();
+
+        const auto projection =
+            candidateCamera.projectionMatrix(
+                aspectRatio,
+                *m_referenceBounds
+            );
+
+        Renderer::validateTransformation(
+            view,
+            projection
+        );
+
+        // Commit only the successfully validated camera.
+        m_camera = candidateCamera;
 
         update();
     }
     catch (const std::exception& error)
     {
-        qWarning() << "Camera framing rejected:"
-                   << error.what();
+        qWarning()
+            << "Camera framing rejected:"
+            << error.what();
     }
 }
 
 void Viewport::cleanupGL()
 {
-    if (
-        !m_renderer &&
-        !m_referenceRenderer
-    )
-    {
-        return;
-    }
-
-    // Both renderers own OpenGL resources that
-    // must be released with the context current.
-    makeCurrent();
-
-    m_referenceRenderer.reset();
-
-    m_renderer.reset();
-
-    // Cached bounds belong to the initialized
-    // graphical scene and its visual references.
-    m_sceneBounds.reset();
-
-    m_referenceBounds.reset();
-
-    doneCurrent();
-
     m_functionsReady = false;
 
-    disconnect(
-        context(),
-        &QOpenGLContext::aboutToBeDestroyed,
-        this,
-        &Viewport::cleanupGL
-    );
+    auto* currentViewportContext = context();
 
-    qInfo() << "Renderer resources released.";
+    if (m_renderer || m_referenceRenderer)
+    {
+        bool contextActivated = false;
 
-    qInfo() << "Reference renderer resources released.";
+        if (currentViewportContext)
+        {
+            makeCurrent();
+
+            contextActivated =
+                QOpenGLContext::currentContext() ==
+                currentViewportContext;
+        }
+
+        if (!contextActivated)
+        {
+            // Normal cleanup requires a current context.
+            // Context loss may prevent explicit resource
+            // release; Qt must then handle its resource
+            // wrappers according to the context lifecycle.
+            qWarning()
+                << "OpenGL context unavailable during cleanup.";
+        }
+
+        // Release graphical resource ownership before
+        // releasing a successfully activated context.
+        m_referenceRenderer.reset();
+
+        m_renderer.reset();
+
+        if (contextActivated)
+        {
+            doneCurrent();
+        }
+
+        qInfo() << "Renderer resources released.";
+
+        qInfo() << "Reference renderer resources released.";
+    }
+
+    // These bounds describe the generated graphical
+    // reference resources and are rebuilt on initialization.
+    m_referenceBounds.reset();
+
+    // Preserve m_model and m_camera so an existing
+    // scene can survive OpenGL context recreation.
+    //
+    // CPU-side model ownership is released naturally
+    // when the viewport itself is destroyed.
+
+    if (currentViewportContext)
+    {
+        disconnect(
+            currentViewportContext,
+            &QOpenGLContext::aboutToBeDestroyed,
+            this,
+            &Viewport::cleanupGL
+        );
+    }
 }

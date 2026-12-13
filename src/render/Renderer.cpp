@@ -71,6 +71,28 @@ bool Renderer::initialize(
     return true;
 }
 
+void Renderer::validateTransformation(
+    const slicer::math::Matrix4& view,
+    const slicer::math::Matrix4& projection
+)
+{
+    using namespace slicer::math;
+
+    // Match the transformation used by renderMesh.
+    // The model remains in its original coordinates.
+    const Matrix4 model = identity();
+
+    const Matrix4 mvp = multiply(
+        projection,
+        multiply(view, model)
+    );
+
+    // Reuse the existing checked conversion function
+    // without allocating resources or uploading uniforms.
+    (void)toGpuMatrix(model);
+    (void)toGpuMatrix(mvp);
+}
+
 void Renderer::renderMesh(
     QOpenGLFunctions_3_3_Core& gl,
     const slicer::math::Matrix4& view,

@@ -9,6 +9,7 @@
 
 #include "camera/OrbitCamera.hpp"
 #include "geometry/MeshGeometry.hpp"
+#include "io/ImportedModel.hpp"
 
 class Renderer;
 class ReferenceRenderer;
@@ -23,8 +24,14 @@ class QKeyEvent;
  * Manages the graphical context lifecycle, camera state
  * and user interaction with the rendered scene.
  *
+ * Owns the active imported model independently of
+ * its graphical representation and OpenGL resources.
+ *
  * Coordinates mesh rendering and independent spatial
  * reference rendering using a shared camera projection.
+ *
+ * Supports transactional model replacement and
+ * automatic framing of successfully imported geometry.
  *
  * Mathematical and geometric operations remain
  * independent of Qt and OpenGL.
@@ -41,9 +48,54 @@ public:
     explicit Viewport(QWidget* parent = nullptr);
 
     /**
-     * @brief Releases the renderer and its OpenGL resources.
+     * @brief Releases graphical resources and the active model.
      */
     ~Viewport() override;
+
+    /**
+     * @brief Replaces the active model transactionally.
+     *
+     * @param candidate Independently loaded model whose
+     *        ownership is transferred to the viewport.
+     *
+     * Prepares a candidate camera and renderer before
+     * replacing any existing scene resources.
+     *
+     * Automatically frames the imported mesh while
+     * preserving the current orbital orientation.
+     *
+     * The original model, renderer and camera state
+     * remain unchanged if candidate preparation fails.
+     *
+     * Reference grid resources are not reconstructed.
+     *
+     * @pre Must be called on the graphical interface
+     *      thread, outside an active rendering callback.
+     * @pre Candidate metadata must describe its mesh.
+     *
+     * @throws std::invalid_argument if candidate is null.
+     * @throws std::runtime_error if graphical resources
+     *         are unavailable or renderer initialization fails.
+     *
+     * Numerical, allocation and camera validation
+     * exceptions may propagate to the caller.
+     */
+    void replaceModel(
+        std::unique_ptr<slicer::io::ImportedModel> candidate
+    );
+
+    /**
+     * @brief Provides read-only access to the active model.
+     *
+     * @return Pointer to the current imported model,
+     *         or nullptr if no model has been loaded.
+     *
+     * Ownership remains with the viewport.
+     *
+     * The returned pointer is invalidated by successful
+     * model replacement or viewport destruction.
+     */
+    const slicer::io::ImportedModel* activeModel() const noexcept;
 
 protected:
     /**
@@ -129,15 +181,15 @@ private:
      */
     void fitScene();
 
+    // The original indexed mesh remains available
+    // independently of the OpenGL context lifecycle.
+    std::unique_ptr<slicer::io::ImportedModel> m_model;
+
     std::unique_ptr<Renderer> m_renderer;
 
     std::unique_ptr<ReferenceRenderer> m_referenceRenderer;
 
     slicer::camera::OrbitCamera m_camera;
-
-    // Cache printable geometry bounds independently
-    // of visual references for automatic scene framing.
-    std::optional<slicer::geometry::AABB> m_sceneBounds;
 
     // Reference bounds extend the perspective clipping
     // interval without affecting object framing or zoom.

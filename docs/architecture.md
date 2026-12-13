@@ -18,8 +18,8 @@ designed as independent components.
 | core/math | Vector and matrix operations |
 | core/geometry | Indexed meshes, primitives, geometric analysis and topology |
 | core/camera | Orbital camera, scene framing and adaptive perspective clipping |
-| io | STL and OBJ mesh import, polygon triangulation and common mesh loading |
-| ui | Graphical user interface and OpenGL viewport |
+| io | STL and OBJ mesh import, polygon triangulation and imported model metadata |
+| ui | File selection, active model management, information panel and OpenGL viewport |
 | render | Mesh and spatial reference attribute preparation and OpenGL rendering |
 | tests | Automated tests |
 | docs | Technical documentation |
@@ -57,10 +57,24 @@ The fragment shader implements ambient and diffuse
 Lambert lighting in world coordinates.
 
 Depth testing resolves surface visibility.
-Back-face culling is enabled for the outward-oriented
-reference cube.
+Back-face culling is enabled for imported triangular
+meshes using counterclockwise front-face winding.
+
+The original face winding is preserved during import.
+Open surfaces and incorrectly oriented faces may
+therefore disappear when viewed from the back.
 
 The current model transformation is the identity matrix.
+
+The Renderer exposes validateTransformation to check
+the numerical representability of the initial model,
+view and projection transformation before replacement.
+
+This operation reuses the checked conversion to
+single-precision GPU matrix coefficients.
+
+Successful conversion does not guarantee exact
+single-precision geometry or rasterization accuracy.
 
 The Viewport owns an interactive orbital camera and
 provides view and projection matrices to the Renderer.
@@ -260,10 +274,17 @@ an alpha component of one.
 
 #### Shared Scene Rendering
 
-The Viewport owns both the mesh Renderer and
-the ReferenceRenderer.
+The Viewport owns the ReferenceRenderer and an
+optional mesh Renderer associated with the active
+imported model.
 
-Both renderer instances are initialized locally
+The application initially displays only the
+Cartesian grid and coordinate axes.
+
+Spatial reference resources are initialized
+independently of imported mesh resources.
+
+Candidate mesh renderers are initialized locally
 before ownership is committed to the viewport.
 
 Initialization failure releases temporary
@@ -272,7 +293,8 @@ is still current.
 
 The framebuffer is cleared once per frame.
 
-Opaque mesh geometry is rendered first.
+When a mesh renderer is available, opaque
+mesh geometry is rendered first.
 
 Reference lines are rendered afterward using
 the same view matrix, projection matrix and
@@ -288,16 +310,30 @@ Camera movement updates transformation uniforms
 without regenerating reference geometry or
 reallocating its vertex buffer.
 
-Both renderer instances are released with
-the OpenGL context current.
+Graphical resources are released with the
+corresponding OpenGL context current whenever
+the context remains available.
+
+The active CPU-side model and camera state
+are preserved during graphical resource cleanup.
+
+If the OpenGL context is recreated, the retained
+model can be used to reconstruct its renderer.
+
+A failed renderer reconstruction does not
+discard the retained CPU-side geometry.
 
 #### Reference Bounds and Object Framing
 
-The Viewport caches printable geometry bounds
-and spatial reference bounds independently.
+The active ImportedModel stores the original
+mesh bounding box and Cartesian dimensions.
 
-Printable geometry bounds determine automatic
-object framing through the F key.
+The Viewport stores spatial reference bounds
+separately, without duplicating the model AABB.
+
+Model bounds determine automatic framing after
+successful import and explicit framing through
+the F key.
 
 Reference bounds are used only to extend the
 perspective clipping interval.
@@ -341,10 +377,16 @@ infinite grid rendering are deferred.
 The grid and axes remain stationary in world
 space and are not selectable objects.
 
-The reference cube remains centered at the
-world origin, partially below the XY plane.
+The application no longer creates a demonstration
+cube during graphical initialization.
 
-Object placement on the build plate will be
+Imported models retain their original coordinates
+and may extend outside or below the reference grid.
+
+Coplanar reference lines and mesh surfaces may
+produce depth-buffer artifacts.
+
+Automatic placement on the build plate will be
 introduced during object manipulation.
 
 ### Interactive Orbital Camera
@@ -777,11 +819,15 @@ The viewport uses strong keyboard focus.
 
 Scene framing ignores automatic key repetition.
 
-Printable geometry bounds and visual reference
-bounds are cached independently after successful
-renderer initialization.
+The active imported model stores its geometric
+bounds independently of visual reference bounds.
 
-The F key uses printable geometry bounds only.
+Orbital rotation, pan and zoom remain available
+when no model is loaded.
+
+The F key uses the active model bounds only
+and performs no framing operation when no
+model is available.
 
 Reference bounds extend the perspective clipping
 interval shared by both renderers.
@@ -795,13 +841,22 @@ appropriate graphical context lifecycle.
 Viewport resizing changes the projection aspect
 ratio without automatically resetting the camera.
 
-The reference cube initially uses the original
+The empty scene initially uses the default
 85 mm orbital distance.
 
-Explicit framing is available through the F key.
+Successful model import automatically frames
+the active mesh while preserving the current
+orbital orientation.
 
-Automatic framing of imported models will be
-introduced during application integration.
+Explicit framing remains available through
+the F key.
+
+Both automatic and explicit framing prepare
+a candidate camera before committing its state.
+
+Extended clipping and GPU matrix representability
+are validated before the candidate camera replaces
+the previous camera state.
 
 #### Computational Complexity
 
@@ -1357,6 +1412,295 @@ to the slicer_io static library.
 The import library does not depend on Qt,
 OpenGL or rendering modules.
 
+### Imported Model Representation
+
+ImportedModel combines the original indexed
+mesh with its source path, standardized import
+metadata and cached geometric properties.
+
+The structure belongs to the slicer_io library
+and remains independent of Qt and OpenGL.
+
+| Field | Responsibility |
+|---|---|
+| sourcePath | Original filesystem path |
+| imported | MeshLoadResult containing the indexed mesh and import metadata |
+| bounds | Axis-aligned bounding box of the original vertices |
+| dimensions | Cartesian extents along X, Y and Z |
+
+The loadImportedModel function delegates file
+parsing to loadMesh.
+
+The resulting mesh must contain vertices and
+faces before model construction can succeed.
+
+The bounding box is calculated from all stored
+vertices, including unreferenced vertices.
+
+For a bounding box with minimum and maximum
+coordinates, the Cartesian dimensions are:
+
+    dimensions = maximum - minimum
+
+All geometric lengths are expressed in millimeters.
+
+Zero-valued dimensions are valid for planar,
+collinear and coincident geometry.
+
+Dimension calculations reject non-representable
+floating-point results through overflow_error.
+
+The imported mesh is transferred using move
+semantics rather than copying its vertex and
+face containers.
+
+Original coordinates, connectivity, winding,
+duplicate vertices and degenerate faces remain
+subject to the specialized reader policies.
+
+Successful model import does not guarantee
+geometric validity, topological validity,
+printability or GPU representability.
+
+The original reader exceptions propagate
+without replacing their diagnostic messages.
+
+The additional bounding box calculation has
+O(V) time complexity and O(1) auxiliary space
+complexity, excluding the imported model and
+source path.
+
+Cached geometric properties must be recomputed
+if the underlying mesh geometry changes.
+
+### Graphical Application Integration
+
+The application currently supports one active
+imported model.
+
+The MainWindow organizes the file menu, central
+viewport, status bar and model information panel.
+
+The Viewport owns the active ImportedModel
+through a unique ownership pointer.
+
+The original indexed mesh is retained in CPU
+memory independently of its graphical attributes.
+
+The mesh Renderer owns the corresponding
+GPU resources without retaining ownership
+of the original model.
+
+The ReferenceRenderer manages spatial reference
+resources independently of the active model.
+
+#### File Selection
+
+The File menu provides the following commands:
+
+| Command | Shortcut |
+|---|---|
+| Open Model | Standard Open shortcut, typically Ctrl+O |
+| Exit | Ctrl+Q |
+
+QFileDialog provides graphical selection of
+STL and OBJ files.
+
+The selected QString path is converted to
+std::filesystem::path through UTF-16 to preserve
+Unicode filenames on Windows.
+
+Reader selection and format identification
+remain the responsibility of slicer_io.
+
+File selection cancellation does not modify
+the active model or camera state.
+
+Import operations are currently synchronous
+and execute on the graphical interface thread.
+
+#### Transactional Model Replacement
+
+The Viewport replaceModel function receives
+exclusive ownership of an independently
+prepared candidate model.
+
+The current model remains active during
+candidate preparation.
+
+The replacement procedure is:
+
+1. Validate the graphical viewport state.
+2. Copy the current orbital camera.
+3. Frame the candidate model bounding box.
+4. Calculate the candidate view matrix.
+5. Calculate the extended perspective projection.
+6. Validate GPU transformation coefficients.
+7. Activate the viewport OpenGL context.
+8. Initialize a candidate mesh renderer.
+9. Commit the model, renderer and camera.
+10. Request a new graphical frame.
+
+A failed preparation operation does not replace
+the previously active model, renderer or camera.
+
+A candidate renderer is destroyed before its
+OpenGL context is released during exception
+propagation.
+
+QScopeGuard manages context release during
+successful and unsuccessful replacement.
+
+Once candidate preparation succeeds, ownership
+is transferred without copying mesh buffers.
+
+The previous renderer is destroyed while the
+OpenGL context remains current.
+
+Spatial reference resources are not rebuilt
+during mesh replacement.
+
+This policy temporarily retains both previous
+and candidate model resources, increasing peak
+memory consumption in exchange for transactional
+replacement behavior.
+
+#### CPU and GPU Representations
+
+The CPU-side model retains its original indexed
+triangular mesh with double-precision coordinates.
+
+RenderMesh prepares expanded single-precision
+position and normal attributes.
+
+The temporary expanded attribute array is
+released after renderer initialization.
+
+For each renderable triangle, the current
+vertex buffer requires:
+
+    3 vertices * 6 floats * 4 bytes = 72 bytes
+
+The total mesh vertex buffer size is:
+
+    VBO_bytes = 72 * renderedTriangleCount
+
+This expression describes only the expanded
+vertex buffer, not total application memory.
+
+Faces without a defined normal are excluded
+from the graphical representation while
+remaining present in the original mesh.
+
+A model containing no renderable triangles
+is rejected during graphical preparation.
+
+#### Active Model Access
+
+The Viewport activeModel function exposes
+a read-only pointer to the currently loaded
+ImportedModel.
+
+Ownership remains with the viewport.
+
+The pointer is invalidated by successful
+model replacement or viewport destruction.
+
+Interface components must not retain the
+pointer across model replacement operations.
+
+The original model and camera are independent
+of the OpenGL resource lifecycle.
+
+#### Model Information Panel
+
+ModelInformationPanel is implemented as an
+independent QDockWidget.
+
+The panel is initially positioned on the
+right side of the central viewport.
+
+It displays the following information:
+
+| Field | Data source |
+|---|---|
+| File | Source filename |
+| Format | Detected MeshFormat |
+| Vertices | Original indexed vertex count |
+| Triangles | Original triangular face count |
+| Width (X) | Cached X dimension |
+| Depth (Y) | Cached Y dimension |
+| Height (Z) | Cached Z dimension |
+
+The panel does not own the imported mesh
+or retain a persistent model pointer.
+
+Information is obtained directly from the
+committed model after successful replacement.
+
+No additional traversal of the vertex or
+face containers is required.
+
+The original vertex count is independent of
+the expanded graphical vertex count.
+
+The displayed triangle count includes
+degenerate faces retained by the importer.
+
+Dimensions are formatted using ten significant
+digits and the millimeter unit.
+
+Formatting does not modify the original
+double-precision geometric data.
+
+Filenames are displayed as plain text to avoid
+interpreting imported names as HTML.
+
+The panel supports mouse-based text selection.
+
+An empty scene displays an explicit no-model
+message and placeholder values.
+
+Successful replacement updates both the
+information panel and main window title.
+
+Import and renderer preparation failures
+preserve the previous panel information
+and window title.
+
+The status bar and error dialog communicate
+the outcome of the import operation.
+
+#### Current Limitations
+
+The current application is a single-model
+mesh viewer.
+
+Multiple simultaneous objects, object selection,
+object transformations, configurable build plates,
+support generation and slicing are deferred.
+
+Synchronous imports may temporarily block
+the graphical interface for large models.
+
+The application does not yet provide import
+progress reporting or cancellation during parsing.
+
+Large models may exceed CPU or GPU memory
+capacity during transactional replacement.
+
+GPU range validation does not eliminate
+single-precision rounding, cancellation or
+depth-buffer precision limitations.
+
+Recovery after OpenGL context recreation
+is implemented but has not received dedicated
+runtime integration testing.
+
+The current dock panel is an initial interface
+component rather than the final application
+navigation system.
+
 ## 3. Future Modules
 
 | Module | Responsibility |
@@ -1372,9 +1716,30 @@ Future modules will be introduced incrementally.
 The existing io module supports STL and OBJ
 import through a common mesh loading interface.
 
-Graphical file selection, mesh loading and
-scene replacement will be introduced during
-application integration.
+Graphical file selection, transactional scene
+replacement and model information display
+are available in the current application.
+
+The final graphical interface will provide
+a modular lateral navigation system with
+dedicated workspaces for:
+
+- Model information.
+- Automatic support generation and optimization.
+- Manual support placement and editing.
+- Export configuration.
+
+Workspace navigation must preserve the active
+model and camera state.
+
+Each workspace will expose the controls and
+settings required by its corresponding module.
+
+The central three-dimensional viewport remains
+independent of the selected workspace.
+
+The current information dock will evolve
+into this modular interface incrementally.
 
 ## 4. Dependency Rules
 
@@ -1385,7 +1750,14 @@ application integration.
   and geometric bounding boxes.
 - Camera mathematics must remain independent of
   graphical input events and GPU resources.
-- The graphical viewport owns the camera state.
+- The graphical viewport owns the active imported
+  model, camera state and graphical resources.
+- The original model remains independent of
+  the OpenGL context lifecycle.
+- MainWindow coordinates file selection and
+  requests transactional model replacement.
+- The information panel reads committed model
+  metadata without owning mesh geometry.
 - The Renderer receives transformation matrices
   without depending on camera interaction logic.
 - Mesh import may depend on the core.
@@ -1848,6 +2220,16 @@ library named slicer_io.
 The slicer_io target depends on slicer_core
 but does not require Qt or OpenGL.
 
+It contains the specialized STL and OBJ readers,
+the common MeshLoader interface and ImportedModel
+construction.
+
+The graphical application links slicer_core,
+slicer_io and slicer_render_data.
+
+MainWindow, Viewport and ModelInformationPanel
+belong to the graphical application target.
+
 All three static libraries are available when
 SLICER_BUILD_GUI is disabled.
 
@@ -1879,7 +2261,8 @@ The current test executables are:
 | mesh_loader_tests | Common mesh loading interface | 27 |
 | orbit_camera_tests | Orbital camera mathematics and additional reference clipping | 83 |
 | reference_grid_tests | Spatial reference geometry and attribute validation | 21 |
-| Total | | 559 |
+| imported_model_tests | Imported model metadata and module integration | 28 |
+| Total | | 587 |
 
 Each executable reports individual test results
 and returns a nonzero exit code if any test fails.
@@ -2056,6 +2439,61 @@ The reference grid test executable depends on
 slicer_render_data and requires neither Qt
 nor OpenGL.
 
+The ImportedModel test suite contains 28 cases
+distributed across four validation groups:
+
+| Group | Test cases |
+|---|---|
+| File formats and source paths | 7 |
+| Geometric metadata | 12 |
+| Module integration | 4 |
+| Error propagation | 5 |
+
+The imported model tests validate:
+
+- ASCII and binary STL model construction.
+- OBJ model construction and triangulation metadata.
+- Binary STL attribute metadata.
+- Case-insensitive file extensions.
+- Filesystem paths containing spaces and Unicode.
+- Bounding boxes outside the world origin.
+- Planar geometry and zero-valued dimensions.
+- Inclusion of unreferenced vertices in bounds.
+- Preservation of coordinates and face winding.
+- Preservation of duplicate vertices and faces.
+- Preservation of degenerate geometry.
+- Extremely small and large finite dimensions.
+- Three-dimensional model metadata.
+- Exact equivalence with the common mesh loader.
+- Preservation of source geometry during CPU-side
+  render attribute preparation.
+- Camera framing with additional spatial references.
+- Independence of separately imported models.
+- Unsupported extensions and missing files.
+- Propagation of specialized reader diagnostics.
+- Rejection of unrepresentable bounding box dimensions.
+
+Binary STL fixtures are encoded independently
+using explicit little-endian IEEE 754 records.
+
+Geometric metadata is checked against analytically
+known bounding boxes and Cartesian dimensions.
+
+Small nonzero dimensions use a scale-appropriate
+absolute tolerance rather than the ordinary
+geometric test tolerance.
+
+Camera integration tests transform all eight
+model bounding box corners into normalized
+device coordinates using the shared extended
+perspective projection.
+
+The imported_model_tests executable links
+slicer_io and slicer_render_data.
+
+The test executable requires neither Qt
+nor an OpenGL context.
+
 GPU integration is currently validated through
 manual application execution, shader compilation
 logs, buffer size verification and visual inspection.
@@ -2081,9 +2519,47 @@ Shader initialization logs and GPU buffer size
 checks confirm the expected reference resource
 configuration.
 
-Automated GPU integration tests, additional
-regression tests and performance benchmarks
-will be introduced as required.
+Application integration is additionally validated
+through manual graphical execution.
+
+The graphical validation procedure covers:
+
+- Initial scene without a demonstration mesh.
+- Camera navigation without an active model.
+- STL and OBJ file selection.
+- Successful imported model visualization.
+- Automatic framing after import.
+- Explicit framing using the F key.
+- Successive model replacement.
+- Preservation of the active scene when import
+  or renderer preparation fails.
+- Rejection of completely degenerate models.
+- Preservation of Unicode filenames.
+- Accurate model information display.
+- Preservation of previous panel information
+  after unsuccessful import.
+- Viewport resizing and camera interaction.
+- Independent spatial reference resources.
+- Graphical resource cleanup on shutdown.
+
+Validation includes controlled geometric
+fixtures and larger representative meshes
+with different geometric complexities.
+
+Synthetic calibration and stress-test models
+provide reproducible geometry and expected
+dimensional information.
+
+Automated tests currently validate CPU-side
+model construction and module integration.
+
+Graphical transaction behavior, Qt event
+handling and GPU resource management remain
+subject to manual validation.
+
+Dedicated context recreation tests, automated
+GPU integration tests and formal performance
+benchmarks will be introduced as required.
 
 ## 12. Development Principles
 - Incremental implementation.

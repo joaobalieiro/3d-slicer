@@ -42,6 +42,33 @@ public:
     );
 
     /**
+     * @brief Validates the current mesh transformation
+     *        for GPU single-precision representation.
+     *
+     * @param view World-to-camera transformation matrix.
+     * @param projection Perspective projection matrix.
+     *
+     * Uses the current identity model transformation
+     * and the same numerical conversion policy applied
+     * during mesh rendering.
+     *
+     * Does not allocate GPU resources, modify renderer
+     * state or require a current OpenGL context.
+     *
+     * Successful validation guarantees finite converted
+     * matrix coefficients, not exact single-precision
+     * representation or rasterization accuracy.
+     *
+     * @throws std::overflow_error if matrix calculations
+     *         or coefficient conversion exceed the
+     *         supported numerical range.
+     */
+    static void validateTransformation(
+        const slicer::math::Matrix4& view,
+        const slicer::math::Matrix4& projection
+    );
+
+    /**
      * @brief Renders the initialized mesh using supplied
      *        view and projection matrices.
      *
