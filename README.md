@@ -6,7 +6,7 @@ A modular C++20 desktop application for 3D printing preparation, focused on comp
 
 ## Project status
 
-The mesh import and visualization milestone (Phase 1) is implemented and undergoing final release preparation for **v0.2.0**. The current published release is v0.1.0; the `develop` branch contains the latest implementation.
+Version **v0.2.0** marks the completion of Phase 1: mesh import and visualization. This is a development pre-release, not a production-ready slicer. The `main` branch contains published milestones; `develop` contains ongoing development.
 
 The application is currently a single-model mesh viewer, not a production-ready slicer. Object manipulation, support generation, slicing, and printer-specific export are future milestones.
 
@@ -41,6 +41,18 @@ The application is currently a single-model mesh viewer, not a production-ready 
 The mathematical core and import modules do not depend on Qt or OpenGL. CPU-side rendering preparation can also be built and tested independently of the graphical application. Geometry is represented using double precision, with millimeter units and a right-handed, Z-up coordinate system. The original indexed geometry is retained independently of GPU resources.
 
 See [Architecture and mathematical conventions](docs/architecture.md) for implementation details, limitations, numerical policies, and the technical audit.
+
+## Download for Windows
+
+Download the portable Windows x64 package from the [v0.2.0 pre-release](https://github.com/joaobalieiro/3d-slicer/releases/tag/v0.2.0). Extract the entire ZIP archive and launch `slicer.exe` from the extracted directory. Keep the accompanying DLLs and plugin directories in place.
+
+Requirements: Windows x64, a driver supporting desktop OpenGL 3.3 Core or later, and the [Microsoft Visual C++ Redistributable x64](https://aka.ms/vc14/vc_redist.x64.exe). A separate Qt SDK installation is not required. The executable is unsigned.
+
+SHA-256 of the corrected distribution archive:
+
+```
+6f69974cf60a67d2232324226e31a2d4deedf510122644fb5806789587e263b4
+```
 
 ## Build requirements
 
@@ -139,7 +151,7 @@ GitHub Actions runs the complete headless test suite on Windows (MSVC), Linux (G
 ## Development roadmap
 
 - [x] Phase 0: Project foundation
-- [ ] Phase 1: Mesh import and visualization — implementation complete; release preparation in progress
+- [x] Phase 1: Mesh import and visualization
 - [ ] Phase 2: Object manipulation
 - [ ] Phase 3: Manual support generation
 - [ ] Phase 4: Geometric slicing
@@ -150,7 +162,9 @@ Future research includes geometric intersection algorithms, mesh processing, sup
 
 ## Licensing
 
-Project licensing is pending an explicit decision by the author. No open-source license is granted by this README. Third-party dependencies, including Qt, are governed by their respective licenses. See [Qt 6.8 licensing](https://doc.qt.io/qt-6.8/licensing.html).
+This project is licensed under the [MIT License](LICENSE).
+
+Third-party dependencies remain subject to their respective licenses. The Windows package dynamically links to Qt 6.8.3, includes QtBase and QtSvg source archives, applicable license texts and third-party attribution files, and permits replacement of compatible Qt libraries. See [Qt 6.8 licensing](https://doc.qt.io/qt-6.8/licensing.html) and the package's `THIRD_PARTY_NOTICES.txt`.
 
 ## Author
 

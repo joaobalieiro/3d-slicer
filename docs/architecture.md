@@ -2837,10 +2837,10 @@ The audit identified seventeen technical items.
 | AUD-11 | Fixed world-space illumination | Deferred |
 | AUD-12 | Initial information panel limitations | Deferred |
 | AUD-13 | Continuous integration | Resolved |
-| AUD-14 | README and usage documentation | Pending |
-| AUD-15 | Release version synchronization | Pending |
-| AUD-16 | Executable distribution | Pending |
-| AUD-17 | Software licensing and redistribution | Pending |
+| AUD-14 | README and usage documentation | Resolved |
+| AUD-15 | Release version synchronization | Resolved |
+| AUD-16 | Executable distribution | Package prepared and statically inspected |
+| AUD-17 | Software licensing and redistribution | MIT adopted; Qt source archives and notices included |
 
 ### Deferred Technical Improvements
 
@@ -2862,9 +2862,27 @@ arbitrary application-level limits.
 Clean compilation, continuous integration and
 headless sanitizer validation have been completed.
 
-Remaining release preparation activities include
-README updates, licensing, distribution testing
-and version synchronization.
+The README has been updated and the project is
+licensed under the MIT License. The CMake project
+version is synchronized with the v0.2.0 milestone.
+
+The Windows x64 portable distribution uses a Release
+build and dynamically linked Qt 6.8.3 libraries.
+The package contains QtBase and QtSvg source archives,
+license texts and third-party attribution files.
+The corrected archive was inspected for integrity
+and dependency completeness without executing its
+Windows binary in the inspection environment.
+
+The Microsoft Visual C++ Redistributable is an
+external prerequisite. Desktop OpenGL 3.3 Core or
+later is required. The executable is unsigned.
+
+The first distribution is a development pre-release.
+Independent testing on a clean Windows installation
+and independent verification of the exact Qt build
+configuration remain outside the completed audit.
+The package review is not a legal compliance certification.
 
 The audit added seventeen automated regression
 cases without removing existing tests.
@@ -2886,4 +2904,4 @@ future development phases:
 - Additional mathematical libraries.
 - Structural optimization models.
 - Printer export formats.
-- Software licensing.
+- Third-party dependency licensing and redistribution.
