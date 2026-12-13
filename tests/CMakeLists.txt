@@ -134,3 +134,16 @@ add_test(
     NAME mesh_loader_tests
     COMMAND mesh_loader_tests
 )
+
+add_executable(orbit_camera_tests
+    test_orbit_camera.cpp
+)
+
+target_link_libraries(orbit_camera_tests PRIVATE
+    slicer_core
+)
+
+add_test(
+    NAME orbit_camera_tests
+    COMMAND orbit_camera_tests
+)

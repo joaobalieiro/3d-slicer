@@ -7,7 +7,6 @@
 #include <cmath>
 #include <exception>
 #include <limits>
-#include <numbers>
 #include <stdexcept>
 
 #include "math/Matrix.hpp"
@@ -74,13 +73,11 @@ bool Renderer::initialize(
 
 void Renderer::renderMesh(
     QOpenGLFunctions_3_3_Core& gl,
-    int viewportWidth,
-    int viewportHeight
+    const slicer::math::Matrix4& view,
+    const slicer::math::Matrix4& projection
 )
 {
-    if (viewportWidth <= 0 ||
-        viewportHeight <= 0 ||
-        m_vertexCount == 0)
+    if (m_vertexCount == 0)
     {
         return;
     }
@@ -92,24 +89,9 @@ void Renderer::renderMesh(
 
     try
     {
-        const double aspectRatio =
-            static_cast<double>(viewportWidth) /
-            static_cast<double>(viewportHeight);
-
+        // Camera interaction changes the view and
+        // projection matrices, not the model geometry.
         const Matrix4 model = identity();
-
-        const Matrix4 view = lookAt(
-            {45.0, -60.0, 40.0},
-            {0.0, 0.0, 0.0},
-            {0.0, 0.0, 1.0}
-        );
-
-        const Matrix4 projection = perspective(
-            std::numbers::pi / 4.0,
-            aspectRatio,
-            1.0,
-            500.0
-        );
 
         const Matrix4 mvp = multiply(
             projection,

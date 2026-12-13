@@ -17,6 +17,7 @@ designed as independent components.
 | core | Independent domain logic |
 | core/math | Vector and matrix operations |
 | core/geometry | Indexed meshes, primitives, geometric analysis and topology |
+| core/camera | Orbital camera, scene framing and adaptive perspective clipping |
 | io | STL and OBJ mesh import, polygon triangulation and common mesh loading |
 | ui | Graphical user interface and OpenGL viewport |
 | render | CPU-side attribute preparation and OpenGL rendering |
@@ -60,11 +61,389 @@ Back-face culling is enabled for the outward-oriented
 reference cube.
 
 The current model transformation is the identity matrix.
-The reference camera is fixed and uses perspective
-projection with a viewport-dependent aspect ratio.
+
+The Viewport owns an interactive orbital camera and
+provides view and projection matrices to the Renderer.
+
+The Renderer does not manage camera state or process
+mouse and keyboard events.
+
+Camera interaction updates transformation uniforms
+without reconstructing vertex buffers or modifying
+the original mesh geometry.
+
+Perspective projection uses a viewport-dependent
+aspect ratio and adaptive clipping planes.
+
+Lighting remains fixed in world coordinates and
+does not follow the camera orientation.
 
 Non-uniform model scaling will require an appropriate
 inverse-transpose normal transformation.
+
+### Interactive Orbital Camera
+
+The OrbitCamera module provides mathematical camera
+operations independently of Qt and OpenGL.
+
+The Viewport owns the camera state and converts user
+input into mathematical camera operations.
+
+Camera interaction does not modify mesh coordinates,
+object transformations or physical dimensions.
+
+#### Orbital Representation
+
+The camera uses a right-handed Cartesian coordinate
+system with Z pointing upwards.
+
+Its position is determined by the orbital target C,
+distance r, azimuth theta and elevation phi.
+
+The Cartesian camera position E is calculated as:
+
+    E.x = C.x + r * cos(phi) * cos(theta)
+    E.y = C.y + r * cos(phi) * sin(theta)
+    E.z = C.z + r * sin(phi)
+
+Positions and distances are measured in millimeters.
+Angular quantities are expressed in radians.
+
+The initial target is the world origin.
+
+The initial camera position is approximately:
+
+    E = (45, -60, 40)
+
+The corresponding orbital distance is 85 mm.
+
+The initial reference sphere encloses the
+20 mm reference cube.
+
+#### Camera Operations
+
+| Method | Responsibility |
+|---|---|
+| target | Current orbital target |
+| position | Cartesian camera position |
+| distance | Current orbital distance |
+| azimuth | Horizontal orbital angle |
+| elevation | Vertical orbital angle |
+| verticalFovRadians | Vertical field of view |
+| orbit | Orbital rotation |
+| pan | Translation in the viewing plane |
+| zoom | Exponential distance adjustment |
+| fitToBounds | Automatic scene framing |
+| clippingPlanes | Adaptive clipping distances |
+| viewMatrix | World-to-camera transformation |
+| projectionMatrix | Perspective projection |
+
+Orbital rotation preserves the target and distance.
+
+Azimuth is wrapped into the interval [-pi, pi].
+
+Elevation is restricted to the interval from
+-89 degrees to 89 degrees.
+
+The elevation restriction prevents singularities
+when constructing the camera coordinate system
+using a fixed world-up direction.
+
+#### Camera Pan
+
+Pan translates the orbital target in the
+camera viewing plane.
+
+The camera right and up vectors are obtained
+from the first two rows of the view matrix.
+
+The physical displacement per logical pixel
+at the orbital target depth is:
+
+    k = 2 * r * tan(FOV_y / 2) / H
+
+Where H is the viewport height in logical pixels.
+
+For a screen displacement (dx, dy), the target
+translation is:
+
+    delta_C = k * (-dx * right + dy * up)
+
+The signs account for screen coordinates that
+increase rightwards and downwards.
+
+The orbital orientation and distance remain unchanged.
+
+The reference geometry center is not translated.
+
+The orbital target and reference geometry center
+are stored separately.
+
+#### Exponential Zoom
+
+Zoom changes the orbital distance without modifying
+the vertical field of view.
+
+For a normalized wheel displacement w:
+
+    r_new = r * exp(-0.15 * w)
+
+Positive wheel displacement moves the camera towards
+the target.
+
+Negative wheel displacement moves the camera away
+from the target.
+
+The calculation is performed in logarithmic space
+before applying distance constraints.
+
+This prevents premature exponential overflow
+and underflow for extreme wheel input.
+
+Let R represent the reference sphere radius.
+
+The permitted orbital distance interval is:
+
+    r_min = 0.02 * R
+    r_max = 10000 * R
+
+These constraints are specific to camera navigation
+and do not restrict physical mesh dimensions.
+
+#### Automatic Scene Framing
+
+Automatic framing uses the axis-aligned bounding
+box of the scene geometry.
+
+The orbital target is set to the bounding box center.
+
+A conservative bounding sphere is constructed using
+the maximum distance from the computed center
+to either endpoint along each Cartesian axis.
+
+For half-extents hx, hy and hz:
+
+    R = hypot(hx, hy, hz)
+
+For exactly symmetric half-extents, this radius
+equals half the bounding box diagonal.
+
+Using the maximum endpoint distance along each axis
+accounts for possible midpoint rounding asymmetry.
+
+Point-sized bounds use a fallback reference radius
+of 1 mm.
+
+Nonzero radii are bounded below by 1e-6 mm.
+
+Let a represent the viewport aspect ratio.
+
+The vertical and horizontal half-angles are:
+
+    alpha_y = FOV_y / 2
+    alpha_x = atan(a * tan(alpha_y))
+
+The required orbital distance is:
+
+    r = 1.10 * R / sin(min(alpha_x, alpha_y))
+
+The smaller field of view determines the
+conservative framing distance.
+
+The factor 1.10 provides additional framing space.
+
+The method updates the target, reference geometry
+center, reference radius and orbital distance.
+
+The existing orbital orientation is preserved.
+
+Framing states exceeding the supported numerical
+range or orbital distance constraints are rejected.
+
+#### Adaptive Clipping Planes
+
+The camera maintains a reference sphere for
+perspective clipping calculations.
+
+Let E represent the camera position, S the reference
+geometry center and f the unit forward direction.
+
+The signed depth of the sphere center is:
+
+    d = dot(f, S - E)
+
+A padded reference radius is defined as:
+
+    R_padded = 1.10 * R
+
+The positive near-plane floor is:
+
+    near_floor = max(1e-4 * R, 1e-6 * r)
+
+When the padded reference sphere is entirely in
+front of the camera origin:
+
+    near = max(near_floor,
+               min(d - R_padded, 0.5 * r))
+
+Otherwise:
+
+    near = near_floor
+
+The far clipping distance is:
+
+    far = max(d, r) + R_padded
+
+The clipping distances account for both the
+reference geometry and the orbital target.
+
+This separation is important after camera pan,
+when the target no longer coincides with the
+reference geometry center.
+
+Clipping planes remain finite and satisfy:
+
+    0 < near < far
+
+Geometry intersecting the near clipping plane
+may be partially clipped during extreme zoom.
+
+Geometry behind the camera is not made visible
+by extending the far clipping distance.
+
+#### Projection and View Matrices
+
+The camera reuses the mathematical lookAt and
+perspective functions.
+
+The world-up reference direction is:
+
+    up = (0, 0, 1)
+
+The vertical field of view is fixed at 45 degrees.
+
+The projection aspect ratio depends on the
+current viewport dimensions.
+
+The perspective projection uses the OpenGL
+normalized device coordinate depth range [-1, 1].
+
+The complete rendering transformation remains:
+
+    p_clip = P * V * M * p_local
+
+Camera movement changes P and V without
+modifying the model transformation M.
+
+#### Numerical State Validation
+
+Camera operations validate candidate states before
+committing changes to the current state.
+
+Invalid arguments and numerically unsupported
+states are reported through exceptions.
+
+Non-finite inputs, invalid bounding boxes,
+unrepresentable distances and singular camera
+configurations are rejected.
+
+The previous camera state is preserved when
+a modifying operation fails.
+
+Numerical state validation checks the view matrix,
+clipping planes and perspective projection.
+
+Camera-specific distance limits and numerical
+thresholds do not define general mesh tolerances.
+
+Large finite world coordinates may lose sufficient
+precision to make the Cartesian camera position
+indistinguishable from its target.
+
+Such numerically singular states are rejected.
+
+Successful CPU-side camera calculations do not
+guarantee GPU single-precision representability.
+
+#### Graphical Interaction
+
+The Viewport translates Qt input events into
+camera operations.
+
+| Input | Operation |
+|---|---|
+| Right mouse button drag | Orbital rotation |
+| Middle mouse button drag | Camera pan |
+| Vertical mouse wheel | Exponential zoom |
+| F key without modifiers | Frame current scene |
+
+The orbital sensitivity is 0.005 radians per
+logical mouse pixel.
+
+A wheel angle delta of 120 Qt units corresponds
+to one normalized wheel step.
+
+Fractional wheel steps are preserved.
+
+Pixel-based scrolling uses a fallback scale of
+120 logical pixels per normalized wheel step.
+
+Orbital rotation takes priority when both camera
+control buttons are pressed.
+
+The viewport uses strong keyboard focus.
+
+Scene framing ignores automatic key repetition.
+
+The current scene bounds are cached after
+successful renderer initialization.
+
+Input events update the mathematical camera state
+and request repainting through QWidget::update().
+
+OpenGL rendering commands remain within the
+appropriate graphical context lifecycle.
+
+Viewport resizing changes the projection aspect
+ratio without automatically resetting the camera.
+
+The reference cube initially uses the original
+85 mm orbital distance.
+
+Explicit framing is available through the F key.
+
+Automatic framing of imported models will be
+introduced during application integration.
+
+#### Computational Complexity
+
+All current OrbitCamera operations have constant
+time and auxiliary space complexity.
+
+Automatic framing consumes an existing AABB
+without traversing the source mesh vertices.
+
+The initial bounding box calculation has O(V)
+time complexity and constant auxiliary space.
+
+Camera state updates do not rebuild GPU mesh buffers.
+
+#### Current Limitations
+
+The camera currently supports perspective projection
+and target-centered orbital navigation.
+
+Orthographic projection, free-flight navigation,
+quaternion-based orientation and cursor-centered
+zoom are outside the current scope.
+
+Sphere-based framing is conservative and may leave
+additional empty space around elongated geometry.
+
+Adaptive clipping improves the useful depth range
+but does not eliminate depth-buffer precision limits.
+
+Lighting remains independent of camera orientation.
 
 ### STL Import
 
@@ -594,7 +973,7 @@ OpenGL or rendering modules.
 
 | Module | Responsibility |
 |---|---|
-| input | Mouse, keyboard and object selection |
+| input | Object selection and manipulation controls |
 | supports | Support generation and validation |
 | slicing | Geometric slicing and layer generation |
 | optimization | Automatic support optimization |
@@ -614,6 +993,13 @@ application integration.
 - The graphical interface may depend on the core.
 - Tests may depend on the core, mesh import and CPU-side rendering data.
 - The core must not depend on Qt or OpenGL.
+- The camera module may depend on core mathematics
+  and geometric bounding boxes.
+- Camera mathematics must remain independent of
+  graphical input events and GPU resources.
+- The graphical viewport owns the camera state.
+- The Renderer receives transformation matrices
+  without depending on camera interaction logic.
 - Mesh import may depend on the core.
 - Mesh import must not depend on Qt, OpenGL or rendering modules.
 - CPU-side rendering data may depend on the core.
@@ -1076,7 +1462,8 @@ The current test executables are:
 | stl_reader_tests | ASCII and binary STL import | 59 |
 | obj_reader_tests | OBJ import and polygon triangulation | 91 |
 | mesh_loader_tests | Common mesh loading interface | 27 |
-| Total | | 455 |
+| orbit_camera_tests | Orbital camera mathematics and numerical constraints | 63 |
+| Total | | 518 |
 
 Each executable reports individual test results
 and returns a nonzero exit code if any test fails.
@@ -1161,9 +1548,51 @@ The MeshLoader test suite validates:
 OBJ and MeshLoader tests do not require
 Qt or OpenGL.
 
+The orbital camera test suite validates:
+
+- Initial camera state and reference position.
+- Orbital rotation and angular periodicity.
+- Elevation constraints.
+- Pan direction and displacement magnitude.
+- Distance-dependent pan scaling.
+- Exponential zoom and fractional wheel steps.
+- Minimum and maximum orbital distances.
+- Automatic framing across viewport aspect ratios.
+- Translated, planar and elongated geometry.
+- Point-sized and extremely small bounding boxes.
+- Large finite geometry in double precision.
+- Adaptive near and far clipping distances.
+- Right-handed orthonormal camera coordinates.
+- World-to-camera transformations.
+- Perspective projection and NDC depth mapping.
+- Invalid arguments and numerical overflow.
+- Preservation of camera state after failed operations.
+
+Framing tests transform all eight AABB corners
+into clip coordinates and normalized device
+coordinates.
+
+Positive homogeneous W and valid NDC coordinates
+are required for successful framing.
+
+Exception tests verify the expected exception type
+and exact preservation of the observable camera
+state after a rejected operation.
+
+The camera test executable depends only on
+slicer_core and does not require Qt or OpenGL.
+
 GPU integration is currently validated through
 manual application execution, shader compilation
 logs, buffer size verification and visual inspection.
+
+Camera interaction is manually validated through
+orbital rotation, pan, zoom, automatic framing,
+viewport resizing and application shutdown.
+
+Visual boundary tests include angular limits,
+extreme zoom, recovery after displacement and
+framing in narrow viewports.
 
 Automated GPU integration tests, additional
 regression tests and performance benchmarks

@@ -5,13 +5,33 @@
 #include <QDebug>
 #include <QOpenGLContext>
 #include <QSurfaceFormat>
+#include <QMouseEvent>
+#include <QWheelEvent>
+#include <QKeyEvent>
 
 #include <exception>
 #include <utility>
 
+namespace
+{
+    // Angular displacement per logical mouse pixel.
+    constexpr double ORBIT_SENSITIVITY = 0.005;
+
+    // Qt wheel angle deltas use eighths of a degree.
+    // A conventional 15-degree wheel step equals 120 units.
+    constexpr double WHEEL_UNITS_PER_STEP = 120.0;
+
+    // Fallback scaling for devices that provide
+    // pixel-based scrolling without vertical angle deltas.
+    constexpr double SCROLL_PIXELS_PER_STEP = 120.0;
+}
+
 Viewport::Viewport(QWidget* parent)
     : QOpenGLWidget(parent)
 {
+    // Allow keyboard commands after mouse interaction
+    // and through normal keyboard focus navigation.
+    setFocusPolicy(Qt::StrongFocus);
 }
 
 Viewport::~Viewport()
@@ -71,11 +91,26 @@ void Viewport::initializeGL()
         const auto cube =
             slicer::geometry::makeCube(20.0);
 
+        // The current model transformation is the
+        // identity, so local and world bounds coincide.
+        const auto bounds =
+            slicer::geometry::boundingBox(cube);
+
+        if (!bounds)
+        {
+            qCritical() << "Reference mesh has no scene bounds.";
+            return;
+        }
+
         if (!renderer->initialize(*this, cube))
         {
             qCritical() << "Renderer initialization failed.";
             return;
         }
+
+        // Cache the bounds only after successful
+        // initialization of the rendering resources.
+        m_sceneBounds = bounds;
     }
     catch (const std::exception& error)
     {
@@ -124,13 +159,37 @@ void Viewport::paintGL()
         GL_STENCIL_BUFFER_BIT
     );
 
-    if (m_renderer)
+    if (
+        m_renderer &&
+        width() > 0 &&
+        height() > 0
+    )
     {
-        m_renderer->renderMesh(
-            *this,
-            width(),
-            height()
-        );
+        try
+        {
+            const double aspectRatio =
+                static_cast<double>(width()) /
+                static_cast<double>(height());
+
+            const auto view =
+                m_camera.viewMatrix();
+
+            const auto projection =
+                m_camera.projectionMatrix(
+                    aspectRatio
+                );
+
+            m_renderer->renderMesh(
+                *this,
+                view,
+                projection
+            );
+        }
+        catch (const std::exception& error)
+        {
+            qCritical() << "Camera matrix preparation failed:"
+                        << error.what();
+        }
     }
 }
 
@@ -191,6 +250,279 @@ void Viewport::resizeGL(int width, int height)
     }
 }
 
+// =============================================================
+// CAMERA MOUSE INTERACTION
+// =============================================================
+
+void Viewport::mousePressEvent(
+    QMouseEvent* event
+)
+{
+    if (
+        m_functionsReady &&
+        m_renderer &&
+        (
+            event->button() == Qt::RightButton ||
+            event->button() == Qt::MiddleButton
+        )
+    )
+    {
+        // Start each drag from the current position
+        // to prevent jumps caused by stale coordinates.
+        m_lastMousePosition = event->position();
+
+        setFocus(Qt::MouseFocusReason);
+
+        event->accept();
+
+        return;
+    }
+
+    QOpenGLWidget::mousePressEvent(event);
+}
+
+void Viewport::mouseMoveEvent(
+    QMouseEvent* event
+)
+{
+    const bool orbitActive =
+        event->buttons().testFlag(
+            Qt::RightButton
+        );
+
+    const bool panActive =
+        event->buttons().testFlag(
+            Qt::MiddleButton
+        );
+
+    if (
+        !m_functionsReady ||
+        !m_renderer ||
+        (!orbitActive && !panActive)
+    )
+    {
+        QOpenGLWidget::mouseMoveEvent(event);
+
+        return;
+    }
+
+    const QPointF currentPosition =
+        event->position();
+
+    const QPointF displacement =
+        currentPosition - m_lastMousePosition;
+
+    // Advance the reference position even if the
+    // camera update is rejected, preventing accumulated
+    // displacement from affecting later mouse events.
+    m_lastMousePosition = currentPosition;
+
+    if (
+        displacement.x() == 0.0 &&
+        displacement.y() == 0.0
+    )
+    {
+        event->accept();
+
+        return;
+    }
+
+    try
+    {
+        if (orbitActive)
+        {
+            // Convert screen displacement to radians.
+            // Negate horizontal movement so dragging
+            // right decreases the camera azimuth.
+            // Screen Y increases downwards, so dragging
+            // upwards increases camera elevation.
+            const double deltaAzimuth =
+                -displacement.x() *
+                ORBIT_SENSITIVITY;
+
+            const double deltaElevation =
+                -displacement.y() *
+                ORBIT_SENSITIVITY;
+
+            m_camera.orbit(
+                deltaAzimuth,
+                deltaElevation
+            );
+        }
+        else if (panActive && height() > 0)
+        {
+            // Both mouse displacement and viewport
+            // height are expressed in logical pixels.
+            m_camera.pan(
+                displacement.x(),
+                displacement.y(),
+                static_cast<double>(height())
+            );
+        }
+
+        // Request a repaint through Qt rather than
+        // issuing OpenGL commands from an input event.
+        update();
+    }
+    catch (const std::exception& error)
+    {
+        qWarning() << "Camera drag rejected:"
+                   << error.what();
+    }
+
+    event->accept();
+}
+
+void Viewport::mouseReleaseEvent(
+    QMouseEvent* event
+)
+{
+    if (
+        m_functionsReady &&
+        m_renderer &&
+        (
+            event->button() == Qt::RightButton ||
+            event->button() == Qt::MiddleButton
+        )
+    )
+    {
+        // Keep the position synchronized when switching
+        // between overlapping mouse button interactions.
+        m_lastMousePosition = event->position();
+
+        event->accept();
+
+        return;
+    }
+
+    QOpenGLWidget::mouseReleaseEvent(event);
+}
+
+// =============================================================
+// CAMERA ZOOM
+// =============================================================
+
+void Viewport::wheelEvent(
+    QWheelEvent* event
+)
+{
+    if (!m_functionsReady || !m_renderer)
+    {
+        QOpenGLWidget::wheelEvent(event);
+
+        return;
+    }
+
+    const int angleDelta =
+        event->angleDelta().y();
+
+    double wheelSteps = 0.0;
+
+    if (angleDelta != 0)
+    {
+        // Preserve fractional steps from high-resolution
+        // mouse wheels instead of using integer division.
+        wheelSteps =
+            static_cast<double>(angleDelta) /
+            WHEEL_UNITS_PER_STEP;
+    }
+    else
+    {
+        // Some scrolling devices report pixel deltas
+        // without corresponding angle deltas.
+        wheelSteps =
+            static_cast<double>(
+                event->pixelDelta().y()
+            ) / SCROLL_PIXELS_PER_STEP;
+    }
+
+    if (wheelSteps == 0.0)
+    {
+        QOpenGLWidget::wheelEvent(event);
+
+        return;
+    }
+
+    try
+    {
+        m_camera.zoom(wheelSteps);
+
+        update();
+    }
+    catch (const std::exception& error)
+    {
+        qWarning() << "Camera zoom rejected:"
+                   << error.what();
+    }
+
+    event->accept();
+}
+
+// =============================================================
+// CAMERA KEYBOARD INTERACTION
+// =============================================================
+
+void Viewport::keyPressEvent(
+    QKeyEvent* event
+)
+{
+    if (
+        event->key() == Qt::Key_F &&
+        event->modifiers() == Qt::NoModifier
+    )
+    {
+        // Framing is an explicit command rather than
+        // a continuous action driven by key repetition.
+        if (!event->isAutoRepeat())
+        {
+            fitScene();
+        }
+
+        event->accept();
+
+        return;
+    }
+
+    QOpenGLWidget::keyPressEvent(event);
+}
+
+// =============================================================
+// AUTOMATIC SCENE FRAMING
+// =============================================================
+
+void Viewport::fitScene()
+{
+    if (
+        !m_functionsReady ||
+        !m_renderer ||
+        !m_sceneBounds ||
+        width() <= 0 ||
+        height() <= 0
+    )
+    {
+        return;
+    }
+
+    try
+    {
+        const double aspectRatio =
+            static_cast<double>(width()) /
+            static_cast<double>(height());
+
+        m_camera.fitToBounds(
+            *m_sceneBounds,
+            aspectRatio
+        );
+
+        update();
+    }
+    catch (const std::exception& error)
+    {
+        qWarning() << "Camera framing rejected:"
+                   << error.what();
+    }
+}
+
 void Viewport::cleanupGL()
 {
     if (!m_renderer)
@@ -201,6 +533,10 @@ void Viewport::cleanupGL()
     makeCurrent();
 
     m_renderer.reset();
+
+    // Cached bounds belong to the initialized scene
+    // and must not survive its resource cleanup.
+    m_sceneBounds.reset();
 
     doneCurrent();
 

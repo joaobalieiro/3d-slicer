@@ -6,6 +6,7 @@
 #include <QOpenGLFunctions_3_3_Core>
 
 #include "geometry/Mesh.hpp"
+#include "math/Matrix.hpp"
 
 /**
  * @brief Manages OpenGL mesh rendering resources.
@@ -41,24 +42,29 @@ public:
     );
 
     /**
-     * @brief Renders the initialized mesh in perspective.
-     *
-     * Uses a fixed reference camera and directional lighting.
+     * @brief Renders the initialized mesh using supplied
+     *        view and projection matrices.
      *
      * @param gl Initialized OpenGL 3.3 Core functions.
-     * @param viewportWidth Width of the viewport in pixels.
-     * @param viewportHeight Height of the viewport in pixels.
+     * @param view World-to-camera transformation matrix.
+     * @param projection Perspective projection matrix.
      *
-     * The viewport dimensions determine the projection
-     * aspect ratio.
+     * The model transformation remains the identity matrix.
+     * Camera interaction is managed externally.
+     *
+     * Matrix coefficients are converted to single
+     * precision before being uploaded to the GPU.
+     *
+     * Rendering does not modify the source mesh or
+     * rebuild its vertex buffers.
      *
      * @pre The renderer must be successfully initialized.
      * @pre The corresponding OpenGL context must be current.
      */
     void renderMesh(
         QOpenGLFunctions_3_3_Core& gl,
-        int viewportWidth,
-        int viewportHeight
+        const slicer::math::Matrix4& view,
+        const slicer::math::Matrix4& projection
     );
 
 private:
