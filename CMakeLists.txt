@@ -40,6 +40,8 @@ if(SLICER_BUILD_GUI)
         src/ui/Viewport.cpp
         src/render/Renderer.hpp
         src/render/Renderer.cpp
+        src/render/ReferenceRenderer.hpp
+        src/render/ReferenceRenderer.cpp
     )
 
     # Embed shader sources to avoid runtime filesystem dependencies.
@@ -49,6 +51,8 @@ if(SLICER_BUILD_GUI)
         FILES
             src/render/shaders/basic.vert
             src/render/shaders/basic.frag
+            src/render/shaders/reference.vert
+            src/render/shaders/reference.frag
     )
 
     target_include_directories(slicer PRIVATE

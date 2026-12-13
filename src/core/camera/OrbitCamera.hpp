@@ -200,6 +200,42 @@ namespace slicer::camera
         ClippingPlanes clippingPlanes() const;
 
         /**
+         * @brief Extends the adaptive clipping range to
+         *        include additional spatial references.
+         *
+         * @param additionalBounds Additional world-space
+         *        bounding box in millimeters.
+         *
+         * Calculates the signed camera-space depth of
+         * all eight bounding box corners.
+         *
+         * Extends the original clipping interval when
+         * necessary, without changing the orbital state.
+         *
+         * Additional bounds do not affect the orbital
+         * target, zoom constraints or automatic framing.
+         *
+         * Bounds entirely behind or on the camera plane
+         * do not modify the original clipping interval.
+         *
+         * A positive near-plane floor is preserved.
+         * References intersecting this plane may be clipped.
+         *
+         * @return Extended near and far clipping distances.
+         *
+         * @throws std::invalid_argument if the additional
+         *         bounding box is invalid.
+         * @throws std::overflow_error if depth calculations
+         *         or clipping distances are not representable.
+         *
+         * Time complexity: O(1).
+         * Space complexity: O(1).
+         */
+        ClippingPlanes clippingPlanes(
+            const geometry::AABB& additionalBounds
+        ) const;
+
+        /**
          * @brief Calculates the world-to-camera transformation.
          *
          * @return View matrix using column-vector mathematics.
@@ -222,6 +258,31 @@ namespace slicer::camera
          */
         math::Matrix4 projectionMatrix(
             double aspectRatio
+        ) const;
+
+        /**
+         * @brief Calculates a perspective projection including
+         *        additional spatial references.
+         *
+         * @param aspectRatio Viewport width divided by height.
+         * @param additionalBounds Additional world-space
+         *        bounding box in millimeters.
+         *
+         * Uses the existing field of view and extends
+         * the clipping interval when required.
+         *
+         * Does not modify any camera state.
+         *
+         * @return OpenGL-compatible perspective matrix.
+         *
+         * @throws std::invalid_argument if the aspect ratio
+         *         or additional bounds are invalid.
+         * @throws std::overflow_error if clipping distances
+         *         or projection coefficients are not representable.
+         */
+        math::Matrix4 projectionMatrix(
+            double aspectRatio,
+            const geometry::AABB& additionalBounds
         ) const;
 
     private:

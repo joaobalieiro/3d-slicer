@@ -1,5 +1,7 @@
 #include "Viewport.hpp"
 #include "render/Renderer.hpp"
+#include "render/ReferenceRenderer.hpp"
+#include "render/ReferenceGrid.hpp"
 #include "geometry/MeshPrimitives.hpp"
 
 #include <QDebug>
@@ -84,44 +86,75 @@ void Viewport::initializeGL()
 
     qInfo() << "OpenGL profile: Core";
 
-    auto renderer = std::make_unique<Renderer>();
-
     try
     {
         const auto cube =
             slicer::geometry::makeCube(20.0);
 
-        // The current model transformation is the
-        // identity, so local and world bounds coincide.
         const auto bounds =
             slicer::geometry::boundingBox(cube);
 
         if (!bounds)
         {
-            qCritical() << "Reference mesh has no scene bounds.";
+            qCritical()
+                << "Reference mesh has no scene bounds.";
+
             return;
         }
+
+        // Generate the spatial reference attributes
+        // once during graphical resource initialization.
+        const auto references =
+            slicer::render::buildReferenceGrid();
+
+        auto renderer =
+            std::make_unique<Renderer>();
+
+        auto referenceRenderer =
+            std::make_unique<ReferenceRenderer>();
 
         if (!renderer->initialize(*this, cube))
         {
-            qCritical() << "Renderer initialization failed.";
+            qCritical()
+                << "Renderer initialization failed.";
+
             return;
         }
 
-        // Cache the bounds only after successful
-        // initialization of the rendering resources.
+        if (!referenceRenderer->initialize(
+                *this,
+                references))
+        {
+            qCritical()
+                << "Reference renderer initialization failed.";
+
+            return;
+        }
+
+        // Commit both renderers only after successful
+        // initialization of their GPU resources.
+        //
+        // Local renderer instances are destroyed with
+        // the OpenGL context still current on failure.
+        m_renderer = std::move(renderer);
+
+        m_referenceRenderer =
+            std::move(referenceRenderer);
+
+        // Printable geometry and visual references
+        // maintain independent world-space bounds.
         m_sceneBounds = bounds;
+
+        m_referenceBounds = references.bounds;
     }
     catch (const std::exception& error)
     {
-        qCritical() << "Mesh preparation failed:"
-                    << error.what();
+        qCritical()
+            << "Scene preparation failed:"
+            << error.what();
 
         return;
     }
-
-    m_renderer = std::move(renderer);
-
     connect(
         context(),
         &QOpenGLContext::aboutToBeDestroyed,
@@ -138,21 +171,30 @@ void Viewport::paintGL()
         return;
     }
 
-    // Resolve visibility using the depth buffer.
+    // Both mesh and reference rendering share
+    // the same depth testing configuration.
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_LESS);
     glDepthMask(GL_TRUE);
 
-    // The reference cube has outward-facing CCW winding.
+    // Back-face culling applies to triangular geometry.
+    // Independent line primitives are not face-culled.
     glEnable(GL_CULL_FACE);
     glCullFace(GL_BACK);
     glFrontFace(GL_CCW);
 
-    glClearColor(0.125f, 0.145f, 0.180f, 1.0f);
+    glClearColor(
+        0.125f,
+        0.145f,
+        0.180f,
+        1.0f
+    );
+
     glClearDepth(1.0);
     glClearStencil(0);
 
-    // Reset the framebuffer before rendering the scene.
+    // Clear the framebuffer once for the entire scene.
+    // Both renderers must retain the same depth buffer.
     glClear(
         GL_COLOR_BUFFER_BIT |
         GL_DEPTH_BUFFER_BIT |
@@ -160,36 +202,58 @@ void Viewport::paintGL()
     );
 
     if (
-        m_renderer &&
-        width() > 0 &&
-        height() > 0
+        !m_renderer ||
+        !m_referenceRenderer ||
+        !m_referenceBounds ||
+        width() <= 0 ||
+        height() <= 0
     )
     {
-        try
-        {
-            const double aspectRatio =
-                static_cast<double>(width()) /
-                static_cast<double>(height());
+        return;
+    }
 
-            const auto view =
-                m_camera.viewMatrix();
+    try
+    {
+        const double aspectRatio =
+            static_cast<double>(width()) /
+            static_cast<double>(height());
 
-            const auto projection =
-                m_camera.projectionMatrix(
-                    aspectRatio
-                );
+        const auto view =
+            m_camera.viewMatrix();
 
-            m_renderer->renderMesh(
-                *this,
-                view,
-                projection
+        // Extend the clipping interval to include
+        // the spatial references without modifying
+        // orbital camera state or object framing.
+        const auto projection =
+            m_camera.projectionMatrix(
+                aspectRatio,
+                *m_referenceBounds
             );
-        }
-        catch (const std::exception& error)
-        {
-            qCritical() << "Camera matrix preparation failed:"
-                        << error.what();
-        }
+
+        // Render opaque mesh geometry first.
+        // Its visible surfaces populate the depth buffer.
+        m_renderer->renderMesh(
+            *this,
+            view,
+            projection
+        );
+
+        // Render spatial references using the same
+        // camera matrices and existing depth buffer.
+        //
+        // Reference lines behind visible mesh surfaces
+        // are rejected by the depth test.
+        m_referenceRenderer->render(
+            *this,
+            view,
+            projection
+        );
+    }
+    catch (const std::exception& error)
+    {
+        qCritical()
+            << "Camera matrix preparation failed:"
+            << error.what();
     }
 }
 
@@ -525,18 +589,27 @@ void Viewport::fitScene()
 
 void Viewport::cleanupGL()
 {
-    if (!m_renderer)
+    if (
+        !m_renderer &&
+        !m_referenceRenderer
+    )
     {
         return;
     }
 
+    // Both renderers own OpenGL resources that
+    // must be released with the context current.
     makeCurrent();
+
+    m_referenceRenderer.reset();
 
     m_renderer.reset();
 
-    // Cached bounds belong to the initialized scene
-    // and must not survive its resource cleanup.
+    // Cached bounds belong to the initialized
+    // graphical scene and its visual references.
     m_sceneBounds.reset();
+
+    m_referenceBounds.reset();
 
     doneCurrent();
 
@@ -550,4 +623,6 @@ void Viewport::cleanupGL()
     );
 
     qInfo() << "Renderer resources released.";
+
+    qInfo() << "Reference renderer resources released.";
 }

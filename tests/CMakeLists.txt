@@ -147,3 +147,16 @@ add_test(
     NAME orbit_camera_tests
     COMMAND orbit_camera_tests
 )
+
+add_executable(reference_grid_tests
+    test_reference_grid.cpp
+)
+
+target_link_libraries(reference_grid_tests PRIVATE
+    slicer_render_data
+)
+
+add_test(
+    NAME reference_grid_tests
+    COMMAND reference_grid_tests
+)

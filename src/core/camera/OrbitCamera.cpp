@@ -1,7 +1,9 @@
 #include "OrbitCamera.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <limits>
 #include <numbers>
 #include <stdexcept>
 
@@ -34,9 +36,35 @@ namespace slicer::camera
 
         constexpr double NEAR_DISTANCE_FACTOR = 1e-6;
 
+        // Additional depth margins keep reference
+        // endpoints away from the clipping boundaries.
+        constexpr double REFERENCE_NEAR_MARGIN = 0.95;
+
+        constexpr double REFERENCE_FAR_MARGIN = 1.05;
+
         constexpr math::Vector3 WORLD_UP{
             0.0, 0.0, 1.0
         };
+
+        /**
+         * @brief Calculates the positive near-plane floor.
+         *
+         * @param sceneRadius Reference geometry radius in mm.
+         * @param distance Orbital distance in mm.
+         *
+         * Both clipping interfaces share this numerical
+         * policy to preserve consistent depth constraints.
+         */
+        double nearPlaneFloor(
+            double sceneRadius,
+            double distance
+        ) noexcept
+        {
+            return std::max(
+                NEAR_RADIUS_FACTOR * sceneRadius,
+                NEAR_DISTANCE_FACTOR * distance
+            );
+        }
 
         // =====================================================
         // INPUT VALIDATION
@@ -565,9 +593,9 @@ namespace slicer::camera
         // The scale-dependent floor limits depth-buffer
         // precision loss when the camera enters the sphere.
         const double nearFloor =
-            std::max(
-                NEAR_RADIUS_FACTOR * m_sceneRadius,
-                NEAR_DISTANCE_FACTOR * m_distance
+            nearPlaneFloor(
+                m_sceneRadius,
+                m_distance
             );
 
         double nearPlane = nearFloor;
@@ -614,6 +642,178 @@ namespace slicer::camera
         };
     }
 
+        ClippingPlanes OrbitCamera::clippingPlanes(
+        const geometry::AABB& additionalBounds
+    ) const
+    {
+        validateBounds(additionalBounds);
+
+        // Start with the existing geometry-dependent
+        // clipping interval. Additional references may
+        // extend this interval but must not shrink it.
+        ClippingPlanes planes =
+            clippingPlanes();
+
+        const math::Vector3 eye =
+            position();
+
+        const math::Matrix4 view =
+            viewMatrix();
+
+        const math::Vector3 forward{
+            -view(2, 0),
+            -view(2, 1),
+            -view(2, 2)
+        };
+
+        const std::array<double, 2> xCoordinates{
+            additionalBounds.minimum.x,
+            additionalBounds.maximum.x
+        };
+
+        const std::array<double, 2> yCoordinates{
+            additionalBounds.minimum.y,
+            additionalBounds.maximum.y
+        };
+
+        const std::array<double, 2> zCoordinates{
+            additionalBounds.minimum.z,
+            additionalBounds.maximum.z
+        };
+
+        double minimumDepth =
+            std::numeric_limits<double>::infinity();
+
+        double maximumDepth =
+            -std::numeric_limits<double>::infinity();
+
+        // Camera-space depth is an affine function
+        // of world-space position. Its extrema over
+        // an AABB occur at the box corners.
+        for (const double x : xCoordinates)
+        {
+            for (const double y : yCoordinates)
+            {
+                for (const double z : zCoordinates)
+                {
+                    const math::Vector3 displacement{
+                        x - eye.x,
+                        y - eye.y,
+                        z - eye.z
+                    };
+
+                    if (!isFinite(displacement))
+                    {
+                        throw std::overflow_error(
+                            "Reference displacement exceeds "
+                            "the numeric range."
+                        );
+                    }
+
+                    const double depth =
+                        math::dot(
+                            forward,
+                            displacement
+                        );
+
+                    if (!std::isfinite(depth))
+                    {
+                        throw std::overflow_error(
+                            "Reference depth exceeds "
+                            "the numeric range."
+                        );
+                    }
+
+                    minimumDepth =
+                        std::min(
+                            minimumDepth,
+                            depth
+                        );
+
+                    maximumDepth =
+                        std::max(
+                            maximumDepth,
+                            depth
+                        );
+                }
+            }
+        }
+
+        // References entirely behind or on the camera
+        // plane cannot become visible by extending
+        // the positive perspective clipping interval.
+        if (maximumDepth <= 0.0)
+        {
+            return planes;
+        }
+
+        const double nearFloor =
+            nearPlaneFloor(
+                m_sceneRadius,
+                m_distance
+            );
+
+        if (minimumDepth <= 0.0)
+        {
+            // The additional bounding box intersects
+            // the camera plane. Preserve the positive
+            // floor instead of using a negative near plane.
+            planes.nearPlane = nearFloor;
+        }
+        else
+        {
+            // Lower the near plane only when needed
+            // to include the front of the reference bounds.
+            const double referenceNear =
+                REFERENCE_NEAR_MARGIN *
+                minimumDepth;
+
+            planes.nearPlane =
+                std::max(
+                    nearFloor,
+                    std::min(
+                        planes.nearPlane,
+                        referenceNear
+                    )
+                );
+        }
+
+        // Extend the far plane to include the
+        // farthest reference depth with a safety margin.
+        const double referenceFar =
+            REFERENCE_FAR_MARGIN *
+            maximumDepth;
+
+        if (!std::isfinite(referenceFar))
+        {
+            throw std::overflow_error(
+                "Reference far plane exceeds "
+                "the numeric range."
+            );
+        }
+
+        planes.farPlane =
+            std::max(
+                planes.farPlane,
+                referenceFar
+            );
+
+        if (
+            !std::isfinite(planes.nearPlane) ||
+            !std::isfinite(planes.farPlane) ||
+            planes.nearPlane <= 0.0 ||
+            planes.farPlane <= planes.nearPlane
+        )
+        {
+            throw std::overflow_error(
+                "Extended clipping planes are "
+                "not representable."
+            );
+        }
+
+        return planes;
+    }
+
     // =========================================================
     // VIEW AND PROJECTION MATRICES
     // =========================================================
@@ -636,6 +836,26 @@ namespace slicer::camera
         const ClippingPlanes planes =
             clippingPlanes();
 
+        return math::perspective(
+            FOV_Y,
+            aspectRatio,
+            planes.nearPlane,
+            planes.farPlane
+        );
+    }
+
+        math::Matrix4 OrbitCamera::projectionMatrix(
+        double aspectRatio,
+        const geometry::AABB& additionalBounds
+    ) const
+    {
+        validateAspectRatio(aspectRatio);
+
+        const ClippingPlanes planes =
+            clippingPlanes(additionalBounds);
+
+        // Preserve the existing field of view.
+        // Only the perspective depth interval is extended.
         return math::perspective(
             FOV_Y,
             aspectRatio,

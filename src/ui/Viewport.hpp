@@ -11,6 +11,7 @@
 #include "geometry/MeshGeometry.hpp"
 
 class Renderer;
+class ReferenceRenderer;
 class QMouseEvent;
 class QWheelEvent;
 class QKeyEvent;
@@ -21,6 +22,9 @@ class QKeyEvent;
  *
  * Manages the graphical context lifecycle, camera state
  * and user interaction with the rendered scene.
+ *
+ * Coordinates mesh rendering and independent spatial
+ * reference rendering using a shared camera projection.
  *
  * Mathematical and geometric operations remain
  * independent of Qt and OpenGL.
@@ -127,11 +131,17 @@ private:
 
     std::unique_ptr<Renderer> m_renderer;
 
+    std::unique_ptr<ReferenceRenderer> m_referenceRenderer;
+
     slicer::camera::OrbitCamera m_camera;
 
-    // Cache world-space scene bounds so camera
-    // interaction does not traverse mesh vertices.
+    // Cache printable geometry bounds independently
+    // of visual references for automatic scene framing.
     std::optional<slicer::geometry::AABB> m_sceneBounds;
+
+    // Reference bounds extend the perspective clipping
+    // interval without affecting object framing or zoom.
+    std::optional<slicer::geometry::AABB> m_referenceBounds;
 
     QPointF m_lastMousePosition;
 

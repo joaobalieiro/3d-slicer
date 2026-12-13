@@ -1484,5 +1484,624 @@ int main()
         );
     });
 
+        // =========================================================
+    // ADDITIONAL REFERENCE CLIPPING - 10 TESTS
+    // =========================================================
+
+    tests.run("Contained additional bounds preserve clipping", []()
+    {
+        const auto camera = makeAxisCamera();
+
+        const auto original =
+            camera.clippingPlanes();
+
+        const auto extended =
+            camera.clippingPlanes(CUBE_BOUNDS);
+
+        // The reference cube already belongs to
+        // the original padded clipping interval.
+        return
+            extended.nearPlane == original.nearPlane &&
+            extended.farPlane == original.farPlane;
+    });
+
+    tests.run("Additional bounds extend only the near plane", []()
+    {
+        const auto camera = makeAxisCamera();
+
+        const AABB bounds{
+            {65.0, -5.0, -5.0},
+            {75.0, 5.0, 5.0}
+        };
+
+        // With the camera at (85, 0, 0),
+        // the depth interval is [10, 20] mm.
+        const auto original =
+            camera.clippingPlanes();
+
+        const auto extended =
+            camera.clippingPlanes(bounds);
+
+        return
+            near(extended.nearPlane, 9.5) &&
+            extended.nearPlane < original.nearPlane &&
+            extended.farPlane == original.farPlane;
+    });
+
+    tests.run("Additional bounds extend only the far plane", []()
+    {
+        const auto camera = makeAxisCamera();
+
+        const AABB bounds{
+            {-100.0, -5.0, -5.0},
+            {-90.0, 5.0, 5.0}
+        };
+
+        // Expected depth interval: [175, 185] mm.
+        // A five-percent far margin gives 194.25 mm.
+        const auto original =
+            camera.clippingPlanes();
+
+        const auto extended =
+            camera.clippingPlanes(bounds);
+
+        return
+            extended.nearPlane == original.nearPlane &&
+            near(extended.farPlane, 194.25) &&
+            extended.farPlane > original.farPlane;
+    });
+
+    tests.run("Additional bounds extend both clipping planes", []()
+    {
+        const auto camera = makeAxisCamera();
+
+        const AABB bounds{
+            {-100.0, -5.0, -5.0},
+            {75.0, 5.0, 5.0}
+        };
+
+        // Expected depth interval: [10, 185] mm.
+        const auto extended =
+            camera.clippingPlanes(bounds);
+
+        return
+            near(extended.nearPlane, 9.5) &&
+            near(extended.farPlane, 194.25);
+    });
+
+    tests.run("Bounds behind the camera preserve clipping", []()
+    {
+        const auto camera = makeAxisCamera();
+
+        const AABB bounds{
+            {90.0, -5.0, -5.0},
+            {100.0, 5.0, 5.0}
+        };
+
+        // All reference depths are negative.
+        const auto original =
+            camera.clippingPlanes();
+
+        const auto extended =
+            camera.clippingPlanes(bounds);
+
+        return
+            extended.nearPlane == original.nearPlane &&
+            extended.farPlane == original.farPlane;
+    });
+
+    tests.run("Bounds on the camera plane preserve clipping", []()
+    {
+        const auto camera = makeAxisCamera();
+
+        const AABB bounds{
+            {85.0, -5.0, -5.0},
+            {85.0, 5.0, 5.0}
+        };
+
+        // All corners have zero camera-space depth.
+        const auto original =
+            camera.clippingPlanes();
+
+        const auto extended =
+            camera.clippingPlanes(bounds);
+
+        return
+            extended.nearPlane == original.nearPlane &&
+            extended.farPlane == original.farPlane;
+    });
+
+    tests.run("Bounds crossing the camera plane use near floor", []()
+    {
+        const auto camera = makeAxisCamera();
+
+        const AABB bounds{
+            {80.0, -5.0, -5.0},
+            {90.0, 5.0, 5.0}
+        };
+
+        // Expected depth interval: [-5, 5] mm.
+        // The additional bounds cross the camera plane.
+        const auto original =
+            camera.clippingPlanes();
+
+        const auto extended =
+            camera.clippingPlanes(bounds);
+
+        const double expectedFloor =
+            1e-4 * REFERENCE_RADIUS;
+
+        return
+            near(extended.nearPlane, expectedFloor) &&
+            extended.nearPlane > 0.0 &&
+            extended.farPlane == original.farPlane;
+    });
+
+    tests.run("Positive reference depths respect near floor", []()
+    {
+        const auto camera = makeAxisCamera();
+
+        const AABB bounds{
+            {85.0 - 1e-5, -1.0, -1.0},
+            {85.0 - 1e-5, 1.0, 1.0}
+        };
+
+        // All corners lie in front of the camera,
+        // but their depth is smaller than the
+        // permitted positive clipping floor.
+        const auto extended =
+            camera.clippingPlanes(bounds);
+
+        return
+            near(
+                extended.nearPlane,
+                1e-4 * REFERENCE_RADIUS
+            ) &&
+            extended.nearPlane > 1e-5 &&
+            extended.farPlane > extended.nearPlane;
+    });
+
+    tests.run("Fixed reference grid extends clipping correctly", []()
+    {
+        const auto camera = makeAxisCamera();
+
+        // These are the documented world-space
+        // limits of the current grid and axes.
+        const AABB bounds{
+            {-50.0, -50.0, 0.0},
+            {50.0, 50.0, 50.0}
+        };
+
+        // Depth interval: [35, 135] mm.
+        // Near margin: 0.95 * 35 = 33.25 mm.
+        // Far margin: 1.05 * 135 = 141.75 mm.
+        const auto extended =
+            camera.clippingPlanes(bounds);
+
+        return
+            near(extended.nearPlane, 33.25) &&
+            near(extended.farPlane, 141.75);
+    });
+
+    tests.run("Reference depths remain valid after pan and orbit", []()
+    {
+        OrbitCamera camera;
+
+        // Move sufficiently far away to keep both
+        // the cube and reference bounds in front
+        // of the camera during this test.
+        camera.zoom(-8.0);
+        camera.pan(50.0, -40.0, 600.0);
+        camera.orbit(0.7, 0.2);
+
+        const AABB bounds{
+            {-50.0, -50.0, 0.0},
+            {50.0, 50.0, 50.0}
+        };
+
+        const auto original =
+            camera.clippingPlanes();
+
+        const auto extended =
+            camera.clippingPlanes(bounds);
+
+        if (
+            !std::isfinite(extended.nearPlane) ||
+            !std::isfinite(extended.farPlane) ||
+            extended.nearPlane <= 0.0 ||
+            extended.farPlane <= extended.nearPlane ||
+            extended.nearPlane > original.nearPlane ||
+            extended.farPlane < original.farPlane
+        )
+        {
+            return false;
+        }
+
+        const auto view =
+            camera.viewMatrix();
+
+        // Validate depth using the view matrix
+        // rather than reproducing the production
+        // forward-vector dot product calculation.
+        for (const auto& point : corners(bounds))
+        {
+            const auto transformed = transform(
+                view,
+                {point.x, point.y, point.z, 1.0}
+            );
+
+            const double depth = -transformed.z;
+
+            if (
+                !std::isfinite(depth) ||
+                depth < extended.nearPlane - EPSILON ||
+                depth > extended.farPlane + EPSILON
+            )
+            {
+                return false;
+            }
+        }
+
+        // The original mesh must remain inside
+        // the extended depth interval as well.
+        for (const auto& point : corners(CUBE_BOUNDS))
+        {
+            const auto transformed = transform(
+                view,
+                {point.x, point.y, point.z, 1.0}
+            );
+
+            const double depth = -transformed.z;
+
+            if (
+                !std::isfinite(depth) ||
+                depth < extended.nearPlane - EPSILON ||
+                depth > extended.farPlane + EPSILON
+            )
+            {
+                return false;
+            }
+        }
+
+        return true;
+    });
+
+    // =========================================================
+    // PROJECTION AND STATE PRESERVATION - 4 TESTS
+    // =========================================================
+
+    tests.run("Extended projection preserves focal coefficients", []()
+    {
+        const auto camera = makeAxisCamera();
+
+        const AABB bounds{
+            {-50.0, -50.0, 0.0},
+            {50.0, 50.0, 50.0}
+        };
+
+        constexpr double aspectRatio = 1.5;
+
+        const auto original =
+            camera.projectionMatrix(aspectRatio);
+
+        const auto extended =
+            camera.projectionMatrix(
+                aspectRatio,
+                bounds
+            );
+
+        // Expanding the depth interval must not
+        // modify the field of view or aspect ratio.
+        return
+            finiteMatrix(extended) &&
+            near(extended(0, 0), original(0, 0)) &&
+            near(extended(1, 1), original(1, 1)) &&
+            near(extended(3, 2), -1.0) &&
+            near(extended(3, 3), 0.0) &&
+            extended.elements() != original.elements();
+    });
+
+    tests.run("Extended clipping planes map to NDC boundaries", []()
+    {
+        const auto camera = makeAxisCamera();
+
+        const AABB bounds{
+            {-50.0, -50.0, 0.0},
+            {50.0, 50.0, 50.0}
+        };
+
+        const auto planes =
+            camera.clippingPlanes(bounds);
+
+        const auto projection =
+            camera.projectionMatrix(1.5, bounds);
+
+        const auto nearPoint = transform(
+            projection,
+            {0.0, 0.0, -planes.nearPlane, 1.0}
+        );
+
+        const auto farPoint = transform(
+            projection,
+            {0.0, 0.0, -planes.farPlane, 1.0}
+        );
+
+        if (
+            nearPoint.w <= 0.0 ||
+            farPoint.w <= 0.0 ||
+            !near(nearPoint.z / nearPoint.w, -1.0) ||
+            !near(farPoint.z / farPoint.w, 1.0)
+        )
+        {
+            return false;
+        }
+
+        const auto vp = multiply(
+            projection,
+            camera.viewMatrix()
+        );
+
+        // Validate every reference corner against
+        // the extended perspective depth interval.
+        //
+        // Horizontal and vertical NDC coordinates
+        // are intentionally not constrained here:
+        // spatial references need not fit the screen.
+        for (const auto& point : corners(bounds))
+        {
+            const auto clip = transform(
+                vp,
+                {point.x, point.y, point.z, 1.0}
+            );
+
+            if (
+                !std::isfinite(clip.w) ||
+                clip.w <= 0.0
+            )
+            {
+                return false;
+            }
+
+            const double ndcDepth = clip.z / clip.w;
+
+            if (
+                !std::isfinite(ndcDepth) ||
+                std::abs(ndcDepth) > 1.0 + EPSILON
+            )
+            {
+                return false;
+            }
+        }
+
+        return true;
+    });
+
+    tests.run("Additional clipping preserves original camera state", []()
+    {
+        OrbitCamera camera;
+
+        camera.orbit(0.4, -0.2);
+        camera.pan(80.0, 40.0, 600.0);
+        camera.zoom(-2.0);
+
+        const OrbitCamera previous = camera;
+
+        const AABB bounds{
+            {-500.0, -500.0, 0.0},
+            {500.0, 500.0, 500.0}
+        };
+
+        (void)camera.clippingPlanes(bounds);
+
+        (void)camera.projectionMatrix(
+            1.5,
+            bounds
+        );
+
+        // Compare the complete observable original
+        // state, including its non-extended projection.
+        return sameState(camera, previous);
+    });
+
+    tests.run("Additional bounds do not affect framing or zoom limits", []()
+    {
+        OrbitCamera camera;
+        OrbitCamera control;
+
+        const AABB bounds{
+            {-500.0, -500.0, 0.0},
+            {500.0, 500.0, 500.0}
+        };
+
+        (void)camera.projectionMatrix(1.5, bounds);
+
+        camera.fitToBounds(CUBE_BOUNDS, 1.5);
+        control.fitToBounds(CUBE_BOUNDS, 1.5);
+
+        if (!sameState(camera, control))
+        {
+            return false;
+        }
+
+        (void)camera.clippingPlanes(bounds);
+
+        camera.zoom(MAX_DOUBLE);
+        control.zoom(MAX_DOUBLE);
+
+        if (
+            !sameState(camera, control) ||
+            !near(
+                camera.distance(),
+                0.02 * REFERENCE_RADIUS
+            )
+        )
+        {
+            return false;
+        }
+
+        (void)camera.projectionMatrix(1.5, bounds);
+
+        camera.zoom(-MAX_DOUBLE);
+        control.zoom(-MAX_DOUBLE);
+
+        return
+            sameState(camera, control) &&
+            near(
+                camera.distance(),
+                10000.0 * REFERENCE_RADIUS
+            );
+    });
+
+    // =========================================================
+    // ADDITIONAL CLIPPING ERRORS - 6 TESTS
+    // =========================================================
+
+    tests.run("Reject inverted additional bounds", []()
+    {
+        OrbitCamera camera;
+
+        const AABB bounds{
+            {10.0, -5.0, 0.0},
+            {0.0, 5.0, 10.0}
+        };
+
+        return
+            rejectsWithoutChange<std::invalid_argument>(
+                camera,
+                [&]()
+                {
+                    (void)camera.clippingPlanes(bounds);
+                }
+            );
+    });
+
+    tests.run("Reject NaN additional bounds", []()
+    {
+        OrbitCamera camera;
+
+        const AABB bounds{
+            {NAN_VALUE, -5.0, 0.0},
+            {10.0, 5.0, 10.0}
+        };
+
+        return
+            rejectsWithoutChange<std::invalid_argument>(
+                camera,
+                [&]()
+                {
+                    (void)camera.clippingPlanes(bounds);
+                }
+            );
+    });
+
+    tests.run("Reject infinite additional projection bounds", []()
+    {
+        OrbitCamera camera;
+
+        const AABB bounds{
+            {-10.0, -10.0, 0.0},
+            {10.0, 10.0, INFINITY_VALUE}
+        };
+
+        return
+            rejectsWithoutChange<std::invalid_argument>(
+                camera,
+                [&]()
+                {
+                    (void)camera.projectionMatrix(
+                        1.0,
+                        bounds
+                    );
+                }
+            );
+    });
+
+    tests.run("Reject invalid extended projection aspect ratios", []()
+    {
+        OrbitCamera camera;
+
+        const AABB bounds{
+            {-50.0, -50.0, 0.0},
+            {50.0, 50.0, 50.0}
+        };
+
+        // Every invalid aspect ratio must be
+        // rejected without modifying camera state.
+        const std::array<double, 4> invalidRatios{
+            0.0,
+            -1.0,
+            NAN_VALUE,
+            INFINITY_VALUE
+        };
+
+        for (const double ratio : invalidRatios)
+        {
+            if (
+                !rejectsWithoutChange<std::invalid_argument>(
+                    camera,
+                    [&]()
+                    {
+                        (void)camera.projectionMatrix(
+                            ratio,
+                            bounds
+                        );
+                    }
+                )
+            )
+            {
+                return false;
+            }
+        }
+
+        return true;
+    });
+
+    tests.run("Reject unrepresentable extended far plane", []()
+    {
+        auto camera = makeAxisCamera();
+
+        const AABB bounds{
+            {-MAX_DOUBLE, 0.0, 0.0},
+            {-MAX_DOUBLE, 0.0, 0.0}
+        };
+
+        // A finite extreme reference position may
+        // require a depth or padded far distance
+        // outside the representable double range.
+        return
+            rejectsWithoutChange<std::overflow_error>(
+                camera,
+                [&]()
+                {
+                    (void)camera.clippingPlanes(bounds);
+                }
+            );
+    });
+
+    tests.run("Reject extended projection coefficient overflow", []()
+    {
+        OrbitCamera camera;
+
+        const AABB bounds{
+            {-50.0, -50.0, 0.0},
+            {50.0, 50.0, 50.0}
+        };
+
+        // The aspect ratio is positive and finite,
+        // but the required horizontal focal scale
+        // exceeds the representable double range.
+        return
+            rejectsWithoutChange<std::overflow_error>(
+                camera,
+                [&]()
+                {
+                    (void)camera.projectionMatrix(
+                        1e-308,
+                        bounds
+                    );
+                }
+            );
+    });
+
     return tests.finish();
 }
