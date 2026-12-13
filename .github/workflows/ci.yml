@@ -1,0 +1,105 @@
+name: Continuous Integration
+
+on:
+  push:
+    branches:
+      - main
+      - develop
+
+  pull_request:
+    branches:
+      - main
+      - develop
+
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+
+  windows-msvc:
+    name: Windows - MSVC
+    runs-on: windows-2022
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Configure headless build
+        run: >
+          cmake -S . -B build
+          -G "Visual Studio 17 2022"
+          -A x64
+          -DSLICER_BUILD_GUI=OFF
+          -DBUILD_TESTING=ON
+
+      - name: Build
+        run: cmake --build build --config Debug --parallel 2
+
+      - name: Run automated tests
+        run: >
+          ctest --test-dir build
+          -C Debug
+          --output-on-failure
+          --no-tests=error
+
+
+  linux-gcc:
+    name: Linux - GCC
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Configure headless build
+        run: >
+          cmake -S . -B build
+          -G Ninja
+          -DCMAKE_BUILD_TYPE=Debug
+          -DCMAKE_CXX_COMPILER=g++
+          -DSLICER_BUILD_GUI=OFF
+          -DBUILD_TESTING=ON
+
+      - name: Build
+        run: cmake --build build --parallel 2
+
+      - name: Run automated tests
+        run: >
+          ctest --test-dir build
+          --output-on-failure
+          --no-tests=error
+
+
+  linux-sanitizers:
+    name: Linux - ASan and UBSan
+    runs-on: ubuntu-24.04
+
+    env:
+      ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Configure sanitized build
+        run: >
+          cmake -S . -B build
+          -G Ninja
+          -DCMAKE_BUILD_TYPE=Debug
+          -DCMAKE_CXX_COMPILER=clang++-18
+          -DSLICER_BUILD_GUI=OFF
+          -DBUILD_TESTING=ON
+          -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all"
+          -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
+
+      - name: Build with sanitizers
+        run: cmake --build build --parallel 2
+
+      - name: Run sanitized tests
+        run: >
+          ctest --test-dir build
+          --output-on-failure
+          --no-tests=error
