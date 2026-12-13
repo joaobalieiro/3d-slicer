@@ -3,6 +3,7 @@
 #include <QOpenGLWidget>
 #include <QOpenGLFunctions_3_3_Core>
 #include <QPointF>
+#include <QString>
 
 #include <memory>
 #include <optional>
@@ -36,9 +37,10 @@ class QKeyEvent;
  * Mathematical and geometric operations remain
  * independent of Qt and OpenGL.
  */
-class Viewport : public QOpenGLWidget,
-                 protected QOpenGLFunctions_3_3_Core
+class Viewport : public QOpenGLWidget
 {
+    Q_OBJECT
+
 public:
     /**
      * @brief Constructs the graphical viewport.
@@ -96,6 +98,23 @@ public:
      * model replacement or viewport destruction.
      */
     const slicer::io::ImportedModel* activeModel() const noexcept;
+
+    /**
+     * @brief Reports the current graphical initialization error.
+     *
+     * @return Empty string when the graphical scene is ready,
+     *         or a diagnostic describing its unavailable resources.
+     */
+    QString graphicsError() const;
+
+signals:
+    /**
+     * @brief Notifies the interface of graphical state changes.
+     *
+     * Receivers should query graphicsError() after delivery
+     * rather than retain a potentially outdated error message.
+     */
+    void graphicsStateChanged();
 
 protected:
     /**
@@ -181,6 +200,26 @@ private:
      */
     void fitScene();
 
+    /**
+     * @brief Validates a candidate camera for graphical rendering.
+     *
+     * @param camera Candidate orbital camera state.
+     *
+     * Checks the shared perspective projection with
+     * extended reference clipping and validates the
+     * resulting GPU matrix coefficients.
+     *
+     * Does not modify the current camera or GPU resources.
+     *
+     * @throws std::runtime_error if viewport dimensions
+     *         or reference bounds are unavailable.
+     *
+     * Numerical validation exceptions may propagate.
+     */
+    void validateCameraForRendering(
+        const slicer::camera::OrbitCamera& camera
+    ) const;
+
     // The original indexed mesh remains available
     // independently of the OpenGL context lifecycle.
     std::unique_ptr<slicer::io::ImportedModel> m_model;
@@ -196,6 +235,15 @@ private:
     std::optional<slicer::geometry::AABB> m_referenceBounds;
 
     QPointF m_lastMousePosition;
+
+    // Non-owning pointer to the versioned OpenGL functions
+    // managed by the current QOpenGLContext.
+    //
+    // Reacquire these functions after context recreation and
+    // invalidate the pointer during graphical cleanup.
+    QOpenGLFunctions_3_3_Core* m_gl = nullptr;
+
+    QString m_graphicsError;
 
     bool m_functionsReady = false;
 };

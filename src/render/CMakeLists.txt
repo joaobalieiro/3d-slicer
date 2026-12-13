@@ -2,6 +2,7 @@
 # Independent of Qt and OpenGL.
 
 add_library(slicer_render_data STATIC
+    GpuMatrix.hpp
     RenderMesh.hpp
     RenderMesh.cpp
     ReferenceGrid.hpp

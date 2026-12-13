@@ -40,6 +40,26 @@ The original mesh remains unchanged.
 Faces with a zero computed normal are skipped during
 render data preparation and counted explicitly.
 
+Positions are quantized to single precision before
+validating the resulting triangle geometry.
+
+Face normals are recalculated from the quantized
+positions using double-precision arithmetic.
+
+Precision-induced triangle collapse or orientation
+reversal rejects the entire graphical conversion
+without modifying the original mesh.
+
+Attribute capacity is validated before allocation
+using container capacity and caller-specific
+graphics API constraints.
+
+When the original face count exceeds the supported
+capacity, renderable faces are counted separately
+to avoid unnecessary rejection of degenerate geometry.
+
+No arbitrary application-level memory budget is imposed.
+
 The Renderer manages shader programs, vertex array
 objects, vertex buffers and transformation uniforms.
 
@@ -70,8 +90,21 @@ The Renderer exposes validateTransformation to check
 the numerical representability of the initial model,
 view and projection transformation before replacement.
 
-This operation reuses the checked conversion to
-single-precision GPU matrix coefficients.
+Both renderers share the toGpuMatrix function
+defined in GpuMatrix.hpp.
+
+This function converts double-precision matrices
+to sixteen single-precision coefficients while
+preserving column-major storage.
+
+Non-finite coefficients and values outside the
+float range are rejected before conversion.
+
+The conversion function is independent of Qt,
+OpenGL and GPU resources.
+
+Renderer::validateTransformation uses the same
+conversion policy as graphical rendering.
 
 Successful conversion does not guarantee exact
 single-precision geometry or rasterization accuracy.
@@ -314,14 +347,30 @@ Graphical resources are released with the
 corresponding OpenGL context current whenever
 the context remains available.
 
+Versioned OpenGL functions are acquired through
+QOpenGLVersionFunctionsFactory for each context.
+
+The Viewport retains a non-owning pointer to
+the context-associated OpenGL functions.
+
+This pointer is invalidated during graphical
+cleanup and reacquired during initialization.
+
 The active CPU-side model and camera state
 are preserved during graphical resource cleanup.
 
 If the OpenGL context is recreated, the retained
-model can be used to reconstruct its renderer.
+model is used to reconstruct its renderer.
 
 A failed renderer reconstruction does not
 discard the retained CPU-side geometry.
+
+Graphical initialization and cleanup notify
+the interface through graphicsStateChanged.
+
+Notifications are delivered through queued Qt
+connections to avoid interface updates during
+OpenGL lifecycle callbacks.
 
 #### Reference Bounds and Object Framing
 
@@ -832,8 +881,18 @@ model is available.
 Reference bounds extend the perspective clipping
 interval shared by both renderers.
 
-Input events update the mathematical camera state
-and request repainting through QWidget::update().
+Orbital rotation, pan and zoom operate on a
+candidate copy of the current camera.
+
+The validateCameraForRendering function checks
+the extended perspective projection and GPU
+matrix representability before committing
+the candidate camera state.
+
+Failed validation preserves the previous camera.
+
+Successful camera updates request repainting
+through QWidget::update().
 
 OpenGL rendering commands remain within the
 appropriate graphical context lifecycle.
@@ -851,12 +910,22 @@ orbital orientation.
 Explicit framing remains available through
 the F key.
 
-Both automatic and explicit framing prepare
-a candidate camera before committing its state.
+Automatic framing, explicit framing, orbital
+rotation, pan and zoom prepare candidate cameras
+before committing their state.
 
-Extended clipping and GPU matrix representability
-are validated before the candidate camera replaces
-the previous camera state.
+All these operations share the graphical camera
+validation function.
+
+The validation checks the current viewport aspect
+ratio, extended reference clipping and GPU matrix
+representability.
+
+Viewport resizing still derives a new projection
+from the existing camera state.
+
+These checks do not guarantee exact GPU projection
+or eliminate all single-precision rendering errors.
 
 #### Computational Complexity
 
@@ -1364,6 +1433,16 @@ representation:
 - StlAscii
 - StlBinary
 - Obj
+- Unknown
+
+Unknown is the default format of a result that
+has not been populated by a successful import.
+
+Successful reader operations always return
+the actual detected mesh format.
+
+Default construction initializes all metadata
+counters to zero and creates an empty mesh.
 
 The standardized result contains:
 
@@ -1405,6 +1484,36 @@ mesh geometry is required.
 
 The common interface preserves each reader's
 original indexing and validation policies.
+
+### Resource and Complexity Policy
+
+The application does not impose arbitrary limits
+on file size, line length, vertex count, triangle
+count or polygon complexity.
+
+Users determine the complexity of the models
+they choose to process.
+
+Actual capacity depends on available hardware,
+address space, container capacity, numerical
+representation and graphics API constraints.
+
+Integer overflow prevention, index validation
+and technical capacity checks remain mandatory.
+
+Memory allocation failures may be reported
+through standard C++ exceptions when recoverable.
+
+Extreme resource consumption may cause prolonged
+processing, interface unresponsiveness or
+termination by the operating system.
+
+The current application does not guarantee
+successful processing of arbitrarily large meshes.
+
+Future scalability improvements may introduce
+chunked processing and multiple graphical buffers
+without imposing arbitrary geometry limits.
 
 MeshLoader, StlReader and ObjReader belong
 to the slicer_io static library.
@@ -1671,6 +1780,28 @@ and window title.
 The status bar and error dialog communicate
 the outcome of the import operation.
 
+Import and renderer preparation exceptions
+are handled separately from presentation
+exceptions occurring after model replacement.
+
+A presentation failure does not invalidate
+an already committed model.
+
+Such failures are reported as information
+update errors rather than unsuccessful imports.
+
+Graphical initialization failures are exposed
+through Viewport::graphicsError.
+
+MainWindow displays a persistent graphical
+availability indicator in the status bar.
+
+The corresponding diagnostic remains available
+through the indicator tooltip.
+
+An initial deferred status check also detects
+failures occurring before initializeGL is invoked.
+
 #### Current Limitations
 
 The current application is a single-model
@@ -1693,9 +1824,25 @@ GPU range validation does not eliminate
 single-precision rounding, cancellation or
 depth-buffer precision limitations.
 
-Recovery after OpenGL context recreation
-is implemented but has not received dedicated
-runtime integration testing.
+OpenGL context recreation has been manually
+validated by transferring the viewport between
+top-level windows and reconstructing its resources.
+
+The test verifies preservation of the original
+mesh and orbital camera state.
+
+Physical GPU loss and driver failure recovery
+have not been independently validated.
+
+The current mesh renderer uses a single VBO.
+Its capacity is constrained by QOpenGLBuffer
+allocation and OpenGL draw count interfaces.
+
+Multiple-buffer rendering remains a future
+scalability improvement.
+
+Model information updates are not atomic if
+an exception interrupts presentation.
 
 The current dock panel is an initial interface
 component rather than the final application
@@ -2206,7 +2353,11 @@ The slicer_render_data target depends on slicer_core
 but does not require Qt or OpenGL.
 
 It contains CPU-side triangular mesh attribute
-preparation and spatial reference line generation.
+preparation, spatial reference line generation
+and shared GPU matrix conversion.
+
+GpuMatrix.hpp provides a header-only numerical
+utility independent of Qt and OpenGL.
 
 The Renderer and ReferenceRenderer classes belong
 to the graphical application target.
@@ -2229,6 +2380,10 @@ slicer_io and slicer_render_data.
 
 MainWindow, Viewport and ModelInformationPanel
 belong to the graphical application target.
+
+Qt AUTOMOC is enabled for the application target
+to generate the meta-object implementation
+required by Viewport graphical state signals.
 
 All three static libraries are available when
 SLICER_BUILD_GUI is disabled.
@@ -2255,14 +2410,14 @@ The current test executables are:
 | mesh_topology_tests | Edge incidence and connectivity | 35 |
 | matrix_tests | Homogeneous matrix transformations | 50 |
 | mesh_primitives_tests | Primitive mesh construction | 28 |
-| render_mesh_tests | CPU-side rendering attributes | 12 |
+| render_mesh_tests | CPU-side rendering attributes, graphics capacity and GPU matrix conversion | 28 |
 | stl_reader_tests | ASCII and binary STL import | 59 |
 | obj_reader_tests | OBJ import and polygon triangulation | 91 |
-| mesh_loader_tests | Common mesh loading interface | 27 |
+| mesh_loader_tests | Common mesh loading interface and default metadata initialization | 28 |
 | orbit_camera_tests | Orbital camera mathematics and additional reference clipping | 83 |
 | reference_grid_tests | Spatial reference geometry and attribute validation | 21 |
 | imported_model_tests | Imported model metadata and module integration | 28 |
-| Total | | 587 |
+| Total | | 604 |
 
 Each executable reports individual test results
 and returns a nonzero exit code if any test fails.
@@ -2280,6 +2435,40 @@ model-view-projection transformation.
 
 CPU-side rendering attribute tests do not require
 a graphical context.
+
+The Phase 1 audit introduced sixteen additional
+rendering regression cases.
+
+Five precision regression cases validate:
+
+- Coincident positions introduced by float conversion.
+- Collinearity introduced by float conversion.
+- Orientation reversal introduced by float conversion.
+- Triangle collapse caused by float underflow.
+- Preservation of valid translated triangles.
+
+Six graphics capacity regression cases validate:
+
+- Exact graphics buffer capacity.
+- Insufficient byte capacity.
+- Insufficient expanded vertex capacity.
+- Empty meshes with zero graphics capacity.
+- Exclusion of degenerate faces from required capacity.
+- Fully degenerate meshes with zero graphics capacity.
+
+Five GPU matrix regression cases validate:
+
+- Identity matrix conversion.
+- Column-major coefficient ordering.
+- Positive and negative float range boundaries.
+- Rejection of coefficients outside the float range.
+- Rejection of non-finite coefficients.
+
+These tests use small controlled geometries and
+caller-specific technical capacity constraints.
+
+No large memory allocations are required to
+exercise the capacity rejection branches.
 
 STL import tests generate controlled ASCII and
 binary fixtures in an exclusive temporary directory.
@@ -2343,6 +2532,7 @@ The MeshLoader test suite validates:
 - Filesystem paths containing spaces and Unicode.
 - Unsupported and mismatched file extensions.
 - Preservation of reader exception messages.
+- Default initialization of mesh loading results.
 
 OBJ and MeshLoader tests do not require
 Qt or OpenGL.
@@ -2557,9 +2747,28 @@ Graphical transaction behavior, Qt event
 handling and GPU resource management remain
 subject to manual validation.
 
-Dedicated context recreation tests, automated
-GPU integration tests and formal performance
-benchmarks will be introduced as required.
+Additional manual graphical regression procedures
+introduced during the Phase 1 audit validate:
+
+- Rejection of precision-induced triangle collapse.
+- Preservation of the previously active model
+  after a rejected graphical conversion.
+- Camera navigation using validated candidate states.
+- OpenGL context recreation between top-level windows.
+- Reconstruction of the retained model renderer.
+- Preservation of camera state during recreation.
+- Visible diagnostics for incompatible contexts.
+
+Temporary diagnostic modifications used during
+manual validation are removed from production code.
+
+The 604 automated cases have passed in the
+local GUI-enabled and independent headless builds,
+as reported during development.
+
+Automated GPU integration tests, physical context
+loss tests and formal performance benchmarks
+remain future validation activities.
 
 ## 12. Development Principles
 - Incremental implementation.
@@ -2570,7 +2779,67 @@ benchmarks will be introduced as required.
 - Explicit documentation of assumptions.
 - Validation before optimization.
 
-## 13. Open Technical Decisions
+## 13. Phase 1 Technical Audit
+
+The Phase 1 technical audit evaluates mathematical
+consistency, numerical robustness, memory ownership,
+module independence and release readiness.
+
+The audit identified seventeen technical items.
+
+| ID | Description | Status |
+|---|---|---|
+| AUD-01 | Precision-induced triangle collapse | Resolved |
+| AUD-02 | Application-level import limits | Rejected by design |
+| AUD-03 | Graphics capacity validation before allocation | Resolved |
+| AUD-04 | Default mesh metadata initialization | Resolved |
+| AUD-05 | OpenGL context recreation | Manually validated |
+| AUD-06 | Graphical initialization diagnostics | Resolved |
+| AUD-07 | Import and presentation error separation | Resolved |
+| AUD-08 | Graphical camera state validation | Resolved |
+| AUD-09 | Duplicate GPU matrix conversion | Resolved |
+| AUD-10 | Coplanar reference rendering artifacts | Deferred |
+| AUD-11 | Fixed world-space illumination | Deferred |
+| AUD-12 | Initial information panel limitations | Deferred |
+| AUD-13 | Continuous integration | Pending |
+| AUD-14 | README and usage documentation | Pending |
+| AUD-15 | Release version synchronization | Pending |
+| AUD-16 | Executable distribution | Pending |
+| AUD-17 | Software licensing and redistribution | Pending |
+
+### Deferred Technical Improvements
+
+AUD-10 will be considered during build plate
+and object placement development.
+
+AUD-11 will be considered during subsequent
+rendering and object manipulation development.
+
+AUD-12 will be addressed through the incremental
+implementation of modular application workspaces.
+
+AUD-02 represents an explicit project decision:
+geometry complexity must not be restricted by
+arbitrary application-level limits.
+
+### Release Requirements
+
+The remaining release preparation activities
+include clean compilation, continuous integration,
+sanitizer validation, README updates, licensing,
+distribution testing and version synchronization.
+
+The audit added seventeen automated regression
+cases without removing existing tests.
+
+The cumulative automated test count increased
+from 587 to 604 across thirteen executables.
+
+Static source review and local regression testing
+do not establish the absence of all memory,
+numerical or graphical defects.
+
+## 14. Open Technical Decisions
 
 The following decisions will be evaluated in
 future development phases:

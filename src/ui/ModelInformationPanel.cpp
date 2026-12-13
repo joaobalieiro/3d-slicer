@@ -203,6 +203,9 @@ QString ModelInformationPanel::formatName(
 
         case MeshFormat::Obj:
             return QStringLiteral("Wavefront OBJ");
+
+        case MeshFormat::Unknown:
+            return QStringLiteral("Unknown format");
     }
 
     return QStringLiteral("Unknown format");

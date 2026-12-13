@@ -14,7 +14,8 @@ namespace slicer::io
     {
         StlAscii,
         StlBinary,
-        Obj
+        Obj,
+        Unknown
     };
 
     /**
@@ -34,8 +35,11 @@ namespace slicer::io
 
         /**
          * @brief Actual format identified during import.
+         *
+         * Unknown represents a result that has not yet
+         * been populated by a successful mesh import.
          */
-        MeshFormat format;
+        MeshFormat format = MeshFormat::Unknown;
 
         /**
          * @brief Number of faces in the source file,

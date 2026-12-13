@@ -1,55 +1,16 @@
 #include "Renderer.hpp"
 #include "RenderMesh.hpp"
+#include "GpuMatrix.hpp"
 
 #include <QDebug>
 
 #include <array>
-#include <cmath>
 #include <exception>
 #include <limits>
-#include <stdexcept>
 
 #include "math/Matrix.hpp"
 
-namespace
-{
-    std::array<GLfloat, 16> toGpuMatrix(
-        const slicer::math::Matrix4& matrix
-    )
-    {
-        std::array<GLfloat, 16> result{};
-
-        constexpr double limit =
-            static_cast<double>(
-                std::numeric_limits<GLfloat>::max()
-            );
-
-        // Matrix4 already uses column-major storage.
-        const auto& elements = matrix.elements();
-
-        for (
-            std::size_t i = 0;
-            i < elements.size();
-            ++i
-        )
-        {
-            const double value = elements[i];
-
-            if (!std::isfinite(value) ||
-                value > limit ||
-                value < -limit)
-            {
-                throw std::overflow_error(
-                    "Matrix coefficient exceeds the GPU float range."
-                );
-            }
-
-            result[i] = static_cast<GLfloat>(value);
-        }
-
-        return result;
-    }
-}
+using slicer::render::toGpuMatrix;
 
 bool Renderer::initialize(
     QOpenGLFunctions_3_3_Core& gl,
@@ -232,7 +193,20 @@ bool Renderer::initializeBuffers(
     using slicer::render::RenderMesh;
     using slicer::render::buildRenderMesh;
 
-    const RenderMesh data = buildRenderMesh(mesh);
+    // Validate the technical limits of the OpenGL
+    // interfaces before allocating expanded attributes.
+    //
+    // QOpenGLBuffer::allocate accepts a signed int byte count.
+    // glDrawArrays accepts a GLsizei vertex count.
+    const RenderMesh data = buildRenderMesh(
+        mesh,
+        static_cast<std::size_t>(
+            std::numeric_limits<int>::max()
+        ),
+        static_cast<std::size_t>(
+            std::numeric_limits<GLsizei>::max()
+        )
+    );
 
     if (data.vertexCount() == 0)
     {

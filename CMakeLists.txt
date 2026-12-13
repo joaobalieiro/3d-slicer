@@ -46,6 +46,11 @@ if(SLICER_BUILD_GUI)
         src/render/ReferenceRenderer.cpp
     )
 
+    # Enable Qt meta-object generation for graphical state signals.
+    set_target_properties(slicer PROPERTIES
+        AUTOMOC ON
+    )
+
     # Embed shader sources to avoid runtime filesystem dependencies.
     qt_add_resources(slicer "slicer_shaders"
         PREFIX "/shaders"

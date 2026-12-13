@@ -9,11 +9,13 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QKeySequence>
+#include <QLabel>
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QStatusBar>
 #include <QString>
+#include <QTimer>
 
 #include <exception>
 #include <filesystem>
@@ -53,6 +55,73 @@ MainWindow::MainWindow(QWidget* parent)
 
     statusBar()->showMessage(
         QStringLiteral("Ready")
+    );
+
+    // Keep graphical failures visible independently of
+    // temporary import-related status messages.
+    auto* graphicsStatus = new QLabel(
+        QStringLiteral("Graphics unavailable"),
+        statusBar()
+    );
+
+    graphicsStatus->setTextFormat(Qt::PlainText);
+
+    statusBar()->addPermanentWidget(graphicsStatus);
+
+    graphicsStatus->hide();
+
+    const auto refreshGraphicsStatus =
+        [this, graphicsStatus]()
+    {
+        const QString previousError =
+            graphicsStatus->toolTip();
+
+        const QString error =
+            m_viewport->graphicsError();
+
+        if (error.isEmpty())
+        {
+            graphicsStatus->hide();
+
+            graphicsStatus->setToolTip(QString());
+
+            // Clear only our previous graphical diagnostic.
+            // Preserve unrelated application status messages.
+            if (
+                !previousError.isEmpty() &&
+                statusBar()->currentMessage() == previousError
+            )
+            {
+                statusBar()->clearMessage();
+            }
+
+            return;
+        }
+
+        graphicsStatus->setToolTip(error);
+
+        graphicsStatus->show();
+
+        statusBar()->showMessage(error);
+    };
+
+    // Deliver state changes outside OpenGL callbacks.
+    // This avoids modifying the interface during rendering
+    // initialization or context destruction.
+    connect(
+        m_viewport,
+        &Viewport::graphicsStateChanged,
+        this,
+        refreshGraphicsStatus,
+        Qt::QueuedConnection
+    );
+
+    // Also detect failures occurring before Qt invokes
+    // the viewport's initializeGL() callback.
+    QTimer::singleShot(
+        0,
+        this,
+        refreshGraphicsStatus
     );
 }
 
@@ -165,6 +234,37 @@ void MainWindow::openModel()
         m_viewport->replaceModel(
             std::move(candidate)
         );
+    }
+    catch (const std::exception& error)
+    {
+        // Only loading and replacement failures belong
+        // to the import transaction.
+        qWarning().noquote()
+            << "Model import failed:"
+            << QString::fromUtf8(error.what());
+
+        statusBar()->showMessage(
+            QStringLiteral("Model import failed.")
+        );
+
+        QMessageBox::critical(
+            this,
+            QStringLiteral("Import Error"),
+            QStringLiteral(
+                "Unable to load the selected model.\n\n%1"
+            ).arg(
+                QString::fromUtf8(error.what())
+            )
+        );
+
+        return;
+    }
+
+    try
+    {
+        // The replacement has already committed.
+        // Subsequent presentation failures must not be
+        // reported as unsuccessful model imports.
 
         // Access the committed model through the
         // viewport's read-only interface.
@@ -272,21 +372,25 @@ void MainWindow::openModel()
     }
     catch (const std::exception& error)
     {
+        // The new model remains active. Do not attempt
+        // to restore resources that have already been released.
         qWarning().noquote()
-            << "Model import failed:"
+            << "Model information update failed:"
             << QString::fromUtf8(error.what());
 
         statusBar()->showMessage(
             QStringLiteral(
-                "Model import failed."
+                "Model loaded, but information update failed."
             )
         );
 
-        QMessageBox::critical(
+        QMessageBox::warning(
             this,
-            QStringLiteral("Import Error"),
+            QStringLiteral("Model Information Error"),
             QStringLiteral(
-                "Unable to load the selected model.\n\n%1"
+                "The model was loaded successfully, but "
+                "its displayed information could not be "
+                "fully updated.\n\n%1"
             ).arg(
                 QString::fromUtf8(error.what())
             )

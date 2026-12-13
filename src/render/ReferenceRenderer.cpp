@@ -1,4 +1,5 @@
 #include "ReferenceRenderer.hpp"
+#include "GpuMatrix.hpp"
 
 #include <QDebug>
 
@@ -8,55 +9,7 @@
 #include <limits>
 #include <stdexcept>
 
-namespace
-{
-    // =========================================================
-    // GPU MATRIX CONVERSION
-    // =========================================================
-
-    std::array<GLfloat, 16> toGpuMatrix(
-        const slicer::math::Matrix4& matrix
-    )
-    {
-        std::array<GLfloat, 16> result{};
-
-        constexpr double limit =
-            static_cast<double>(
-                std::numeric_limits<GLfloat>::max()
-            );
-
-        // Matrix4 already stores its coefficients
-        // in the column-major order expected by GLSL.
-        const auto& elements =
-            matrix.elements();
-
-        for (
-            std::size_t i = 0;
-            i < elements.size();
-            ++i
-        )
-        {
-            const double value = elements[i];
-
-            if (
-                !std::isfinite(value) ||
-                value > limit ||
-                value < -limit
-            )
-            {
-                throw std::overflow_error(
-                    "Reference matrix coefficient "
-                    "exceeds the GPU float range."
-                );
-            }
-
-            result[i] =
-                static_cast<GLfloat>(value);
-        }
-
-        return result;
-    }
-}
+using slicer::render::toGpuMatrix;
 
 // =============================================================
 // REFERENCE RENDERER INITIALIZATION

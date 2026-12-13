@@ -2,10 +2,12 @@
 #include <array>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <vector>
 
 #include "render/RenderMesh.hpp"
+#include "render/GpuMatrix.hpp"
 #include "geometry/MeshPrimitives.hpp"
 
 using slicer::geometry::Mesh;
@@ -331,6 +333,279 @@ int main()
         cube.vertices()[0].y == -10.0 &&
         cube.vertices()[0].z == -10.0 &&
         mixedMesh.faceCount() == 3
+    );
+
+    // =========================================================
+    // GPU PRECISION REGRESSION TESTS
+    // =========================================================
+
+    const auto makePrecisionTriangle = [](
+        const Vector3& a,
+        const Vector3& b,
+        const Vector3& c
+    )
+    {
+        Mesh mesh;
+
+        mesh.addVertex(a);
+        mesh.addVertex(b);
+        mesh.addVertex(c);
+
+        mesh.addFace(0, 1, 2);
+
+        return mesh;
+    };
+
+    const auto collapsed = makePrecisionTriangle(
+        {1e8, 0, 0},
+        {1e8 + 1, 0, 0},
+        {1e8, 1, 0}
+    );
+
+    record(
+        "Reject coincident positions after float conversion",
+        throwsAs<std::range_error>([&]()
+        {
+            buildRenderMesh(collapsed);
+        }) &&
+        collapsed.vertices()[1].x == 1e8 + 1 &&
+        collapsed.faceCount() == 1
+    );
+
+    const auto collinear = makePrecisionTriangle(
+        {1e8, 0, 0},
+        {1e8 + 8, 1, 0},
+        {1e8 + 17, 2, 0}
+    );
+
+    record(
+        "Reject collinearity introduced by float conversion",
+        throwsAs<std::range_error>([&]()
+        {
+            buildRenderMesh(collinear);
+        })
+    );
+
+    const auto reversedPrecision = makePrecisionTriangle(
+        {1e8, 0, 0},
+        {1e8 + 13, 1, 0},
+        {1e8 + 27, 2, 0}
+    );
+
+    record(
+        "Reject orientation reversal introduced by float conversion",
+        throwsAs<std::range_error>([&]()
+        {
+            buildRenderMesh(reversedPrecision);
+        })
+    );
+
+    const auto underflowTriangle = makePrecisionTriangle(
+        {0, 0, 0},
+        {1e-50, 0, 0},
+        {0, 1e-50, 0}
+    );
+
+    record(
+        "Reject triangle collapse caused by float underflow",
+        throwsAs<std::range_error>([&]()
+        {
+            buildRenderMesh(underflowTriangle);
+        })
+    );
+
+    const auto validTranslated = makePrecisionTriangle(
+        {1e8, 0, 0},
+        {1e8 + 16, 0, 0},
+        {1e8, 16, 0}
+    );
+
+    const auto translatedData =
+        buildRenderMesh(validTranslated);
+
+    record(
+        "Preserve valid translated triangle",
+        translatedData.vertexCount() == 3 &&
+        translatedData.skippedFaceCount == 0 &&
+        translatedData.attributes[6] ==
+            static_cast<float>(1e8 + 16) &&
+        translatedData.attributes[5] == 1.0f
+    );
+
+    // =========================================================
+    // GRAPHICS API CAPACITY REGRESSION TESTS
+    // =========================================================
+
+    const auto exactCapacityData = buildRenderMesh(
+        triangle,
+        RenderMesh::bytesPerTriangle,
+        3
+    );
+
+    record(
+        "Accept exact graphics buffer capacity",
+        exactCapacityData.vertexCount() == 3 &&
+        exactCapacityData.attributes.size() ==
+            RenderMesh::componentsPerTriangle
+    );
+
+    record(
+        "Reject insufficient graphics byte capacity",
+        throwsAs<std::length_error>([&]()
+        {
+            buildRenderMesh(
+                triangle,
+                RenderMesh::bytesPerTriangle - 1,
+                3
+            );
+        })
+    );
+
+    record(
+        "Reject insufficient graphics vertex capacity",
+        throwsAs<std::length_error>([&]()
+        {
+            buildRenderMesh(
+                triangle,
+                RenderMesh::bytesPerTriangle,
+                2
+            );
+        })
+    );
+
+    const auto zeroCapacityData =
+        buildRenderMesh(emptyMesh, 0, 0);
+
+    record(
+        "Accept empty mesh with zero graphics capacity",
+        zeroCapacityData.attributes.empty() &&
+        zeroCapacityData.vertexCount() == 0
+    );
+
+    // Only renderable faces consume graphics capacity.
+    // Degenerate source faces must not cause rejection.
+    const auto mixedCapacityData = buildRenderMesh(
+        mixedMesh,
+        RenderMesh::bytesPerTriangle,
+        3
+    );
+
+    record(
+        "Exclude degenerate faces from required capacity",
+        mixedCapacityData.vertexCount() == 3 &&
+        mixedCapacityData.skippedFaceCount == 2 &&
+        mixedCapacityData.attributes == mixedData.attributes
+    );
+
+    const auto degenerateCapacityData =
+        buildRenderMesh(onlyDegenerate, 0, 0);
+
+    record(
+        "Accept fully degenerate mesh with zero capacity",
+        degenerateCapacityData.attributes.empty() &&
+        degenerateCapacityData.vertexCount() == 0 &&
+        degenerateCapacityData.skippedFaceCount == 1
+    );
+
+    // =========================================================
+    // GPU MATRIX CONVERSION REGRESSION TESTS
+    // =========================================================
+
+    using slicer::math::Matrix4;
+    using slicer::math::identity;
+    using slicer::math::translation;
+    using slicer::render::toGpuMatrix;
+
+    const auto gpuIdentity = toGpuMatrix(identity());
+
+    record(
+        "GPU identity matrix conversion",
+        gpuIdentity == std::array<float, 16>{
+            1, 0, 0, 0,
+            0, 1, 0, 0,
+            0, 0, 1, 0,
+            0, 0, 0, 1
+        }
+    );
+
+    const Matrix4 translatedMatrix =
+        translation({10.5, -20.25, 30.125});
+
+    const auto gpuTranslation =
+        toGpuMatrix(translatedMatrix);
+
+    record(
+        "GPU matrix preserves column-major ordering",
+        gpuTranslation == std::array<float, 16>{
+            1, 0, 0, 0,
+            0, 1, 0, 0,
+            0, 0, 1, 0,
+            10.5f, -20.25f, 30.125f, 1
+        }
+    );
+
+    constexpr float floatMaximum =
+        std::numeric_limits<float>::max();
+
+    constexpr double doubleFloatMaximum =
+        static_cast<double>(floatMaximum);
+
+    Matrix4 boundaryMatrix = identity();
+
+    boundaryMatrix(0, 0) = doubleFloatMaximum;
+    boundaryMatrix(1, 1) = -doubleFloatMaximum;
+
+    const auto gpuBoundary =
+        toGpuMatrix(boundaryMatrix);
+
+    record(
+        "Accept exact positive and negative GPU float limits",
+        gpuBoundary[0] == floatMaximum &&
+        gpuBoundary[5] == -floatMaximum &&
+        boundaryMatrix(0, 0) == doubleFloatMaximum &&
+        boundaryMatrix(1, 1) == -doubleFloatMaximum
+    );
+
+    record(
+        "Reject matrix coefficients outside GPU float range",
+        throwsAs<std::overflow_error>([&]()
+        {
+            Matrix4 matrix = identity();
+
+            matrix(0, 0) = doubleFloatMaximum * 2.0;
+
+            toGpuMatrix(matrix);
+        }) &&
+        throwsAs<std::overflow_error>([&]()
+        {
+            Matrix4 matrix = identity();
+
+            matrix(0, 0) = -doubleFloatMaximum * 2.0;
+
+            toGpuMatrix(matrix);
+        })
+    );
+
+    record(
+        "Reject non-finite GPU matrix coefficients",
+        throwsAs<std::overflow_error>([]()
+        {
+            Matrix4 matrix = identity();
+
+            matrix(0, 0) =
+                std::numeric_limits<double>::quiet_NaN();
+
+            toGpuMatrix(matrix);
+        }) &&
+        throwsAs<std::overflow_error>([]()
+        {
+            Matrix4 matrix = identity();
+
+            matrix(0, 0) =
+                std::numeric_limits<double>::infinity();
+
+            toGpuMatrix(matrix);
+        })
     );
 
     // =========================================================

@@ -737,6 +737,21 @@ int main()
                 commonError == directError;
         });
 
+        tests.run("Default mesh loading result is initialized", [&]()
+        {
+            // Default construction must not imply that
+            // a successful file import has occurred.
+            const MeshLoadResult result;
+
+            return
+                result.format == MeshFormat::Unknown &&
+                result.mesh.vertexCount() == 0 &&
+                result.mesh.faceCount() == 0 &&
+                result.sourceFaceCount == 0 &&
+                result.triangulatedPolygonCount == 0 &&
+                result.nonZeroAttributeCount == 0;
+        });
+
         return tests.finish();
     }
     catch (const std::exception& error)

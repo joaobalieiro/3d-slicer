@@ -1,5 +1,7 @@
 #include "RenderMesh.hpp"
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -46,25 +48,67 @@ namespace slicer::render
     }
 
     RenderMesh buildRenderMesh(
-        const geometry::Mesh& mesh
+        const geometry::Mesh& mesh,
+        std::size_t byteLimit,
+        std::size_t vertexLimit
     )
     {
         RenderMesh result;
 
         constexpr std::size_t componentsPerFace =
-            3 * RenderMesh::componentsPerVertex;
+            RenderMesh::componentsPerTriangle;
 
-        // Check the multiplication before reserving storage.
-        if (mesh.faceCount() >
-            result.attributes.max_size() / componentsPerFace)
+        constexpr std::size_t bytesPerFace =
+            RenderMesh::bytesPerTriangle;
+
+        // Derive capacity exclusively from container and
+        // caller-specific API constraints.
+        //
+        // Division is performed before multiplication
+        // to prevent integer overflow.
+        const std::size_t maximumFaces = std::min({
+            result.attributes.max_size() / componentsPerFace,
+            byteLimit / bytesPerFace,
+            vertexLimit / 3
+        });
+
+        std::size_t requiredFaces =
+            mesh.faceCount();
+
+        if (requiredFaces > maximumFaces)
         {
-            throw std::length_error(
-                "Render mesh exceeds the attribute capacity."
-            );
+            // The source face count is only an upper bound.
+            // Count renderable faces when necessary to avoid
+            // rejecting meshes containing degenerate geometry.
+            requiredFaces = 0;
+
+            for (
+                std::size_t i = 0;
+                i < mesh.faceCount();
+                ++i
+            )
+            {
+                if (!geometry::faceUnitNormal(mesh, i))
+                {
+                    continue;
+                }
+
+                if (requiredFaces == maximumFaces)
+                {
+                    throw std::length_error(
+                        "Render mesh exceeds the supported "
+                        "graphics buffer capacity."
+                    );
+                }
+
+                ++requiredFaces;
+            }
         }
 
+        // Let the allocator determine whether sufficient
+        // memory is available for the requested geometry.
         result.attributes.reserve(
-            mesh.faceCount() * componentsPerFace
+            requiredFaces * componentsPerFace
         );
 
         for (
@@ -86,11 +130,47 @@ namespace slicer::render
 
             const auto& face = mesh.faces()[i];
 
-            for (const auto vertexIndex : face.indices)
+            std::array<math::Vector3, 3> converted{};
+
+            // Quantize positions to the actual GPU precision.
+            // Store the quantized values in double for subsequent
+            // geometric calculations without float arithmetic.
+            for (std::size_t corner = 0; corner < 3; ++corner)
             {
                 const auto& position =
-                    mesh.vertices()[vertexIndex];
+                    mesh.vertices()[face.indices[corner]];
 
+                converted[corner] = {
+                    static_cast<double>(toFloat(position.x)),
+                    static_cast<double>(toFloat(position.y)),
+                    static_cast<double>(toFloat(position.z))
+                };
+            }
+
+            const auto convertedNormal = math::normalize(
+                math::cross(
+                    math::subtract(converted[1], converted[0]),
+                    math::subtract(converted[2], converted[0])
+                )
+            );
+
+            // Reject precision-induced degeneracy or orientation
+            // reversal rather than silently losing source geometry.
+            // This is distinct from an originally degenerate face,
+            // which is intentionally skipped by the existing policy.
+            if (
+                !convertedNormal ||
+                math::dot(*convertedNormal, *normal) <= 0.0
+            )
+            {
+                throw std::range_error(
+                    "Triangle geometry cannot be preserved "
+                    "at GPU float precision."
+                );
+            }
+
+            for (const auto& position : converted)
+            {
                 appendVector(
                     result.attributes,
                     position
@@ -98,7 +178,7 @@ namespace slicer::render
 
                 appendVector(
                     result.attributes,
-                    *normal
+                    *convertedNormal
                 );
             }
         }
