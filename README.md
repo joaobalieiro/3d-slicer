@@ -1,98 +1,70 @@
 # 3D Slicer
 
-A modular 3D printing slicer developed in C++20,
-focused on computational geometry, mathematical
-optimization and topology optimization.
+[![Continuous Integration](https://github.com/joaobalieiro/3d-slicer/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/joaobalieiro/3d-slicer/actions/workflows/ci.yml)
 
-## Project Overview
+A modular C++20 desktop application for 3D printing preparation, focused on computational geometry, numerical methods, and automatic support generation through mathematical and topology optimization.
 
-This project aims to develop a desktop application
-for preparing three-dimensional models for additive
-manufacturing.
+## Project status
 
-Its long-term objective is to investigate automatic
-support generation using computational geometry,
-mathematical optimization and topology optimization.
+The mesh import and visualization milestone (Phase 1) is implemented and undergoing final release preparation for **v0.2.0**. The current published release is v0.1.0; the `develop` branch contains the latest implementation.
 
-The application is being developed incrementally,
-with an independent mathematical core and a modular
-graphical interface.
+The application is currently a single-model mesh viewer, not a production-ready slicer. Object manipulation, support generation, slicing, and printer-specific export are future milestones.
 
-## Current Features
+## Current features
 
-- Desktop application using Qt Widgets.
-- Modular C++20 architecture.
-- Independent mathematical core.
-- Three-dimensional vector representation.
-- Dot product implementation.
-- Automated mathematical unit tests.
-- Independent core compilation without Qt.
+- ASCII and binary STL import, with exact coordinate-based vertex indexing.
+- Wavefront OBJ import, including positive and negative indices and triangulation of supported convex planar polygons.
+- Interactive OpenGL 3.3 Core rendering with flat shading, depth testing, and back-face culling.
+- Orbital camera rotation, pan, zoom, and automatic model framing.
+- World-space Cartesian axes and a fixed XY reference grid.
+- Model information panel with source filename, format, vertex and triangle counts, and dimensions in millimeters.
+- Transactional model replacement: failed import or graphical preparation preserves the previous scene.
+- Independent double-precision vector, matrix, geometry, topology, and camera modules.
+- Checked GPU attribute conversion and graphics API capacity validation, without arbitrary application-level limits on mesh complexity.
+- 604 automated regression and unit test cases across 13 CTest executables.
 
-## Technologies
+## Architecture
 
-| Technology | Purpose |
+| Module | Responsibility |
 |---|---|
-| C++20 | Core development |
-| CMake | Build configuration |
-| Ninja | Build execution |
-| MSVC | Windows C++ compiler |
-| Qt 6 | Graphical interface |
-| CTest | Automated testing |
-| OpenGL | Future 3D rendering |
-| Git and GitHub | Version control |
+| `src/core/math` | Vector and homogeneous matrix operations |
+| `src/core/geometry` | Indexed triangular meshes, primitives, geometric calculations, and topology analysis |
+| `src/core/camera` | Independent orbital camera mathematics |
+| `src/io` | STL and OBJ readers, common loading interface, and imported model metadata |
+| `src/render` | CPU-side rendering data, GPU matrix conversion, OpenGL renderers, and shaders |
+| `src/ui` | Qt Widgets interface, viewport, and model information panel |
+| `src/app` | Application entry point |
+| `tests` | Automated unit, regression, and integration tests |
+| `docs` | Technical documentation |
+| `.github/workflows` | Continuous integration |
 
-## Project Structure
+The mathematical core and import modules do not depend on Qt or OpenGL. CPU-side rendering preparation can also be built and tested independently of the graphical application. Geometry is represented using double precision, with millimeter units and a right-handed, Z-up coordinate system. The original indexed geometry is retained independently of GPU resources.
 
-```text
-3d-slicer/
-├── src/
-│   ├── app/
-│   │   └── main.cpp
-│   ├── core/
-│   │   ├── math/
-│   │   │   ├── Vector.hpp
-│   │   │   └── Vector.cpp
-│   │   └── CMakeLists.txt
-│   └── ui/
-│       ├── MainWindow.hpp
-│       └── MainWindow.cpp
-├── tests/
-│   ├── CMakeLists.txt
-│   └── test_vector.cpp
-├── docs/
-│   └── architecture.md
-├── CMakeLists.txt
-├── .gitignore
-└── README.md
-```
+See [Architecture and mathematical conventions](docs/architecture.md) for implementation details, limitations, numerical policies, and the technical audit.
 
-For more information, see the
-[architecture documentation](docs/architecture.md).
+## Build requirements
 
-## Build Requirements
-
-- C++20-compatible compiler.
+- C++20-compatible compiler (MSVC 2022 on the primary development platform).
 - CMake 3.28 or later.
-- Ninja.
-- Qt 6.8.3 for the graphical application.
+- Ninja for the commands below.
+- Qt 6.8.3 with Widgets, OpenGL, and OpenGLWidgets for graphical builds.
+- A graphics driver supporting desktop OpenGL 3.3 Core or later for the graphical application.
+- Git to clone the repository.
 
-The current development environment uses Windows,
-MSVC 2022 and Visual Studio Code.
+The primary graphical development environment is Windows x64 with Visual Studio Code and MSVC. Headless builds are also validated on Linux.
 
-## Installation
+## Build from source on Windows
 
-Clone the repository:
+Open a terminal initialized for MSVC x64, such as the Visual Studio 2022 x64 Native Tools Command Prompt or a configured VS Code PowerShell terminal.
+
+Clone the development branch:
 
 ```powershell
-git clone https://github.com/joaobalieiro/3d-slicer.git
+git clone --branch develop https://github.com/joaobalieiro/3d-slicer.git
 cd 3d-slicer
 ```
 
-## Building the Application
-
-Initialize an MSVC x64 development environment.
-
-Configure the project:
+Configure and build:
 
 ```powershell
 cmake -S . -B build -G Ninja `
@@ -100,98 +72,87 @@ cmake -S . -B build -G Ninja `
     -DSLICER_BUILD_GUI=ON `
     -DBUILD_TESTING=ON `
     -DCMAKE_PREFIX_PATH="C:/Qt/6.8.3/msvc2022_64"
-```
 
-Build the project:
-
-```powershell
 cmake --build build
 ```
 
-Configure the Qt runtime path:
+Adjust the Qt path to match the installed MSVC-compatible Qt kit. To launch the application, make its Qt runtime libraries available:
 
 ```powershell
 $env:Path = "C:\Qt\6.8.3\msvc2022_64\bin;" + $env:Path
-```
-
-Run the application:
-
-```powershell
 .\build\slicer.exe
 ```
 
-Adjust the Qt installation path if necessary.
+## Using the application
 
-## Running Tests
+Open **File > Open Model** or press **Ctrl+O**, then choose an STL or OBJ file. Successful import automatically frames the model and updates its information panel. Geometry is kept in its original coordinates and interpreted in millimeters.
 
-Execute the automated tests:
+| Input | Operation |
+|---|---|
+| Right mouse button drag | Orbital rotation |
+| Middle mouse button drag | Camera pan |
+| Mouse wheel | Zoom |
+| F | Frame active model |
+| Ctrl+O | Open model |
+| Ctrl+Q | Exit |
+
+The grid and axes are visual references, not a configurable printing platform. The camera controls navigate the scene; they do not transform the imported object.
+
+## Testing
+
+Run the tests from a configured graphical build:
 
 ```powershell
 ctest --test-dir build --output-on-failure
 ```
 
-For detailed results:
+For individual case output:
 
 ```powershell
 ctest --test-dir build -V
 ```
 
-## Building Without Qt
+### Headless build (without Qt)
 
-The mathematical core and its tests can be compiled
-independently of the graphical application.
+The same commands work in a compatible C++ development terminal on Windows or Linux:
 
-```powershell
-cmake -S . -B out/core -G Ninja `
-    -DCMAKE_BUILD_TYPE=Debug `
-    -DSLICER_BUILD_GUI=OFF `
-    -DBUILD_TESTING=ON
-
+```sh
+cmake -S . -B out/core -G Ninja -DCMAKE_BUILD_TYPE=Debug -DSLICER_BUILD_GUI=OFF -DBUILD_TESTING=ON
 cmake --build out/core
-
 ctest --test-dir out/core --output-on-failure
 ```
 
-## Development Roadmap
+### Continuous integration
+
+GitHub Actions runs the complete headless test suite on Windows (MSVC), Linux (GCC), and Linux (Clang with AddressSanitizer and UndefinedBehaviorSanitizer). The initial successful [CI run](https://github.com/joaobalieiro/3d-slicer/actions/runs/49144525373) passed all 13 CTest executables in each of the three environments. The suite contains 604 individual cases. Graphical validation, including context recreation, is performed manually in the Windows development environment; the CI does not exercise the Qt/OpenGL interface.
+
+## Current limitations
+
+- Single active model; no object placement, transformations, or support editing yet.
+- OBJ support is a documented subset: triangles and supported convex planar polygons. Materials, texture rendering, and arbitrary concave polygon triangulation are not implemented.
+- Import does not perform automatic mesh repair or guarantee printability.
+- Geometry is converted to single precision for rendering; extreme coordinates can fail graphical validation or lose projection accuracy.
+- Large meshes may cause long synchronous imports or exceed available memory or technical graphics buffer capacity. There are no arbitrary mesh-size restrictions, but arbitrarily large meshes are not guaranteed to render.
+- The current renderer uses one vertex buffer per active mesh, and the current reference grid is fixed.
+- Slicing, automatic support optimization, and printer-specific file export are not yet implemented.
+
+## Development roadmap
 
 - [x] Phase 0: Project foundation
-- [ ] Phase 1: Mesh import and visualization
+- [ ] Phase 1: Mesh import and visualization — implementation complete; release preparation in progress
 - [ ] Phase 2: Object manipulation
 - [ ] Phase 3: Manual support generation
 - [ ] Phase 4: Geometric slicing
 - [ ] Phase 5: Automatic support optimization
 - [ ] Phase 6: Printer-specific export
 
-## Research Directions
+Future research includes geometric intersection algorithms, mesh processing, support structure generation, discrete optimization, structural topology optimization, and numerical methods for additive manufacturing.
 
-Future development will investigate:
+## Licensing
 
-- Computational geometry.
-- Mesh processing.
-- Geometric intersection algorithms.
-- Support structure generation.
-- Discrete optimization.
-- Structural topology optimization.
-- Numerical methods for additive manufacturing.
-
-## Project Status
-
-Current version: v0.1.0
-
-Phase 0 — Project Foundation — completed.
-
-The project currently provides a functional desktop
-application foundation, an independent mathematical
-core and automated unit tests.
-
-The next development phase focuses on mesh import
-and three-dimensional visualization using OpenGL.
-
-This project is not yet intended for production printing.
+Project licensing is pending an explicit decision by the author. No open-source license is granted by this README. Third-party dependencies, including Qt, are governed by their respective licenses. See [Qt 6.8 licensing](https://doc.qt.io/qt-6.8/licensing.html).
 
 ## Author
 
-João Pedro Pereira Balieiro
-
-Applied Mathematics and Scientific Computing
-- University of São Paulo (USP).
+João Pedro Pereira Balieiro  
+Applied Mathematics and Scientific Computing — University of São Paulo (USP).

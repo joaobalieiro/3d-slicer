@@ -2770,6 +2770,41 @@ Automated GPU integration tests, physical context
 loss tests and formal performance benchmarks
 remain future validation activities.
 
+### Continuous Integration
+
+The workflow .github/workflows/ci.yml runs on
+pushes and pull requests targeting main or develop,
+and supports manual execution.
+
+Each job builds all headless modules with C++20
+and executes the thirteen registered CTest targets.
+
+The first successful CI run (49144525373) validates
+commit ade362c401622065963af48f5c432d703921951c
+on 2026-12-13.
+
+| Environment | Compiler | CTest result |
+|---|---|---|
+| Windows Server 2022 | MSVC 19.44.35230.0 | 13/13 passed |
+| Ubuntu 24.04 | GCC 13.3.0 | 13/13 passed |
+| Ubuntu 24.04 | Clang 18.1.3 with ASan and UBSan | 13/13 passed |
+
+The instrumented build enables address, leak and
+undefined behavior detection with fail-fast settings.
+No sanitizer failures were reported by this run.
+
+The suite comprises 604 individual test cases.
+CTest reports executable-level results; each
+executable returns failure if any case fails.
+
+The graphical and headless clean local builds
+were also validated during development.
+
+CI results do not establish the absence of all
+memory errors or undefined behavior. Qt event
+handling and OpenGL resource management remain
+outside the headless sanitizer coverage.
+
 ## 12. Development Principles
 - Incremental implementation.
 - Modular architecture.
@@ -2801,7 +2836,7 @@ The audit identified seventeen technical items.
 | AUD-10 | Coplanar reference rendering artifacts | Deferred |
 | AUD-11 | Fixed world-space illumination | Deferred |
 | AUD-12 | Initial information panel limitations | Deferred |
-| AUD-13 | Continuous integration | Pending |
+| AUD-13 | Continuous integration | Resolved |
 | AUD-14 | README and usage documentation | Pending |
 | AUD-15 | Release version synchronization | Pending |
 | AUD-16 | Executable distribution | Pending |
@@ -2824,10 +2859,12 @@ arbitrary application-level limits.
 
 ### Release Requirements
 
-The remaining release preparation activities
-include clean compilation, continuous integration,
-sanitizer validation, README updates, licensing,
-distribution testing and version synchronization.
+Clean compilation, continuous integration and
+headless sanitizer validation have been completed.
+
+Remaining release preparation activities include
+README updates, licensing, distribution testing
+and version synchronization.
 
 The audit added seventeen automated regression
 cases without removing existing tests.
