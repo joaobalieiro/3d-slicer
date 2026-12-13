@@ -20,7 +20,7 @@ designed as independent components.
 | core/camera | Orbital camera, scene framing and adaptive perspective clipping |
 | io | STL and OBJ mesh import, polygon triangulation and common mesh loading |
 | ui | Graphical user interface and OpenGL viewport |
-| render | CPU-side attribute preparation and OpenGL rendering |
+| render | Mesh and spatial reference attribute preparation and OpenGL rendering |
 | tests | Automated tests |
 | docs | Technical documentation |
 
@@ -81,6 +81,272 @@ does not follow the camera orientation.
 Non-uniform model scaling will require an appropriate
 inverse-transpose normal transformation.
 
+### Spatial Reference Rendering
+
+The spatial reference subsystem provides a fixed
+Cartesian grid and colored coordinate axes.
+
+Reference geometry is independent of triangular
+mesh geometry and does not participate in slicing,
+topological analysis or object manipulation.
+
+The subsystem separates CPU-side line generation
+from GPU resource management.
+
+#### Reference Grid Geometry
+
+The current reference grid occupies a 100 x 100 mm
+region centered at the world origin on the XY plane.
+
+The grid coordinates satisfy:
+
+    -50 <= x <= 50
+    -50 <= y <= 50
+    z = 0
+
+The spacing between adjacent grid lines is 10 mm.
+
+Major grid lines occur every 50 mm.
+
+For integer indices i from -5 to 5, excluding zero,
+the X-parallel line endpoints are:
+
+    P1 = (-50, 10 * i, 0)
+    P2 = ( 50, 10 * i, 0)
+
+The Y-parallel line endpoints are:
+
+    P1 = (10 * i, -50, 0)
+    P2 = (10 * i,  50, 0)
+
+Coordinates are calculated directly from integer
+indices instead of accumulating floating-point
+increments.
+
+The central grid lines are replaced by the
+corresponding Cartesian axes to avoid duplicate
+overlapping segments.
+
+The coordinate axes are defined as:
+
+| Axis | Start point (mm) | End point (mm) |
+|---|---|---|
+| X | (-50, 0, 0) | (50, 0, 0) |
+| Y | (0, -50, 0) | (0, 50, 0) |
+| Z | (0, 0, 0) | (0, 0, 50) |
+
+Only the positive Z axis is represented.
+
+The current grid configuration is a visual
+reference and does not constrain printable
+object dimensions.
+
+#### Reference Colors
+
+Reference line colors are stored as normalized
+RGB components in the interval [0, 1].
+
+The current colors are defined using conventional
+8-bit RGB values divided by 255.
+
+| Element | RGB values |
+|---|---|
+| Minor grid lines | (80, 90, 102) |
+| Major grid lines | (128, 139, 153) |
+| X axis | (239, 68, 68) |
+| Y axis | (34, 197, 94) |
+| Z axis | (59, 130, 246) |
+
+Both endpoints of each line segment contain the
+same color.
+
+Reference colors are independent of scene lighting
+and camera orientation.
+
+#### CPU-Side Reference Attributes
+
+The ReferenceGrid structure stores expanded
+line vertex attributes and their world-space AABB.
+
+Each vertex record contains six interleaved
+single-precision components:
+
+    x, y, z, red, green, blue
+
+Every pair of consecutive vertices defines
+one independent line segment.
+
+The buildReferenceGrid function generates the
+complete reference geometry independently of
+Qt and OpenGL.
+
+The current configuration contains:
+
+| Element | Segments | Vertices |
+|---|---|---|
+| Minor grid lines | 16 | 32 |
+| Major grid lines | 4 | 8 |
+| Cartesian axes | 3 | 6 |
+| Total | 23 | 46 |
+
+The generated attribute array contains 276
+floating-point components.
+
+The world-space bounding box is:
+
+    minimum = (-50, -50, 0)
+    maximum = ( 50,  50, 50)
+
+These bounds include the complete reference grid
+and positive Z axis.
+
+Reference bounds remain separate from printable
+mesh bounds.
+
+#### GPU Reference Resources
+
+The ReferenceRenderer owns a dedicated shader
+program, vertex array object and vertex buffer.
+
+Reference attributes are uploaded once during
+graphical resource initialization.
+
+The vertex layout is:
+
+| Attribute | Location | Components | Byte offset |
+|---|---|---|---|
+| Position | 0 | 3 floats | 0 |
+| RGB color | 1 | 3 floats | 12 |
+
+The vertex stride is 24 bytes when floats
+occupy four bytes.
+
+The current reference VBO contains 1104 bytes.
+
+The renderer validates the attribute record layout,
+finite numerical values, normalized color components
+and supported GPU buffer and draw counts.
+
+Reference geometry is rendered using glDrawArrays
+with independent GL_LINES primitives.
+
+The line width is one pixel.
+
+The reference renderer does not require normals,
+triangle indices or lighting calculations.
+
+#### Reference Shaders
+
+The reference.vert and reference.frag shaders
+use GLSL 330 Core.
+
+Reference positions are already expressed in
+world coordinates.
+
+The vertex shader applies:
+
+    p_clip = P * V * p_world
+
+The combined view-projection transformation is
+uploaded through the uVP uniform.
+
+Matrix coefficients are converted from double
+precision to single precision after numerical
+range validation.
+
+The fragment shader directly outputs the
+interpolator-provided flat RGB color with
+an alpha component of one.
+
+#### Shared Scene Rendering
+
+The Viewport owns both the mesh Renderer and
+the ReferenceRenderer.
+
+Both renderer instances are initialized locally
+before ownership is committed to the viewport.
+
+Initialization failure releases temporary
+renderer resources while the OpenGL context
+is still current.
+
+The framebuffer is cleared once per frame.
+
+Opaque mesh geometry is rendered first.
+
+Reference lines are rendered afterward using
+the same view matrix, projection matrix and
+depth buffer.
+
+Depth testing prevents reference lines behind
+visible mesh surfaces from being drawn over them.
+
+Back-face culling affects triangular geometry,
+not independent line primitives.
+
+Camera movement updates transformation uniforms
+without regenerating reference geometry or
+reallocating its vertex buffer.
+
+Both renderer instances are released with
+the OpenGL context current.
+
+#### Reference Bounds and Object Framing
+
+The Viewport caches printable geometry bounds
+and spatial reference bounds independently.
+
+Printable geometry bounds determine automatic
+object framing through the F key.
+
+Reference bounds are used only to extend the
+perspective clipping interval.
+
+The shared projection is obtained through the
+OrbitCamera projectionMatrix overload accepting
+additional world-space bounds.
+
+The reference geometry does not change orbital
+distance constraints, the camera target or
+automatic framing calculations.
+
+#### Computational Complexity
+
+For N generated line segments, reference
+attribute generation requires O(N) time.
+
+Output attribute storage requires O(N) space.
+
+The generation algorithm uses O(1) auxiliary
+space, excluding the output array.
+
+GPU attribute validation and initial buffer
+upload process O(N) attribute records.
+
+Reference transformation uniform preparation
+requires constant time per frame.
+
+No CPU-side reference geometry reconstruction
+is required during normal camera interaction.
+
+#### Current Limitations
+
+The reference grid has fixed dimensions,
+spacing and colors.
+
+Configurable build plate dimensions, adaptive
+grid spacing, numerical coordinate labels and
+infinite grid rendering are deferred.
+
+The grid and axes remain stationary in world
+space and are not selectable objects.
+
+The reference cube remains centered at the
+world origin, partially below the XY plane.
+
+Object placement on the build plate will be
+introduced during object manipulation.
+
 ### Interactive Orbital Camera
 
 The OrbitCamera module provides mathematical camera
@@ -134,9 +400,9 @@ The initial reference sphere encloses the
 | pan | Translation in the viewing plane |
 | zoom | Exponential distance adjustment |
 | fitToBounds | Automatic scene framing |
-| clippingPlanes | Adaptive clipping distances |
+| clippingPlanes | Adaptive clipping distances with optional additional bounds through an overload |
 | viewMatrix | World-to-camera transformation |
-| projectionMatrix | Perspective projection |
+| projectionMatrix | Perspective projection with original or extended clipping |
 
 Orbital rotation preserves the target and distance.
 
@@ -311,6 +577,122 @@ may be partially clipped during extreme zoom.
 Geometry behind the camera is not made visible
 by extending the far clipping distance.
 
+#### Additional Reference Clipping
+
+The camera provides overloads of clippingPlanes
+and projectionMatrix that accept additional
+world-space bounding boxes.
+
+The original clipping and projection interfaces
+remain available with their existing behavior.
+
+The additional bounds extend the original
+perspective depth interval without modifying
+the orbital camera state.
+
+For a bounding box corner P, its signed depth
+along the camera forward direction is:
+
+    d = dot(f, P - E)
+
+Where E is the camera position and f is the
+unit forward direction.
+
+Camera-space depth is an affine function of
+world-space position.
+
+Its extrema over an axis-aligned bounding box
+occur at the eight bounding box corners.
+
+The method evaluates all eight corners to
+obtain minimumDepth and maximumDepth.
+
+The original near and far clipping distances
+are calculated using the existing scene-dependent
+clipping policy.
+
+When maximumDepth <= 0, the additional bounds
+lie entirely behind or on the camera plane.
+
+In this case, the original clipping interval
+is returned unchanged.
+
+When maximumDepth > 0 and minimumDepth <= 0,
+the bounding box intersects the camera plane.
+
+The near clipping distance becomes:
+
+    near_extended = near_floor
+
+When minimumDepth > 0, the extended near
+clipping distance is:
+
+    near_extended =
+        max(near_floor,
+            min(near_original,
+                0.95 * minimumDepth))
+
+For additional bounds containing positive depths,
+the extended far clipping distance is:
+
+    far_extended =
+        max(far_original,
+            1.05 * maximumDepth)
+
+The depth margins provide additional space
+between reference endpoints and clipping planes.
+
+The original positive near-plane floor is shared
+by both clipping interfaces.
+
+The extended interval satisfies:
+
+    0 < near_extended <= near_original
+
+    far_extended >= far_original
+
+Additional clipping cannot shrink the original
+depth interval.
+
+References with positive depths smaller than
+the near-plane floor may still be clipped.
+
+The additional projection overload preserves
+the vertical field of view and viewport aspect
+ratio while using the extended depth interval.
+
+Additional bounds do not modify:
+
+- Orbital target.
+- Cartesian camera position.
+- Orbital distance.
+- Orbital orientation.
+- Reference geometry center.
+- Reference sphere radius.
+- Zoom constraints.
+- Automatic object framing.
+
+Invalid bounding boxes and aspect ratios are
+rejected through invalid_argument exceptions.
+
+Non-representable displacement vectors, depth
+values, clipping distances or projection
+coefficients are rejected through overflow_error
+exceptions.
+
+Both overloads are const operations.
+
+The additional clipping calculation evaluates
+exactly eight corners and requires constant
+time and auxiliary space.
+
+The wider clipping interval may reduce
+depth-buffer precision.
+
+Extending the depth interval does not guarantee
+that reference geometry lies inside the horizontal
+or vertical field of view.
+
 #### Projection and View Matrices
 
 The camera reuses the mathematical lookAt and
@@ -395,8 +777,14 @@ The viewport uses strong keyboard focus.
 
 Scene framing ignores automatic key repetition.
 
-The current scene bounds are cached after
-successful renderer initialization.
+Printable geometry bounds and visual reference
+bounds are cached independently after successful
+renderer initialization.
+
+The F key uses printable geometry bounds only.
+
+Reference bounds extend the perspective clipping
+interval shared by both renderers.
 
 Input events update the mathematical camera state
 and request repainting through QWidget::update().
@@ -1004,6 +1392,14 @@ application integration.
 - Mesh import must not depend on Qt, OpenGL or rendering modules.
 - CPU-side rendering data may depend on the core.
 - CPU-side rendering data must not depend on Qt or OpenGL.
+- Spatial reference generation must remain independent
+  of triangular mesh geometry and GPU resources.
+- The ReferenceRenderer belongs to the graphical
+  application and requires Qt and OpenGL.
+- Mesh and reference renderers receive the same
+  camera view and projection matrices.
+- Spatial references must not participate in printable
+  geometry calculations or automatic object framing.
 - GPU resource management requires a current OpenGL context.
 - Mathematical operations must be independently testable.
 - External libraries must not unnecessarily define
@@ -1035,6 +1431,16 @@ For width W, depth D and optional maximum height H:
 
 The build plate is a geometric reference and must
 not be included in the sliced mesh.
+
+The current application displays a fixed 100 x 100 mm
+Cartesian reference grid on the XY plane.
+
+This visual reference is not yet a configurable
+physical build plate and does not enforce printer
+volume constraints.
+
+Configurable build plate dimensions and object
+placement will be implemented in subsequent stages.
 
 STL and OBJ models are initially interpreted in
 millimeters. Explicit unit conversion will be
@@ -1427,6 +1833,15 @@ as a separate static library named slicer_render_data.
 The slicer_render_data target depends on slicer_core
 but does not require Qt or OpenGL.
 
+It contains CPU-side triangular mesh attribute
+preparation and spatial reference line generation.
+
+The Renderer and ReferenceRenderer classes belong
+to the graphical application target.
+
+Both basic mesh shaders and reference line shaders
+are embedded as Qt resources.
+
 Mesh import is compiled as a separate static
 library named slicer_io.
 
@@ -1462,8 +1877,9 @@ The current test executables are:
 | stl_reader_tests | ASCII and binary STL import | 59 |
 | obj_reader_tests | OBJ import and polygon triangulation | 91 |
 | mesh_loader_tests | Common mesh loading interface | 27 |
-| orbit_camera_tests | Orbital camera mathematics and numerical constraints | 63 |
-| Total | | 518 |
+| orbit_camera_tests | Orbital camera mathematics and additional reference clipping | 83 |
+| reference_grid_tests | Spatial reference geometry and attribute validation | 21 |
+| Total | | 559 |
 
 Each executable reports individual test results
 and returns a nonzero exit code if any test fails.
@@ -1582,6 +1998,64 @@ state after a rejected operation.
 The camera test executable depends only on
 slicer_core and does not require Qt or OpenGL.
 
+The additional clipping test cases validate:
+
+- Bounds contained within the original depth interval.
+- Independent near and far plane extension.
+- Simultaneous extension of both clipping planes.
+- Bounds behind or on the camera plane.
+- Bounds intersecting the camera plane.
+- Preservation of the positive near-plane floor.
+- Clipping of the fixed spatial reference bounds.
+- Depth validity after pan and orbital rotation.
+- Preservation of perspective focal coefficients.
+- Extended clipping plane mapping to NDC boundaries.
+- Preservation of the observable camera state.
+- Independence of framing and zoom constraints.
+- Invalid bounds and aspect ratios.
+- Numerical overflow in extended projections.
+
+Analytical depth expectations are calculated
+using a camera aligned with the positive X axis.
+
+Additional integration cases use the view matrix
+to independently validate camera-space depths.
+
+The spatial reference grid test suite validates:
+
+- Empty default reference data.
+- Vertex, line and attribute counts.
+- Expected GPU attribute storage size.
+- Finite position and color components.
+- Normalized RGB values.
+- Equal endpoint colors for every segment.
+- Absence of degenerate line segments.
+- Absence of duplicate segments.
+- Expected spatial bounds.
+- Bounding box containment and tightness.
+- Grid line positions and spacing.
+- Minor and major line colors.
+- Cartesian axis coordinates and colors.
+- Deterministic attribute generation.
+
+Duplicate line detection checks both possible
+endpoint orders.
+
+The duplicate detection test uses quadratic
+pairwise comparison, independently of the
+production generation algorithm.
+
+Position attributes are compared exactly because
+the current integer coordinates are representable
+in single precision.
+
+Color comparisons use an absolute tolerance
+of 1e-7.
+
+The reference grid test executable depends on
+slicer_render_data and requires neither Qt
+nor OpenGL.
+
 GPU integration is currently validated through
 manual application execution, shader compilation
 logs, buffer size verification and visual inspection.
@@ -1593,6 +2067,19 @@ viewport resizing and application shutdown.
 Visual boundary tests include angular limits,
 extreme zoom, recovery after displacement and
 framing in narrow viewports.
+
+Spatial reference rendering is manually validated
+through grid and axis appearance, shared camera
+transformations, depth-buffer occlusion and
+independent object framing.
+
+Reference rendering validation also includes
+extreme zoom, viewport resizing, viewing the
+grid from below and graphical resource cleanup.
+
+Shader initialization logs and GPU buffer size
+checks confirm the expected reference resource
+configuration.
 
 Automated GPU integration tests, additional
 regression tests and performance benchmarks
