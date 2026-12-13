@@ -4,6 +4,10 @@
 add_library(slicer_io STATIC
     StlReader.hpp
     StlReader.cpp
+    ObjReader.hpp
+    ObjReader.cpp
+    MeshLoader.hpp
+    MeshLoader.cpp
 )
 
 target_include_directories(slicer_io PUBLIC

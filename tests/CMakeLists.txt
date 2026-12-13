@@ -105,3 +105,32 @@ add_test(
     NAME stl_reader_tests
     COMMAND stl_reader_tests
 )
+
+add_executable(obj_reader_tests
+    ImportTestSupport.hpp
+    test_obj_reader.cpp
+)
+
+target_link_libraries(obj_reader_tests PRIVATE
+    slicer_io
+    slicer_render_data
+)
+
+add_test(
+    NAME obj_reader_tests
+    COMMAND obj_reader_tests
+)
+
+add_executable(mesh_loader_tests
+    ImportTestSupport.hpp
+    test_mesh_loader.cpp
+)
+
+target_link_libraries(mesh_loader_tests PRIVATE
+    slicer_io
+)
+
+add_test(
+    NAME mesh_loader_tests
+    COMMAND mesh_loader_tests
+)

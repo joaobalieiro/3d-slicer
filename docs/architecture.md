@@ -17,7 +17,7 @@ designed as independent components.
 | core | Independent domain logic |
 | core/math | Vector and matrix operations |
 | core/geometry | Indexed meshes, primitives, geometric analysis and topology |
-| io | ASCII and binary STL mesh import |
+| io | STL and OBJ mesh import, polygon triangulation and common mesh loading |
 | ui | Graphical user interface and OpenGL viewport |
 | render | CPU-side attribute preparation and OpenGL rendering |
 | tests | Automated tests |
@@ -66,7 +66,7 @@ projection with a viewport-dependent aspect ratio.
 Non-uniform model scaling will require an appropriate
 inverse-transpose normal transformation.
 
-### Mesh Import
+### STL Import
 
 The io module provides file-based mesh import
 independently of the graphical application.
@@ -243,6 +243,353 @@ Configurable import size limits, performance
 benchmarks and broader exporter compatibility
 will be evaluated when required.
 
+### OBJ Import
+
+The ObjReader module implements the polygonal
+subset of the Wavefront OBJ file format.
+
+The readObj function accepts a
+std::filesystem::path and returns an
+ObjImportResult.
+
+The import result contains:
+
+- An indexed triangular Mesh.
+- The original number of face declarations.
+- The number of source polygons triangulated.
+
+#### Supported Directives
+
+| Directive | Responsibility |
+|---|---|
+| v | Geometric vertex positions |
+| vt | Texture coordinate validation |
+| vn | Declared normal validation |
+| f | Face references and polygon triangulation |
+| o | Ignored object metadata |
+| g | Ignored group metadata |
+| s | Ignored smoothing metadata |
+| mtllib | Ignored material library reference |
+| usemtl | Ignored material assignment |
+
+The reader processes directives sequentially.
+
+Spaces, horizontal tabs, blank lines, comments,
+LF and CRLF line endings are supported.
+
+Numeric values are parsed directly into double
+precision using std::from_chars.
+
+Numeric parsing is locale-independent and
+requires complete token consumption.
+
+Geometric vertices require three Cartesian
+coordinates and may include an optional
+homogeneous weight equal to one.
+
+Texture coordinates may contain between one
+and three finite components.
+
+Declared normals must contain three finite
+components.
+
+Texture coordinates and declared normals are
+validated but not stored.
+
+External material files are not opened.
+
+Unknown directives, unsupported geometric
+entities, UTF-8 byte order marks and line
+continuations are rejected.
+
+Non-ASCII directive content is not supported.
+Comments are discarded before ASCII validation.
+
+#### Index Resolution
+
+OBJ position, texture and normal indices
+belong to independent element lists.
+
+Positive indices are one-based.
+
+Negative indices reference previously declared
+elements relative to the current list size.
+
+For a signed OBJ index i and a list containing
+N elements, the internal index is:
+
+    index = i - 1     if i > 0
+
+    index = N + i     if i < 0
+
+Zero and out-of-range indices are rejected.
+
+Indices are initially parsed as signed 64-bit
+integers.
+
+Magnitude calculations avoid direct negation
+of the minimum signed 64-bit integer.
+
+All indices are resolved when the corresponding
+face declaration is processed.
+
+Forward references are not supported.
+
+The supported face reference forms are:
+
+- v
+- v/vt
+- v//vn
+- v/vt/vn
+
+All referenced attributes must exist even when
+their values are not retained.
+
+Every corner of a single face must use the
+same reference form.
+
+Different faces may use different forms.
+
+#### Connectivity Preservation
+
+Unlike STL, OBJ explicitly stores indexed
+geometric connectivity.
+
+Every declared position is inserted into
+the Mesh in its original order.
+
+Distinct indices remain distinct even when
+their coordinates are numerically equal.
+
+Unreferenced vertices are preserved.
+
+No coordinate-based vertex welding is
+performed during OBJ import.
+
+Object and group declarations do not reset
+the global position or attribute indices.
+
+All supported polygonal geometry is imported
+into a single Mesh.
+
+Duplicate triangles, degenerate triangles
+and inconsistent winding are preserved for
+subsequent geometric and topological analysis.
+
+#### Polygon Validation
+
+Faces containing exactly three vertices
+are inserted without polygon-specific
+geometric validation.
+
+Faces containing more than three vertices
+must satisfy numerical planarity and strict
+convexity criteria.
+
+Let p_i represent the original position
+of polygon vertex i.
+
+The polygon is translated and normalized
+using the characteristic scale:
+
+    s = max(abs(p_i[j] - p_0[j]))
+
+The maximum is evaluated over all polygon
+vertices and Cartesian components.
+
+Normalized auxiliary coordinates are:
+
+    q_i = (p_i - p_0) / s
+
+Zero scale and non-finite displacements
+are rejected.
+
+The reference normal is calculated from
+the first three normalized vertices:
+
+    n = cross(q_1, q_2)
+
+The reference normal magnitude must exceed
+the dimensionless threshold of 1e-12.
+
+The reference normal is then normalized
+to unit length.
+
+Numerical planarity requires:
+
+    abs(dot(unit_normal, q_i)) <= 1e-10
+
+For each directed polygon edge, every
+non-endpoint vertex must satisfy:
+
+    edge = q_next - q_i
+
+    relative = q_j - q_i
+
+    dot(unit_normal, cross(edge, relative)) > 1e-12
+
+This supporting-edge criterion validates
+strict convexity of the projected polygon
+and rejects unsupported concave, repeated,
+collinear and self-intersecting contours.
+
+The validation requires quadratic time
+in the number of polygon vertices.
+
+Normalized coordinates are used only
+for validation.
+
+Original geometric positions are never
+projected, rounded or modified.
+
+#### Polygon Triangulation
+
+Validated polygons are triangulated using
+a triangle fan anchored at the first vertex.
+
+For a polygon containing n vertices,
+the resulting triangles are:
+
+    T_i = (v_0, v_i, v_(i+1))
+
+For i ranging from 1 to n - 2.
+
+Each supported polygon produces n - 2
+triangles and introduces n - 3 diagonals.
+
+No additional geometric vertices are created.
+
+The original boundary ordering and winding
+are preserved.
+
+Internal diagonals use shared vertex indices
+and opposite traversal directions between
+their incident triangles.
+
+For exactly planar convex polygons,
+the triangulation preserves surface area.
+
+Accepted nearly planar polygons retain
+their original three-dimensional coordinates.
+
+#### OBJ Validation Limitations
+
+The current implementation does not support
+general triangulation of concave polygons.
+
+Numerically narrow or nearly degenerate
+polygons may be rejected even when they
+are mathematically valid.
+
+The planarity and convexity thresholds
+are dimensionless and specific to OBJ
+polygon validation.
+
+They are not global mesh tolerances.
+
+Successful import does not establish
+complete geometric validity, topological
+validity or printability.
+
+Finite coordinates accepted during import
+may exceed the representable range of
+subsequent geometric or GPU calculations.
+
+Unsupported or malformed input produces
+exceptions without returning a partial mesh.
+
+Parser errors include source line numbers.
+
+#### OBJ Computational Complexity
+
+Let B represent file size, V the number
+of geometric vertices, T the number of
+generated triangles, K the largest source
+face vertex count and L the maximum
+input line length.
+
+The total expected parsing and triangulation
+time is:
+
+    O(B + sum(n_i^2))
+
+The sum includes source faces containing
+more than three vertices.
+
+Files containing only triangular faces
+are processed in linear time relative
+to file size.
+
+Total space complexity is:
+
+    O(V + T + K + L)
+
+No coordinate hash table is required
+for OBJ vertex indexing.
+
+### Common Mesh Loading Interface
+
+The MeshLoader module provides a unified
+entry point for supported mesh formats.
+
+The loadMesh function accepts a
+std::filesystem::path and returns a
+MeshLoadResult.
+
+MeshFormat identifies the actual imported
+representation:
+
+- StlAscii
+- StlBinary
+- Obj
+
+The standardized result contains:
+
+| Field | Responsibility |
+|---|---|
+| mesh | Imported indexed triangular mesh |
+| format | Actual imported representation |
+| sourceFaceCount | Number of original source faces |
+| triangulatedPolygonCount | Number of source polygons triangulated |
+| nonZeroAttributeCount | Number of binary STL records with nonzero attributes |
+
+Format-specific counters are zero when
+they do not apply to the imported format.
+
+MeshLoader selects the specialized reader
+using the file extension.
+
+Supported extensions are .stl and .obj.
+
+ASCII extension matching is case-insensitive
+and independent of system locale.
+
+The original filesystem path is preserved.
+
+STL ASCII and binary detection remains
+the responsibility of StlReader.
+
+MeshLoader does not attempt alternative
+readers when the selected reader fails.
+
+Specialized reader exceptions propagate
+without replacing their diagnostic messages.
+
+Mesh buffers are transferred to the common
+result using move semantics.
+
+No additional traversal or copy of the
+mesh geometry is required.
+
+The common interface preserves each reader's
+original indexing and validation policies.
+
+MeshLoader, StlReader and ObjReader belong
+to the slicer_io static library.
+
+The import library does not depend on Qt,
+OpenGL or rendering modules.
+
 ## 3. Future Modules
 
 | Module | Responsibility |
@@ -255,11 +602,12 @@ will be evaluated when required.
 
 Future modules will be introduced incrementally.
 
-The existing io module will be extended with
-OBJ import and a common mesh loading interface.
+The existing io module supports STL and OBJ
+import through a common mesh loading interface.
 
-Graphical file selection and scene replacement
-will be introduced during application integration.
+Graphical file selection, mesh loading and
+scene replacement will be introduced during
+application integration.
 
 ## 4. Dependency Rules
 
@@ -726,7 +1074,9 @@ The current test executables are:
 | mesh_primitives_tests | Primitive mesh construction | 28 |
 | render_mesh_tests | CPU-side rendering attributes | 12 |
 | stl_reader_tests | ASCII and binary STL import | 59 |
-| Total | | 337 |
+| obj_reader_tests | OBJ import and polygon triangulation | 91 |
+| mesh_loader_tests | Common mesh loading interface | 27 |
+| Total | | 455 |
 
 Each executable reports individual test results
 and returns a nonzero exit code if any test fails.
@@ -770,6 +1120,46 @@ The STL test suite validates:
 - Filesystem access.
 
 STL tests do not require Qt or OpenGL.
+
+OBJ and MeshLoader tests use shared test
+infrastructure defined in ImportTestSupport.hpp.
+
+The shared infrastructure provides temporary
+directory management, fixture writing, numerical
+comparisons, exception validation and individual
+test execution.
+
+Temporary directories are acquired exclusively
+and removed through RAII.
+
+The OBJ test suite validates:
+
+- Textual syntax and numeric precision.
+- Positive and negative index resolution.
+- Independent texture and normal references.
+- Original indexed connectivity.
+- Duplicate and degenerate triangles.
+- Polygon triangulation and winding.
+- Numerical planarity and strict convexity.
+- Extreme polygon scales.
+- Geometry and topology integration.
+- CPU-side rendering attributes.
+- Malformed and unsupported input.
+
+The MeshLoader test suite validates:
+
+- Reader selection by file extension.
+- Case-insensitive extension matching.
+- STL representation detection.
+- Standardized import metadata.
+- Numerical and structural equivalence with
+  specialized readers.
+- Filesystem paths containing spaces and Unicode.
+- Unsupported and mismatched file extensions.
+- Preservation of reader exception messages.
+
+OBJ and MeshLoader tests do not require
+Qt or OpenGL.
 
 GPU integration is currently validated through
 manual application execution, shader compilation
