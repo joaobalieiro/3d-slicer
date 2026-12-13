@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.28)
 
 project(
     Slicer3D
-    VERSION 0.1.0
+    VERSION 0.2.0
     LANGUAGES CXX
 )
 
@@ -19,17 +19,47 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 option(SLICER_BUILD_GUI "Build the graphical application" ON)
 
 add_subdirectory(src/core)
+add_subdirectory(src/io)
+add_subdirectory(src/render)
 
 # Qt dependencies are restricted to graphical builds,
 # preserving the independence of the mathematical core.
 if(SLICER_BUILD_GUI)
 
-    find_package(Qt6 REQUIRED COMPONENTS Widgets)
+    find_package(Qt6 REQUIRED COMPONENTS
+        Widgets
+        OpenGL
+        OpenGLWidgets
+    )
 
     add_executable(slicer
         src/app/main.cpp
         src/ui/MainWindow.hpp
         src/ui/MainWindow.cpp
+        src/ui/ModelInformationPanel.hpp
+        src/ui/ModelInformationPanel.cpp
+        src/ui/Viewport.hpp
+        src/ui/Viewport.cpp
+        src/render/Renderer.hpp
+        src/render/Renderer.cpp
+        src/render/ReferenceRenderer.hpp
+        src/render/ReferenceRenderer.cpp
+    )
+
+    # Enable Qt meta-object generation for graphical state signals.
+    set_target_properties(slicer PROPERTIES
+        AUTOMOC ON
+    )
+
+    # Embed shader sources to avoid runtime filesystem dependencies.
+    qt_add_resources(slicer "slicer_shaders"
+        PREFIX "/shaders"
+        BASE "${CMAKE_CURRENT_SOURCE_DIR}/src/render/shaders"
+        FILES
+            src/render/shaders/basic.vert
+            src/render/shaders/basic.frag
+            src/render/shaders/reference.vert
+            src/render/shaders/reference.frag
     )
 
     target_include_directories(slicer PRIVATE
@@ -38,7 +68,11 @@ if(SLICER_BUILD_GUI)
 
     target_link_libraries(slicer PRIVATE
         Qt6::Widgets
+        Qt6::OpenGL
+        Qt6::OpenGLWidgets
         slicer_core
+        slicer_render_data
+        slicer_io
     )
 
 endif()

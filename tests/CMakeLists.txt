@@ -13,3 +13,165 @@ add_test(
     NAME vector_tests
     COMMAND vector_tests
 )
+
+add_executable(mesh_tests
+    test_mesh.cpp
+)
+
+target_link_libraries(mesh_tests PRIVATE
+    slicer_core
+)
+
+add_test(
+    NAME mesh_tests
+    COMMAND mesh_tests
+)
+
+add_executable(mesh_geometry_tests
+    test_mesh_geometry.cpp
+)
+
+target_link_libraries(mesh_geometry_tests PRIVATE
+    slicer_core
+)
+
+add_test(
+    NAME mesh_geometry_tests
+    COMMAND mesh_geometry_tests
+)
+
+add_executable(mesh_topology_tests
+    test_mesh_topology.cpp
+)
+
+target_link_libraries(mesh_topology_tests PRIVATE
+    slicer_core
+)
+
+add_test(
+    NAME mesh_topology_tests
+    COMMAND mesh_topology_tests
+)
+
+add_executable(matrix_tests
+    test_matrix.cpp
+)
+
+target_link_libraries(matrix_tests PRIVATE
+    slicer_core
+)
+
+add_test(
+    NAME matrix_tests
+    COMMAND matrix_tests
+)
+
+add_executable(mesh_primitives_tests
+    test_mesh_primitives.cpp
+)
+
+target_link_libraries(mesh_primitives_tests PRIVATE
+    slicer_core
+)
+
+add_test(
+    NAME mesh_primitives_tests
+    COMMAND mesh_primitives_tests
+)
+
+add_executable(render_mesh_tests
+    test_render_mesh.cpp
+)
+
+target_link_libraries(render_mesh_tests PRIVATE
+    slicer_render_data
+)
+
+add_test(
+    NAME render_mesh_tests
+    COMMAND render_mesh_tests
+)
+
+add_executable(stl_reader_tests
+    test_stl_reader.cpp
+)
+
+target_link_libraries(stl_reader_tests PRIVATE
+    slicer_io
+    slicer_render_data
+)
+
+add_test(
+    NAME stl_reader_tests
+    COMMAND stl_reader_tests
+)
+
+add_executable(obj_reader_tests
+    ImportTestSupport.hpp
+    test_obj_reader.cpp
+)
+
+target_link_libraries(obj_reader_tests PRIVATE
+    slicer_io
+    slicer_render_data
+)
+
+add_test(
+    NAME obj_reader_tests
+    COMMAND obj_reader_tests
+)
+
+add_executable(mesh_loader_tests
+    ImportTestSupport.hpp
+    test_mesh_loader.cpp
+)
+
+target_link_libraries(mesh_loader_tests PRIVATE
+    slicer_io
+)
+
+add_test(
+    NAME mesh_loader_tests
+    COMMAND mesh_loader_tests
+)
+
+add_executable(orbit_camera_tests
+    test_orbit_camera.cpp
+)
+
+target_link_libraries(orbit_camera_tests PRIVATE
+    slicer_core
+)
+
+add_test(
+    NAME orbit_camera_tests
+    COMMAND orbit_camera_tests
+)
+
+add_executable(reference_grid_tests
+    test_reference_grid.cpp
+)
+
+target_link_libraries(reference_grid_tests PRIVATE
+    slicer_render_data
+)
+
+add_test(
+    NAME reference_grid_tests
+    COMMAND reference_grid_tests
+)
+
+add_executable(imported_model_tests
+    ImportTestSupport.hpp
+    test_imported_model.cpp
+)
+
+target_link_libraries(imported_model_tests PRIVATE
+    slicer_io
+    slicer_render_data
+)
+
+add_test(
+    NAME imported_model_tests
+    COMMAND imported_model_tests
+)

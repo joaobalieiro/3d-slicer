@@ -1,0 +1,249 @@
+#pragma once
+
+#include <QOpenGLWidget>
+#include <QOpenGLFunctions_3_3_Core>
+#include <QPointF>
+#include <QString>
+
+#include <memory>
+#include <optional>
+
+#include "camera/OrbitCamera.hpp"
+#include "geometry/MeshGeometry.hpp"
+#include "io/ImportedModel.hpp"
+
+class Renderer;
+class ReferenceRenderer;
+class QMouseEvent;
+class QWheelEvent;
+class QKeyEvent;
+
+/**
+ * @brief Provides an interactive OpenGL rendering area
+ *        for the application.
+ *
+ * Manages the graphical context lifecycle, camera state
+ * and user interaction with the rendered scene.
+ *
+ * Owns the active imported model independently of
+ * its graphical representation and OpenGL resources.
+ *
+ * Coordinates mesh rendering and independent spatial
+ * reference rendering using a shared camera projection.
+ *
+ * Supports transactional model replacement and
+ * automatic framing of successfully imported geometry.
+ *
+ * Mathematical and geometric operations remain
+ * independent of Qt and OpenGL.
+ */
+class Viewport : public QOpenGLWidget
+{
+    Q_OBJECT
+
+public:
+    /**
+     * @brief Constructs the graphical viewport.
+     * @param parent Optional parent widget responsible
+     *        for ownership.
+     */
+    explicit Viewport(QWidget* parent = nullptr);
+
+    /**
+     * @brief Releases graphical resources and the active model.
+     */
+    ~Viewport() override;
+
+    /**
+     * @brief Replaces the active model transactionally.
+     *
+     * @param candidate Independently loaded model whose
+     *        ownership is transferred to the viewport.
+     *
+     * Prepares a candidate camera and renderer before
+     * replacing any existing scene resources.
+     *
+     * Automatically frames the imported mesh while
+     * preserving the current orbital orientation.
+     *
+     * The original model, renderer and camera state
+     * remain unchanged if candidate preparation fails.
+     *
+     * Reference grid resources are not reconstructed.
+     *
+     * @pre Must be called on the graphical interface
+     *      thread, outside an active rendering callback.
+     * @pre Candidate metadata must describe its mesh.
+     *
+     * @throws std::invalid_argument if candidate is null.
+     * @throws std::runtime_error if graphical resources
+     *         are unavailable or renderer initialization fails.
+     *
+     * Numerical, allocation and camera validation
+     * exceptions may propagate to the caller.
+     */
+    void replaceModel(
+        std::unique_ptr<slicer::io::ImportedModel> candidate
+    );
+
+    /**
+     * @brief Provides read-only access to the active model.
+     *
+     * @return Pointer to the current imported model,
+     *         or nullptr if no model has been loaded.
+     *
+     * Ownership remains with the viewport.
+     *
+     * The returned pointer is invalidated by successful
+     * model replacement or viewport destruction.
+     */
+    const slicer::io::ImportedModel* activeModel() const noexcept;
+
+    /**
+     * @brief Reports the current graphical initialization error.
+     *
+     * @return Empty string when the graphical scene is ready,
+     *         or a diagnostic describing its unavailable resources.
+     */
+    QString graphicsError() const;
+
+signals:
+    /**
+     * @brief Notifies the interface of graphical state changes.
+     *
+     * Receivers should query graphicsError() after delivery
+     * rather than retain a potentially outdated error message.
+     */
+    void graphicsStateChanged();
+
+protected:
+    /**
+     * @brief Initializes OpenGL functions and rendering resources.
+     *
+     * Called by Qt when the OpenGL context is current.
+     */
+    void initializeGL() override;
+
+    /**
+     * @brief Renders the current frame using the camera state.
+     *
+     * Called with the widget's OpenGL framebuffer bound.
+     */
+    void paintGL() override;
+
+    /**
+     * @brief Handles changes to the viewport dimensions.
+     * @param width Widget width in logical pixels.
+     * @param height Widget height in logical pixels.
+     */
+    void resizeGL(int width, int height) override;
+
+    /**
+     * @brief Records the initial position of a camera drag.
+     *
+     * @param event Mouse button press event.
+     *
+     * Right-button dragging controls orbital rotation.
+     * Middle-button dragging controls camera translation.
+     */
+    void mousePressEvent(QMouseEvent* event) override;
+
+    /**
+     * @brief Updates the camera from mouse displacement.
+     *
+     * @param event Mouse movement event.
+     *
+     * Uses logical pixel coordinates.
+     * Orbital rotation takes priority when both camera
+     * control buttons are pressed.
+     */
+    void mouseMoveEvent(QMouseEvent* event) override;
+
+    /**
+     * @brief Completes a camera drag interaction.
+     * @param event Mouse button release event.
+     */
+    void mouseReleaseEvent(QMouseEvent* event) override;
+
+    /**
+     * @brief Adjusts the orbital distance using wheel input.
+     *
+     * @param event Mouse wheel or compatible scrolling event.
+     *
+     * Supports fractional wheel steps.
+     */
+    void wheelEvent(QWheelEvent* event) override;
+
+    /**
+     * @brief Handles camera-related keyboard commands.
+     *
+     * @param event Keyboard press event.
+     *
+     * Pressing F frames the current scene bounds.
+     */
+    void keyPressEvent(QKeyEvent* event) override;
+
+private:
+    /**
+     * @brief Releases renderer resources with the context current.
+     */
+    void cleanupGL();
+
+    /**
+     * @brief Frames the current scene using its cached bounds.
+     *
+     * Preserves the current orbital orientation.
+     * Requests a new frame after a successful update.
+     *
+     * Does nothing when scene bounds or valid viewport
+     * dimensions are unavailable.
+     */
+    void fitScene();
+
+    /**
+     * @brief Validates a candidate camera for graphical rendering.
+     *
+     * @param camera Candidate orbital camera state.
+     *
+     * Checks the shared perspective projection with
+     * extended reference clipping and validates the
+     * resulting GPU matrix coefficients.
+     *
+     * Does not modify the current camera or GPU resources.
+     *
+     * @throws std::runtime_error if viewport dimensions
+     *         or reference bounds are unavailable.
+     *
+     * Numerical validation exceptions may propagate.
+     */
+    void validateCameraForRendering(
+        const slicer::camera::OrbitCamera& camera
+    ) const;
+
+    // The original indexed mesh remains available
+    // independently of the OpenGL context lifecycle.
+    std::unique_ptr<slicer::io::ImportedModel> m_model;
+
+    std::unique_ptr<Renderer> m_renderer;
+
+    std::unique_ptr<ReferenceRenderer> m_referenceRenderer;
+
+    slicer::camera::OrbitCamera m_camera;
+
+    // Reference bounds extend the perspective clipping
+    // interval without affecting object framing or zoom.
+    std::optional<slicer::geometry::AABB> m_referenceBounds;
+
+    QPointF m_lastMousePosition;
+
+    // Non-owning pointer to the versioned OpenGL functions
+    // managed by the current QOpenGLContext.
+    //
+    // Reacquire these functions after context recreation and
+    // invalidate the pointer during graphical cleanup.
+    QOpenGLFunctions_3_3_Core* m_gl = nullptr;
+
+    QString m_graphicsError;
+
+    bool m_functionsReady = false;
+};

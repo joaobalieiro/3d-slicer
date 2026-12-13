@@ -1,0 +1,622 @@
+#include <algorithm>
+#include <array>
+#include <cstdlib>
+#include <iostream>
+#include <limits>
+#include <stdexcept>
+#include <vector>
+
+#include "render/RenderMesh.hpp"
+#include "render/GpuMatrix.hpp"
+#include "geometry/MeshPrimitives.hpp"
+
+using slicer::geometry::Mesh;
+using slicer::geometry::VertexIndex;
+using slicer::geometry::makeCube;
+
+using slicer::math::Vector3;
+
+using slicer::render::RenderMesh;
+using slicer::render::buildRenderMesh;
+
+template<typename Exception, typename Callable>
+bool throwsAs(Callable operation)
+{
+    try
+    {
+        operation();
+    }
+    catch (const Exception&)
+    {
+        return true;
+    }
+    catch (...)
+    {
+        return false;
+    }
+
+    return false;
+}
+
+/**
+ * @brief Validates CPU-side rendering attribute preparation.
+ *
+ * Does not require Qt or an OpenGL context.
+ */
+int main()
+{
+    int total = 0;
+    int failures = 0;
+
+    const auto record = [&](const char* name, bool passed)
+    {
+        ++total;
+        failures += !passed;
+
+        auto& output = passed ? std::cout : std::cerr;
+
+        output << (passed ? "[PASS] " : "[FAIL] ")
+               << name << '\n';
+    };
+
+    // =========================================================
+    // EMPTY GEOMETRY
+    // =========================================================
+
+    const Mesh emptyMesh;
+
+    const auto emptyData =
+        buildRenderMesh(emptyMesh);
+
+    record(
+        "Empty mesh produces no render vertices",
+        emptyData.attributes.empty() &&
+        emptyData.vertexCount() == 0 &&
+        emptyData.skippedFaceCount == 0
+    );
+
+    Mesh vertexOnly;
+
+    vertexOnly.addVertex({1, 2, 3});
+
+    const auto vertexOnlyData =
+        buildRenderMesh(vertexOnly);
+
+    record(
+        "Unreferenced vertices produce no render records",
+        vertexOnlyData.attributes.empty() &&
+        vertexOnlyData.vertexCount() == 0 &&
+        vertexOnlyData.skippedFaceCount == 0
+    );
+
+    // =========================================================
+    // CUBE RENDER ATTRIBUTES
+    // =========================================================
+
+    const Mesh cube = makeCube(20.0);
+
+    const RenderMesh cubeData =
+        buildRenderMesh(cube);
+
+    record(
+        "Cube produces thirty-six expanded vertices",
+        cubeData.vertexCount() == 36 &&
+        cubeData.attributes.size() == 216 &&
+        cubeData.skippedFaceCount == 0
+    );
+
+    const std::array<float, 18> expectedFirstFace{
+        -10, -10, -10, 0, 0, -1,
+         10,  10, -10, 0, 0, -1,
+         10, -10, -10, 0, 0, -1
+    };
+
+    record(
+        "Interleaved position and normal attribute layout",
+        cubeData.attributes.size() >=
+            expectedFirstFace.size() &&
+        std::equal(
+            expectedFirstFace.begin(),
+            expectedFirstFace.end(),
+            cubeData.attributes.begin()
+        )
+    );
+
+    bool validPositions =
+        cubeData.attributes.size() == 216;
+
+    if (validPositions)
+    {
+        for (
+            std::size_t faceIndex = 0;
+            faceIndex < cube.faceCount();
+            ++faceIndex
+        )
+        {
+            const auto& face =
+                cube.faces()[faceIndex];
+
+            for (
+                std::size_t corner = 0;
+                corner < 3;
+                ++corner
+            )
+            {
+                const auto& position =
+                    cube.vertices()[face.indices[corner]];
+
+                const std::size_t offset =
+                    (faceIndex * 3 + corner) * 6;
+
+                validPositions =
+                    validPositions &&
+                    cubeData.attributes[offset] ==
+                        static_cast<float>(position.x) &&
+                    cubeData.attributes[offset + 1] ==
+                        static_cast<float>(position.y) &&
+                    cubeData.attributes[offset + 2] ==
+                        static_cast<float>(position.z);
+            }
+        }
+    }
+
+    record(
+        "Expanded positions preserve original face winding",
+        validPositions
+    );
+
+    // =========================================================
+    // FLAT-SHADED NORMALS
+    // =========================================================
+
+    const std::array<Vector3, 6> expectedNormals{{
+        { 0,  0, -1},
+        { 0,  0,  1},
+        { 0, -1,  0},
+        { 1,  0,  0},
+        { 0,  1,  0},
+        {-1,  0,  0}
+    }};
+
+    bool validNormals =
+        cubeData.attributes.size() == 216;
+
+    if (validNormals)
+    {
+        for (
+            std::size_t faceIndex = 0;
+            faceIndex < cube.faceCount();
+            ++faceIndex
+        )
+        {
+            const auto& expected =
+                expectedNormals[faceIndex / 2];
+
+            for (
+                std::size_t corner = 0;
+                corner < 3;
+                ++corner
+            )
+            {
+                const std::size_t offset =
+                    (faceIndex * 3 + corner) * 6 + 3;
+
+                validNormals =
+                    validNormals &&
+                    cubeData.attributes[offset] ==
+                        static_cast<float>(expected.x) &&
+                    cubeData.attributes[offset + 1] ==
+                        static_cast<float>(expected.y) &&
+                    cubeData.attributes[offset + 2] ==
+                        static_cast<float>(expected.z);
+            }
+        }
+    }
+
+    record(
+        "All expanded cube normals match their faces",
+        validNormals
+    );
+
+    Mesh triangle;
+
+    triangle.addVertex({0, 0, 0});
+    triangle.addVertex({1, 0, 0});
+    triangle.addVertex({0, 1, 0});
+
+    triangle.addFace(0, 1, 2);
+
+    Mesh reversedMesh = triangle;
+
+    reversedMesh.addFace(0, 2, 1);
+
+    const auto reversedData =
+        buildRenderMesh(reversedMesh);
+
+    record(
+        "Reversed winding reverses graphical normals",
+        reversedData.vertexCount() == 6 &&
+        reversedData.attributes[5] == 1.0f &&
+        reversedData.attributes[11] == 1.0f &&
+        reversedData.attributes[17] == 1.0f &&
+        reversedData.attributes[23] == -1.0f &&
+        reversedData.attributes[29] == -1.0f &&
+        reversedData.attributes[35] == -1.0f
+    );
+
+    // =========================================================
+    // DEGENERATE FACES
+    // =========================================================
+
+    Mesh mixedMesh = triangle;
+
+    const auto collinearVertex =
+        mixedMesh.addVertex({2, 0, 0});
+
+    mixedMesh.addFace(0, 0, 1);
+    mixedMesh.addFace(0, 1, collinearVertex);
+
+    const auto mixedData =
+        buildRenderMesh(mixedMesh);
+
+    record(
+        "Skip repeated-index and collinear faces",
+        mixedData.vertexCount() == 3 &&
+        mixedData.skippedFaceCount == 2 &&
+        mixedData.attributes ==
+            buildRenderMesh(triangle).attributes
+    );
+
+    Mesh onlyDegenerate;
+
+    onlyDegenerate.addVertex({0, 0, 0});
+
+    onlyDegenerate.addFace(0, 0, 0);
+
+    const auto degenerateData =
+        buildRenderMesh(onlyDegenerate);
+
+    record(
+        "Fully degenerate mesh produces no render vertices",
+        degenerateData.vertexCount() == 0 &&
+        degenerateData.attributes.empty() &&
+        degenerateData.skippedFaceCount == 1
+    );
+
+    // =========================================================
+    // NUMERICAL RANGE
+    // =========================================================
+
+    Mesh excessivePosition;
+
+    excessivePosition.addVertex({1e40, 0, 0});
+    excessivePosition.addVertex({0, 1, 0});
+    excessivePosition.addVertex({0, 0, 1});
+
+    excessivePosition.addFace(0, 1, 2);
+
+    record(
+        "Reject positions exceeding float range",
+        throwsAs<std::overflow_error>([&]()
+        {
+            buildRenderMesh(excessivePosition);
+        })
+    );
+
+    Mesh overflowingNormal;
+
+    overflowingNormal.addVertex({0, 0, 0});
+    overflowingNormal.addVertex({1e200, 0, 0});
+    overflowingNormal.addVertex({0, 1e200, 0});
+
+    overflowingNormal.addFace(0, 1, 2);
+
+    record(
+        "Propagate geometric overflow during conversion",
+        throwsAs<std::overflow_error>([&]()
+        {
+            buildRenderMesh(overflowingNormal);
+        })
+    );
+
+    // =========================================================
+    // ORIGINAL MESH PRESERVATION
+    // =========================================================
+
+    record(
+        "Render preparation preserves original geometry",
+        cube.vertexCount() == 8 &&
+        cube.faceCount() == 12 &&
+        cube.faces()[0].indices ==
+            std::array<VertexIndex, 3>{0, 2, 1} &&
+        cube.vertices()[0].x == -10.0 &&
+        cube.vertices()[0].y == -10.0 &&
+        cube.vertices()[0].z == -10.0 &&
+        mixedMesh.faceCount() == 3
+    );
+
+    // =========================================================
+    // GPU PRECISION REGRESSION TESTS
+    // =========================================================
+
+    const auto makePrecisionTriangle = [](
+        const Vector3& a,
+        const Vector3& b,
+        const Vector3& c
+    )
+    {
+        Mesh mesh;
+
+        mesh.addVertex(a);
+        mesh.addVertex(b);
+        mesh.addVertex(c);
+
+        mesh.addFace(0, 1, 2);
+
+        return mesh;
+    };
+
+    const auto collapsed = makePrecisionTriangle(
+        {1e8, 0, 0},
+        {1e8 + 1, 0, 0},
+        {1e8, 1, 0}
+    );
+
+    record(
+        "Reject coincident positions after float conversion",
+        throwsAs<std::range_error>([&]()
+        {
+            buildRenderMesh(collapsed);
+        }) &&
+        collapsed.vertices()[1].x == 1e8 + 1 &&
+        collapsed.faceCount() == 1
+    );
+
+    const auto collinear = makePrecisionTriangle(
+        {1e8, 0, 0},
+        {1e8 + 8, 1, 0},
+        {1e8 + 17, 2, 0}
+    );
+
+    record(
+        "Reject collinearity introduced by float conversion",
+        throwsAs<std::range_error>([&]()
+        {
+            buildRenderMesh(collinear);
+        })
+    );
+
+    const auto reversedPrecision = makePrecisionTriangle(
+        {1e8, 0, 0},
+        {1e8 + 13, 1, 0},
+        {1e8 + 27, 2, 0}
+    );
+
+    record(
+        "Reject orientation reversal introduced by float conversion",
+        throwsAs<std::range_error>([&]()
+        {
+            buildRenderMesh(reversedPrecision);
+        })
+    );
+
+    const auto underflowTriangle = makePrecisionTriangle(
+        {0, 0, 0},
+        {1e-50, 0, 0},
+        {0, 1e-50, 0}
+    );
+
+    record(
+        "Reject triangle collapse caused by float underflow",
+        throwsAs<std::range_error>([&]()
+        {
+            buildRenderMesh(underflowTriangle);
+        })
+    );
+
+    const auto validTranslated = makePrecisionTriangle(
+        {1e8, 0, 0},
+        {1e8 + 16, 0, 0},
+        {1e8, 16, 0}
+    );
+
+    const auto translatedData =
+        buildRenderMesh(validTranslated);
+
+    record(
+        "Preserve valid translated triangle",
+        translatedData.vertexCount() == 3 &&
+        translatedData.skippedFaceCount == 0 &&
+        translatedData.attributes[6] ==
+            static_cast<float>(1e8 + 16) &&
+        translatedData.attributes[5] == 1.0f
+    );
+
+    // =========================================================
+    // GRAPHICS API CAPACITY REGRESSION TESTS
+    // =========================================================
+
+    const auto exactCapacityData = buildRenderMesh(
+        triangle,
+        RenderMesh::bytesPerTriangle,
+        3
+    );
+
+    record(
+        "Accept exact graphics buffer capacity",
+        exactCapacityData.vertexCount() == 3 &&
+        exactCapacityData.attributes.size() ==
+            RenderMesh::componentsPerTriangle
+    );
+
+    record(
+        "Reject insufficient graphics byte capacity",
+        throwsAs<std::length_error>([&]()
+        {
+            buildRenderMesh(
+                triangle,
+                RenderMesh::bytesPerTriangle - 1,
+                3
+            );
+        })
+    );
+
+    record(
+        "Reject insufficient graphics vertex capacity",
+        throwsAs<std::length_error>([&]()
+        {
+            buildRenderMesh(
+                triangle,
+                RenderMesh::bytesPerTriangle,
+                2
+            );
+        })
+    );
+
+    const auto zeroCapacityData =
+        buildRenderMesh(emptyMesh, 0, 0);
+
+    record(
+        "Accept empty mesh with zero graphics capacity",
+        zeroCapacityData.attributes.empty() &&
+        zeroCapacityData.vertexCount() == 0
+    );
+
+    // Only renderable faces consume graphics capacity.
+    // Degenerate source faces must not cause rejection.
+    const auto mixedCapacityData = buildRenderMesh(
+        mixedMesh,
+        RenderMesh::bytesPerTriangle,
+        3
+    );
+
+    record(
+        "Exclude degenerate faces from required capacity",
+        mixedCapacityData.vertexCount() == 3 &&
+        mixedCapacityData.skippedFaceCount == 2 &&
+        mixedCapacityData.attributes == mixedData.attributes
+    );
+
+    const auto degenerateCapacityData =
+        buildRenderMesh(onlyDegenerate, 0, 0);
+
+    record(
+        "Accept fully degenerate mesh with zero capacity",
+        degenerateCapacityData.attributes.empty() &&
+        degenerateCapacityData.vertexCount() == 0 &&
+        degenerateCapacityData.skippedFaceCount == 1
+    );
+
+    // =========================================================
+    // GPU MATRIX CONVERSION REGRESSION TESTS
+    // =========================================================
+
+    using slicer::math::Matrix4;
+    using slicer::math::identity;
+    using slicer::math::translation;
+    using slicer::render::toGpuMatrix;
+
+    const auto gpuIdentity = toGpuMatrix(identity());
+
+    record(
+        "GPU identity matrix conversion",
+        gpuIdentity == std::array<float, 16>{
+            1, 0, 0, 0,
+            0, 1, 0, 0,
+            0, 0, 1, 0,
+            0, 0, 0, 1
+        }
+    );
+
+    const Matrix4 translatedMatrix =
+        translation({10.5, -20.25, 30.125});
+
+    const auto gpuTranslation =
+        toGpuMatrix(translatedMatrix);
+
+    record(
+        "GPU matrix preserves column-major ordering",
+        gpuTranslation == std::array<float, 16>{
+            1, 0, 0, 0,
+            0, 1, 0, 0,
+            0, 0, 1, 0,
+            10.5f, -20.25f, 30.125f, 1
+        }
+    );
+
+    constexpr float floatMaximum =
+        std::numeric_limits<float>::max();
+
+    constexpr double doubleFloatMaximum =
+        static_cast<double>(floatMaximum);
+
+    Matrix4 boundaryMatrix = identity();
+
+    boundaryMatrix(0, 0) = doubleFloatMaximum;
+    boundaryMatrix(1, 1) = -doubleFloatMaximum;
+
+    const auto gpuBoundary =
+        toGpuMatrix(boundaryMatrix);
+
+    record(
+        "Accept exact positive and negative GPU float limits",
+        gpuBoundary[0] == floatMaximum &&
+        gpuBoundary[5] == -floatMaximum &&
+        boundaryMatrix(0, 0) == doubleFloatMaximum &&
+        boundaryMatrix(1, 1) == -doubleFloatMaximum
+    );
+
+    record(
+        "Reject matrix coefficients outside GPU float range",
+        throwsAs<std::overflow_error>([&]()
+        {
+            Matrix4 matrix = identity();
+
+            matrix(0, 0) = doubleFloatMaximum * 2.0;
+
+            toGpuMatrix(matrix);
+        }) &&
+        throwsAs<std::overflow_error>([&]()
+        {
+            Matrix4 matrix = identity();
+
+            matrix(0, 0) = -doubleFloatMaximum * 2.0;
+
+            toGpuMatrix(matrix);
+        })
+    );
+
+    record(
+        "Reject non-finite GPU matrix coefficients",
+        throwsAs<std::overflow_error>([]()
+        {
+            Matrix4 matrix = identity();
+
+            matrix(0, 0) =
+                std::numeric_limits<double>::quiet_NaN();
+
+            toGpuMatrix(matrix);
+        }) &&
+        throwsAs<std::overflow_error>([]()
+        {
+            Matrix4 matrix = identity();
+
+            matrix(0, 0) =
+                std::numeric_limits<double>::infinity();
+
+            toGpuMatrix(matrix);
+        })
+    );
+
+    // =========================================================
+    // TEST SUMMARY
+    // =========================================================
+
+    std::cout << "\nTotal tests: " << total << '\n';
+    std::cout << "Passed: " << total - failures << '\n';
+    std::cout << "Failed: " << failures << '\n';
+
+    return failures == 0
+        ? EXIT_SUCCESS
+        : EXIT_FAILURE;
+}

@@ -3,6 +3,18 @@
 add_library(slicer_core STATIC
     math/Vector.hpp
     math/Vector.cpp
+    math/Matrix.hpp
+    math/Matrix.cpp
+    geometry/Mesh.hpp
+    geometry/Mesh.cpp
+    geometry/MeshGeometry.hpp
+    geometry/MeshGeometry.cpp
+    geometry/MeshTopology.hpp
+    geometry/MeshTopology.cpp
+    geometry/MeshPrimitives.hpp
+    geometry/MeshPrimitives.cpp
+    camera/OrbitCamera.hpp
+    camera/OrbitCamera.cpp
 )
 
 # Expose core headers to dependent targets, allowing the application

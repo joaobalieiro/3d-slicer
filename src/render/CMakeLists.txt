@@ -1,0 +1,18 @@
+# CPU-side rendering data preparation.
+# Independent of Qt and OpenGL.
+
+add_library(slicer_render_data STATIC
+    GpuMatrix.hpp
+    RenderMesh.hpp
+    RenderMesh.cpp
+    ReferenceGrid.hpp
+    ReferenceGrid.cpp
+)
+
+target_include_directories(slicer_render_data PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/..
+)
+
+target_link_libraries(slicer_render_data PUBLIC
+    slicer_core
+)
