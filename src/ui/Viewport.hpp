@@ -116,6 +116,40 @@ public:
     }
 
     /**
+     * @brief Returns the current pose of the selected object.
+     *
+     * @return Independent copy of the validated pose,
+     *         or std::nullopt when no object is selected.
+     *
+     * The returned pose contains no mesh buffers or
+     * references to graphical resources.
+     *
+     * Time complexity: O(1).
+     * Auxiliary space complexity: O(1).
+     */
+    std::optional<slicer::scene::Transform::Pose>
+    selectedPose() const noexcept
+    {
+        if (!isObjectSelected())
+        {
+            return std::nullopt;
+        }
+
+        return m_object->transform().pose();
+    }
+
+    /**
+     * @brief Notifies graphical controls of spatial state changes.
+     *
+     * Emitted after successful pose updates, selection changes
+     * and transactional model replacement.
+     *
+     * Receivers must retrieve the current validated state
+     * through the public viewport interface.
+     */
+    Q_SIGNAL void transformStateChanged();
+
+    /**
      * @brief Applies an absolute pose to the active object.
      *
      * @param pose Candidate translation, rotation and scaling.

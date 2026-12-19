@@ -38,6 +38,8 @@ if(SLICER_BUILD_GUI)
         src/ui/MainWindow.cpp
         src/ui/ModelInformationPanel.hpp
         src/ui/ModelInformationPanel.cpp
+        src/ui/TransformPanel.hpp
+        src/ui/TransformPanel.cpp
         src/ui/Viewport.hpp
         src/ui/Viewport.cpp
         src/render/Renderer.hpp

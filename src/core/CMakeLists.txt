@@ -9,6 +9,7 @@ add_library(slicer_core STATIC
     math/Quaternion.cpp
     scene/Transform.hpp
     scene/Transform.cpp
+    scene/PoseEdit.hpp
     scene/ObjectState.hpp
     scene/ObjectState.cpp
     geometry/Mesh.hpp

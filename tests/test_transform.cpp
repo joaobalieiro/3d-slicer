@@ -6,6 +6,7 @@
 #include <stdexcept>
 
 #include "scene/Transform.hpp"
+#include "scene/PoseEdit.hpp"
 
 using slicer::math::Quaternion;
 using slicer::math::Vector3;
@@ -142,6 +143,55 @@ int main()
             object.modelMatrix().elements() == model.elements() &&
             object.inverseMatrix().elements() == inverse.elements()
         );
+
+        // =====================================================
+        // PARTIAL NUMERICAL POSE EDITING
+        // =====================================================
+
+        {
+            const auto original = object.pose();
+
+            slicer::scene::PoseEdit edit;
+
+            edit.translationMm.x = 0.0;
+
+            const auto edited = edit.applyTo(original);
+
+            record(
+                "Partial translation preserves rotation and scale",
+                edited.translation.x == 0.0 &&
+                edited.translation.y == original.translation.y &&
+                edited.translation.z == original.translation.z &&
+                edited.rotation.toMatrix().elements() ==
+                    original.rotation.toMatrix().elements() &&
+                edited.scale.x == original.scale.x &&
+                edited.scale.y == original.scale.y &&
+                edited.scale.z == original.scale.z
+            );
+
+            edit.rotationRadians.z =
+                std::numeric_limits<double>::infinity();
+
+            bool invalidRejected = false;
+
+            try
+            {
+                (void)edit.applyTo(original);
+            }
+            catch (const std::invalid_argument&)
+            {
+                invalidRejected = true;
+            }
+
+            record(
+                "Invalid numerical edit preserves committed state",
+                invalidRejected &&
+                object.modelMatrix().elements() ==
+                    model.elements() &&
+                object.inverseMatrix().elements() ==
+                    inverse.elements()
+            );
+        }
 
         object.reset();
 

@@ -87,6 +87,10 @@ void Viewport::setObjectPose(
     // The original renderer and VBO remain unchanged.
     m_object.swap(candidate);
 
+    // Notify dependent controls only after the validated
+    // spatial state has been committed successfully.
+    emit transformStateChanged();
+
     update();
 }
 
@@ -173,6 +177,8 @@ void Viewport::selectObjectAt(const QPointF& position)
         if (selected != m_objectSelected)
         {
             m_objectSelected = selected;
+
+            emit transformStateChanged();
 
             update();
         }
@@ -372,6 +378,10 @@ void Viewport::replaceModel(
     m_graphicsError.clear();
 
     emit graphicsStateChanged();
+
+    // Refresh transformation controls after model replacement.
+    // The new model starts with its original identity pose.
+    emit transformStateChanged();
 
     qInfo() << "Active model replaced successfully.";
 

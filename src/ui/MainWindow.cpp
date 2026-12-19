@@ -1,6 +1,7 @@
 #include "MainWindow.hpp"
 #include "Viewport.hpp"
 #include "ModelInformationPanel.hpp"
+#include "TransformPanel.hpp"
 
 #include "io/ImportedModel.hpp"
 
@@ -45,6 +46,19 @@ MainWindow::MainWindow(QWidget* parent)
     // without changing the central viewport hierarchy.
     m_modelInformationPanel =
         new ModelInformationPanel(this);
+
+    // Keep numerical transformation controls independent
+    // of the original imported model information panel.
+    //
+    // The main window owns the dock widget through Qt's
+    // parent-child ownership mechanism.
+    auto* transformPanel =
+        new TransformPanel(*m_viewport, this);
+
+    addDockWidget(
+        Qt::LeftDockWidgetArea,
+        transformPanel
+    );
 
     addDockWidget(
         Qt::RightDockWidgetArea,

@@ -1,0 +1,496 @@
+#include "TransformPanel.hpp"
+#include "Viewport.hpp"
+
+#include <QFormLayout>
+#include <QGroupBox>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QLineEdit>
+#include <QPushButton>
+#include <QString>
+#include <QVBoxLayout>
+#include <QWidget>
+
+#include <cmath>
+#include <cstddef>
+#include <exception>
+#include <numbers>
+#include <stdexcept>
+
+namespace
+{
+    constexpr double DEGREES_TO_RADIANS =
+        std::numbers::pi / 180.0;
+
+    constexpr double RADIANS_TO_DEGREES =
+        180.0 / std::numbers::pi;
+
+    // Display precision is independent of the precision
+    // retained by the mathematical transformation.
+    constexpr int DISPLAY_PRECISION = 12;
+}
+
+// =============================================================
+// PANEL INITIALIZATION
+// =============================================================
+
+TransformPanel::TransformPanel(
+    Viewport& viewport,
+    QWidget* parent
+)
+    : QDockWidget(
+          QStringLiteral("Object Transform"),
+          parent
+      ),
+      m_viewport(&viewport)
+{
+    setObjectName(
+        QStringLiteral("TransformPanel")
+    );
+
+    setAllowedAreas(
+        Qt::LeftDockWidgetArea |
+        Qt::RightDockWidgetArea
+    );
+
+    setFeatures(
+        QDockWidget::DockWidgetMovable |
+        QDockWidget::DockWidgetFloatable
+    );
+
+    auto* content = new QWidget(this);
+
+    auto* layout = new QVBoxLayout(content);
+
+    layout->setContentsMargins(12, 12, 12, 12);
+    layout->setSpacing(12);
+
+    m_controls = new QWidget(content);
+
+    auto* controlsLayout =
+        new QVBoxLayout(m_controls);
+
+    controlsLayout->setContentsMargins(0, 0, 0, 0);
+    controlsLayout->setSpacing(12);
+
+    const std::array<QString, 3> axes{
+        QStringLiteral("X"),
+        QStringLiteral("Y"),
+        QStringLiteral("Z")
+    };
+
+    // =========================================================
+    // NUMERICAL INPUT GROUPS
+    // =========================================================
+
+    const auto createGroup = [&](
+        const QString& title,
+        const QString& unit,
+        std::array<QLineEdit*, 3>& fields
+    )
+    {
+        auto* group = new QGroupBox(
+            title,
+            m_controls
+        );
+
+        auto* form = new QFormLayout(group);
+
+        form->setFieldGrowthPolicy(
+            QFormLayout::AllNonFixedFieldsGrow
+        );
+
+        form->setHorizontalSpacing(10);
+        form->setVerticalSpacing(8);
+
+        for (std::size_t i = 0; i < fields.size(); ++i)
+        {
+            auto* editor = new QLineEdit(group);
+
+            editor->setAlignment(
+                Qt::AlignRight | Qt::AlignVCenter
+            );
+
+            editor->setPlaceholderText(
+                QStringLiteral("0")
+            );
+
+            editor->setMinimumWidth(110);
+
+            editor->setAccessibleName(
+                title + QStringLiteral(" ") + axes[i]
+            );
+
+            auto* row = new QWidget(group);
+
+            auto* rowLayout = new QHBoxLayout(row);
+
+            rowLayout->setContentsMargins(0, 0, 0, 0);
+            rowLayout->setSpacing(8);
+
+            auto* unitLabel = new QLabel(unit, row);
+
+            unitLabel->setMinimumWidth(26);
+
+            rowLayout->addWidget(editor, 1);
+            rowLayout->addWidget(unitLabel);
+
+            form->addRow(axes[i], row);
+
+            fields[i] = editor;
+
+            connect(
+                editor,
+                &QLineEdit::returnPressed,
+                this,
+                &TransformPanel::applyChanges
+            );
+        }
+
+        controlsLayout->addWidget(group);
+    };
+
+    createGroup(
+        QStringLiteral("Translation"),
+        QStringLiteral("mm"),
+        m_translation
+    );
+
+    createGroup(
+        QStringLiteral("Rotation"),
+        QStringLiteral("deg"),
+        m_rotation
+    );
+
+    // =========================================================
+    // TRANSFORMATION COMMANDS
+    // =========================================================
+
+    auto* buttons = new QHBoxLayout();
+
+    m_applyButton = new QPushButton(
+        QStringLiteral("Apply"),
+        m_controls
+    );
+
+    m_resetButton = new QPushButton(
+        QStringLiteral("Reset"),
+        m_controls
+    );
+
+    m_applyButton->setToolTip(
+        QStringLiteral(
+            "Apply the edited transformation values."
+        )
+    );
+
+    m_resetButton->setToolTip(
+        QStringLiteral(
+            "Restore the original imported pose."
+        )
+    );
+
+    buttons->addWidget(m_applyButton);
+    buttons->addWidget(m_resetButton);
+
+    controlsLayout->addLayout(buttons);
+
+    layout->addWidget(m_controls);
+
+    m_status = new QLabel(content);
+
+    m_status->setWordWrap(true);
+    m_status->setTextFormat(Qt::PlainText);
+
+    layout->addWidget(m_status);
+    layout->addStretch();
+
+    setWidget(content);
+
+    // =========================================================
+    // SIGNAL CONNECTIONS
+    // =========================================================
+
+    connect(
+        m_applyButton,
+        &QPushButton::clicked,
+        this,
+        &TransformPanel::applyChanges
+    );
+
+    connect(
+        m_resetButton,
+        &QPushButton::clicked,
+        this,
+        &TransformPanel::resetPose
+    );
+
+    connect(
+        &viewport,
+        &Viewport::transformStateChanged,
+        this,
+        &TransformPanel::refresh
+    );
+
+    connect(
+        &viewport,
+        &QObject::destroyed,
+        this,
+        [this]()
+        {
+            m_viewport = nullptr;
+            refresh();
+        }
+    );
+
+    refresh();
+}
+
+// =============================================================
+// NUMERICAL INPUT AND OUTPUT
+// =============================================================
+
+std::optional<double> TransformPanel::readField(
+    const QLineEdit& field
+)
+{
+    // Preserve unedited values directly from the mathematical
+    // state instead of parsing their rounded display strings.
+    if (!field.isModified())
+    {
+        return std::nullopt;
+    }
+
+    QString text = field.text().trimmed();
+
+    // Accept both common decimal conventions.
+    // Mixed decimal separators are rejected by toDouble().
+    text.replace(
+        QLatin1Char(','),
+        QLatin1Char('.')
+    );
+
+    bool valid = false;
+
+    const double value = text.toDouble(&valid);
+
+    if (!valid || !std::isfinite(value))
+    {
+        throw std::invalid_argument(
+            "Enter a valid finite numerical value."
+        );
+    }
+
+    return value;
+}
+
+std::optional<double> TransformPanel::readAngle(
+    const QLineEdit& field
+)
+{
+    const auto degrees = readField(field);
+
+    if (!degrees)
+    {
+        return std::nullopt;
+    }
+
+    // Reduce complete revolutions before converting
+    // the angle into the mathematical core's units.
+    const double reduced =
+        std::remainder(*degrees, 360.0);
+
+    return reduced * DEGREES_TO_RADIANS;
+}
+
+void TransformPanel::writeField(
+    QLineEdit& field,
+    double value
+)
+{
+    // Suppress negative zero in the displayed representation.
+    const double displayed =
+        value == 0.0 ? 0.0 : value;
+
+    field.setText(
+        QString::number(
+            displayed,
+            'g',
+            DISPLAY_PRECISION
+        )
+    );
+
+    field.setModified(false);
+}
+
+// =============================================================
+// VIEWPORT STATE SYNCHRONIZATION
+// =============================================================
+
+void TransformPanel::refresh()
+{
+    const auto pose = m_viewport
+        ? m_viewport->selectedPose()
+        : std::optional<slicer::scene::Transform::Pose>{};
+
+    m_controls->setEnabled(pose.has_value());
+
+    if (!pose)
+    {
+        for (auto* field : m_translation)
+        {
+            field->clear();
+            field->setModified(false);
+        }
+
+        for (auto* field : m_rotation)
+        {
+            field->clear();
+            field->setModified(false);
+        }
+
+        m_status->setText(
+            QStringLiteral(
+                "Select an object to edit its transformation."
+            )
+        );
+
+        return;
+    }
+
+    const auto& translation = pose->translation;
+
+    const auto angles =
+        pose->rotation.toEuler();
+
+    writeField(*m_translation[0], translation.x);
+    writeField(*m_translation[1], translation.y);
+    writeField(*m_translation[2], translation.z);
+
+    writeField(
+        *m_rotation[0],
+        angles.x * RADIANS_TO_DEGREES
+    );
+
+    writeField(
+        *m_rotation[1],
+        angles.y * RADIANS_TO_DEGREES
+    );
+
+    writeField(
+        *m_rotation[2],
+        angles.z * RADIANS_TO_DEGREES
+    );
+
+    m_status->setText(
+        QStringLiteral(
+            "Edit the values and press Apply or Enter."
+        )
+    );
+}
+
+// =============================================================
+// TRANSACTIONAL NUMERICAL EDITING
+// =============================================================
+
+void TransformPanel::applyChanges()
+{
+    if (!m_viewport)
+    {
+        refresh();
+        return;
+    }
+
+    const auto current =
+        m_viewport->selectedPose();
+
+    if (!current)
+    {
+        refresh();
+        return;
+    }
+
+    try
+    {
+        slicer::scene::PoseEdit edit;
+
+        edit.translationMm.x =
+            readField(*m_translation[0]);
+
+        edit.translationMm.y =
+            readField(*m_translation[1]);
+
+        edit.translationMm.z =
+            readField(*m_translation[2]);
+
+        edit.rotationRadians.x =
+            readAngle(*m_rotation[0]);
+
+        edit.rotationRadians.y =
+            readAngle(*m_rotation[1]);
+
+        edit.rotationRadians.z =
+            readAngle(*m_rotation[2]);
+
+        // Avoid unnecessary matrix validation and
+        // bounding box reconstruction for empty edits.
+        if (!edit.translationMm.hasValue() &&
+            !edit.rotationRadians.hasValue())
+        {
+            return;
+        }
+
+        const auto candidate =
+            edit.applyTo(*current);
+
+        // The viewport validates transformation matrices,
+        // world bounds, clipping and GPU representation.
+        m_viewport->setObjectPose(candidate);
+
+        m_status->setText(
+            QStringLiteral("Transformation applied.")
+        );
+    }
+    catch (const std::exception& error)
+    {
+        // Preserve the previous validated pose.
+        // Retain the pending text so the user can correct it.
+        m_status->setText(
+            QStringLiteral("Transformation rejected: %1")
+                .arg(QString::fromUtf8(error.what()))
+        );
+    }
+}
+
+// =============================================================
+// ORIGINAL POSE RESTORATION
+// =============================================================
+
+void TransformPanel::resetPose()
+{
+    if (!m_viewport || !m_viewport->isObjectSelected())
+    {
+        refresh();
+        return;
+    }
+
+    try
+    {
+        // Restore identity translation, rotation and scale
+        // while preserving the original local pivot.
+        m_viewport->setObjectPose(
+            slicer::scene::Transform::Pose{}
+        );
+
+        m_status->setText(
+            QStringLiteral("Original pose restored.")
+        );
+    }
+    catch (const std::exception& error)
+    {
+        m_status->setText(
+            QStringLiteral("Reset failed: %1")
+                .arg(QString::fromUtf8(error.what()))
+        );
+    }
+}
