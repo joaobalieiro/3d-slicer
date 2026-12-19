@@ -11,6 +11,7 @@
 #include "camera/OrbitCamera.hpp"
 #include "geometry/MeshGeometry.hpp"
 #include "io/ImportedModel.hpp"
+#include "scene/ObjectState.hpp"
 
 class Renderer;
 class ReferenceRenderer;
@@ -222,7 +223,12 @@ private:
 
     // The original indexed mesh remains available
     // independently of the OpenGL context lifecycle.
-    std::unique_ptr<slicer::io::ImportedModel> m_model;
+    std::unique_ptr<const slicer::io::ImportedModel> m_model;
+
+    // The object state borrows the original mesh.
+    // Declaration order ensures that the borrowing state
+    // is destroyed before its mesh owner.
+    std::unique_ptr<slicer::scene::ObjectState> m_object;
 
     std::unique_ptr<Renderer> m_renderer;
 

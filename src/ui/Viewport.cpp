@@ -125,8 +125,16 @@ void Viewport::replaceModel(
     // preparation steps have completed successfully.
     auto candidateCamera = m_camera;
 
+    // Prepare the object state independently of the current
+    // scene, preserving the original imported geometry.
+    auto candidateObject =
+        std::make_unique<slicer::scene::ObjectState>(
+            candidate->imported.mesh,
+            candidate->bounds
+        );
+
     candidateCamera.fitToBounds(
-        candidate->bounds,
+        candidateObject->worldBounds(),
         aspectRatio
     );
 
@@ -186,6 +194,13 @@ void Viewport::replaceModel(
     // Assigning the renderer releases the previous GPU
     // resources while the OpenGL context is still current.
     m_renderer = std::move(candidateRenderer);
+
+    // Release the previous object state before replacing
+    // the model that owns its referenced mesh.
+    //
+    // Moving the unique_ptr preserves the address of
+    // the candidate mesh and its internal containers.
+    m_object = std::move(candidateObject);
 
     m_model = std::move(candidate);
 
@@ -852,7 +867,7 @@ void Viewport::fitScene()
 {
     if (
         !m_functionsReady ||
-        !m_model ||
+        !m_object ||
         !m_renderer ||
         !m_referenceBounds ||
         width() <= 0 ||
@@ -874,7 +889,7 @@ void Viewport::fitScene()
         auto candidateCamera = m_camera;
 
         candidateCamera.fitToBounds(
-            m_model->bounds,
+            m_object->worldBounds(),
             aspectRatio
         );
 

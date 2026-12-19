@@ -116,6 +116,17 @@ namespace slicer::geometry
         return total;
     }
 
+    void AABB::include(const math::Vector3& point) noexcept
+    {
+        minimum.x = std::min(minimum.x, point.x);
+        minimum.y = std::min(minimum.y, point.y);
+        minimum.z = std::min(minimum.z, point.z);
+
+        maximum.x = std::max(maximum.x, point.x);
+        maximum.y = std::max(maximum.y, point.y);
+        maximum.z = std::max(maximum.z, point.z);
+    }
+
     math::Vector3 AABB::center() const noexcept
     {
         return {
@@ -158,23 +169,7 @@ namespace slicer::geometry
 
         for (const auto& vertex : vertices)
         {
-            box.minimum.x =
-                std::min(box.minimum.x, vertex.x);
-
-            box.minimum.y =
-                std::min(box.minimum.y, vertex.y);
-
-            box.minimum.z =
-                std::min(box.minimum.z, vertex.z);
-
-            box.maximum.x =
-                std::max(box.maximum.x, vertex.x);
-
-            box.maximum.y =
-                std::max(box.maximum.y, vertex.y);
-
-            box.maximum.z =
-                std::max(box.maximum.z, vertex.z);
+            box.include(vertex);
         }
 
         return box;

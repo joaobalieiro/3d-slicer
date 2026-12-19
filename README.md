@@ -22,14 +22,16 @@ The application is currently a single-model mesh viewer, not a production-ready 
 - Independent double-precision vector, matrix, quaternion, geometry, topology, and camera modules.
 - Matrix transposition, inversion, point transformations, and affine direction transformations.
 - Unit quaternion rotations, axis-angle construction, Euler angle conversion, and rotation composition.
+- Independent object transformation module with pivot-based rotation, scaling, translation, and validated inverse matrices.
 - Checked GPU attribute conversion and graphics API capacity validation, without arbitrary application-level limits on mesh complexity.
-- 648 automated regression and unit test cases across 14 CTest executables.
+- Automated unit, regression, and integration tests managed through CTest.
 
 ## Architecture
 
 | Module | Responsibility |
 |---|---|
 | `src/core/math` | Vector operations, homogeneous matrix transformations, matrix inversion, and unit quaternion rotations |
+| `src/core/scene` | Object pose representation, pivot-based transformations, and validated transformation matrices |
 | `src/core/geometry` | Indexed triangular meshes, primitives, geometric calculations, and topology analysis |
 | `src/core/camera` | Independent orbital camera mathematics |
 | `src/io` | STL and OBJ readers, common loading interface, and imported model metadata |
@@ -138,7 +140,7 @@ ctest --test-dir out/core --output-on-failure
 
 ### Continuous integration
 
-GitHub Actions runs the complete headless test suite on Windows (MSVC), Linux (GCC), and Linux (Clang with AddressSanitizer and UndefinedBehaviorSanitizer). The initial successful [CI run](https://github.com/joaobalieiro/3d-slicer/actions/runs/49144525373) passed all 13 CTest executables in each of the three environments. The current suite contains 648 individual cases across 14 CTest executables. Graphical validation, including context recreation, is performed manually in the Windows development environment; the CI does not exercise the Qt/OpenGL interface.
+GitHub Actions runs the complete headless test suite on Windows (MSVC), Linux (GCC), and Linux (Clang with AddressSanitizer and UndefinedBehaviorSanitizer). The initial successful [CI run](https://github.com/joaobalieiro/3d-slicer/actions/runs/49144525373) passed all 13 CTest executables in each of the three environments. The current test inventory and numerical validation coverage are documented in the [testing strategy](docs/architecture.md#11-testing-strategy). Graphical validation, including context recreation, is performed manually in the Windows development environment; the CI does not exercise the Qt/OpenGL interface.
 
 ## Current limitations
 

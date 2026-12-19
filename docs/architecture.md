@@ -16,6 +16,7 @@ designed as independent components.
 | app | Application initialization and lifecycle |
 | core | Independent domain logic |
 | core/math | Vector operations, homogeneous matrices, matrix inversion and unit quaternion rotations |
+| core/scene | Object poses, pivot-based transformations, world-space bounding boxes and transactional spatial state updates |
 | core/geometry | Indexed meshes, primitives, geometric analysis and topology |
 | core/camera | Orbital camera, scene framing and adaptive perspective clipping |
 | io | STL and OBJ mesh import, polygon triangulation and imported model metadata |
@@ -377,12 +378,20 @@ OpenGL lifecycle callbacks.
 The active ImportedModel stores the original
 mesh bounding box and Cartesian dimensions.
 
-The Viewport stores spatial reference bounds
-separately, without duplicating the model AABB.
+The ObjectState module maintains the current
+world-space bounding box independently of the
+original imported geometry.
 
-Model bounds determine automatic framing after
-successful import and explicit framing through
-the F key.
+The Viewport stores spatial reference bounds
+separately from object bounds.
+
+World-space object bounds determine automatic
+framing after successful import and explicit
+framing through the F key.
+
+The original local bounding box remains available
+for metadata inspection, pivot definition and
+restoration of the initial object pose.
 
 Reference bounds are used only to extend the
 perspective clipping interval.
@@ -1591,7 +1600,27 @@ The MainWindow organizes the file menu, central
 viewport, status bar and model information panel.
 
 The Viewport owns the active ImportedModel
-through a unique ownership pointer.
+through a unique ownership pointer to an
+immutable model.
+
+A separate ObjectState instance maintains
+the editable spatial state of the object.
+
+ObjectState borrows the original indexed mesh
+through a constant reference.
+
+The imported model must remain alive at a stable
+memory address throughout the lifetime of the
+corresponding object state.
+
+Member declaration order ensures that ObjectState
+is destroyed before the imported geometry owner.
+
+Model replacement releases the previous object
+state before releasing its referenced mesh.
+
+This ownership strategy avoids duplicating vertex
+and face containers during object manipulation.
 
 The original indexed mesh is retained in CPU
 memory independently of its graphical attributes.
@@ -1641,17 +1670,26 @@ The replacement procedure is:
 
 1. Validate the graphical viewport state.
 2. Copy the current orbital camera.
-3. Frame the candidate model bounding box.
-4. Calculate the candidate view matrix.
-5. Calculate the extended perspective projection.
-6. Validate GPU transformation coefficients.
-7. Activate the viewport OpenGL context.
-8. Initialize a candidate mesh renderer.
-9. Commit the model, renderer and camera.
-10. Request a new graphical frame.
+3. Construct the candidate object state.
+4. Initialize the local pivot and identity pose.
+5. Frame the candidate world-space bounding box.
+6. Calculate the candidate view matrix.
+7. Calculate the extended perspective projection.
+8. Validate GPU transformation coefficients.
+9. Activate the viewport OpenGL context.
+10. Initialize a candidate mesh renderer.
+11. Commit the renderer and object state.
+12. Transfer ownership of the imported model.
+13. Commit the validated camera.
+14. Request a new graphical frame.
 
-A failed preparation operation does not replace
-the previously active model, renderer or camera.
+A failed preparation operation preserves the
+previously active model, object state, renderer
+and camera.
+
+Ownership transfers preserve the memory address
+of the imported mesh, maintaining the validity
+of the reference stored by ObjectState.
 
 A candidate renderer is destroyed before its
 OpenGL context is released during exception
@@ -1808,8 +1846,8 @@ The current application is a single-model
 mesh viewer.
 
 Multiple simultaneous objects, object selection,
-object transformations, configurable build plates,
-support generation and slicing are deferred.
+interactive object manipulation, configurable build
+plates, support generation and slicing are deferred.
 
 Synchronous imports may temporarily block
 the graphical interface for large models.
@@ -1970,20 +2008,313 @@ supported in future versions.
 Original mesh vertices must remain unchanged during
 object manipulation.
 
-The planned transformation convention is:
+The core/scene module implements object
+transformations independently of mesh storage,
+camera navigation and graphical resources.
+
+### Transform Representation
+
+The Transform class stores an absolute object
+pose and a fixed local pivot.
+
+The nested Pose structure contains:
+
+| Property | Representation | Units |
+|---|---|---|
+| translation | Vector3 | Millimeters |
+| rotation | Unit Quaternion | Dimensionless |
+| scale | Vector3 | Dimensionless |
+
+The initial pose uses zero translation, identity
+rotation and unit scaling along all three axes.
+
+The initial model matrix is therefore the identity
+matrix, independently of the pivot position.
+
+Importing a model preserves its original coordinates.
+
+### Transformation Composition
+
+The implementation uses homogeneous coordinates
+and column vectors.
 
     p_world = M * p_local
 
-    M = T * R * S
+The complete model transformation is:
+
+    M = T(t) * T(c) * R(q) * S * T(-c)
 
 Where:
 
-- T is the translation matrix.
-- R is the rotation matrix.
-- S is the scaling matrix.
-- M is the resulting transformation matrix.
+- t is the world-space translation.
+- c is the fixed local pivot.
+- q is the orientation quaternion.
+- R(q) is the corresponding rotation matrix.
+- S contains the local scaling factors.
 
-These transformations use homogeneous coordinates.
+The transformation applies the following operations:
+
+1. Translate the local pivot to the origin.
+2. Apply local-axis scaling.
+3. Apply the object rotation.
+4. Restore the original pivot position.
+5. Apply world-space translation.
+
+The pivot is mapped to:
+
+    c_world = c + t
+
+Rotation and scaling therefore preserve the
+translated pivot position.
+
+### Affine Matrix Construction
+
+The linear component is computed as:
+
+    A = R(q) * S
+
+The complete affine transformation can then
+be expressed as:
+
+    p_world = A * p_local + b
+
+Where:
+
+    b = t + (c - A * c)
+
+This equivalent formulation reduces the number
+of complete 4x4 matrix multiplications.
+
+Grouping the pivot correction before adding the
+world translation reduces avoidable precision
+loss when the linear component is the identity.
+
+### Pivot Definition
+
+The initial pivot is the center of the original
+local axis-aligned bounding box.
+
+Each component is calculated using std::midpoint
+through the existing AABB::center implementation.
+
+The bounding box center is a geometric reference
+independent of mesh density and face connectivity.
+
+It may differ from the vertex centroid, surface
+centroid or physical center of mass.
+
+The pivot remains fixed in local coordinates
+throughout the lifetime of the object state.
+
+### Scaling Policy
+
+Scaling factors must be finite and strictly positive.
+
+Non-uniform scaling is supported by the mathematical
+representation.
+
+Zero scaling is rejected because it produces a
+singular transformation.
+
+Negative scaling and reflection are excluded from
+the current object transformation policy.
+
+Scaling controls are outside the initial graphical
+manipulation scope.
+
+### Incremental Transformations
+
+Translation increments are expressed along fixed
+world axes.
+
+Rotation increments are composed through left
+multiplication using unit quaternions.
+
+    q_new = delta * q_current
+
+Quaternion normalization limits accumulated
+orientation drift during successive rotations.
+
+The absolute pose remains independent of the
+original vertex coordinates.
+
+### Matrix Caching
+
+Transform stores two validated matrices:
+
+- The local-to-world model matrix.
+- The world-to-local inverse matrix.
+
+Both matrices are calculated during pose updates.
+
+Read-only matrix access requires constant time
+without additional matrix reconstruction.
+
+The inverse matrix supports future coordinate
+conversion, object selection and geometric
+intersection operations.
+
+### Transactional Transform Updates
+
+The setPose operation validates the complete
+candidate pose before replacing the current state.
+
+Validation includes:
+
+- Finite translation components.
+- Finite and strictly positive scaling factors.
+- Representable affine matrix coefficients.
+- Successful model matrix inversion.
+- Inverse residual validation.
+
+The candidate matrices are constructed before
+the stored pose and matrices are replaced.
+
+A failed operation preserves the previously
+validated transformation.
+
+### ObjectState
+
+ObjectState associates the original indexed
+geometry with its editable spatial representation.
+
+It maintains:
+
+- A non-owning reference to the original mesh.
+- The original local bounding box.
+- The current Transform instance.
+- Cached bounds of the linear transformation.
+- The current world-space bounding box.
+
+The mesh must remain alive and geometrically
+unchanged while referenced by ObjectState.
+
+ObjectState does not allocate a second vertex
+container or duplicate face connectivity.
+
+### World-Space Bounding Boxes
+
+The world-space axis-aligned bounding box is
+calculated from transformed mesh vertices.
+
+For every stored vertex p_i:
+
+    p_i_world = A * p_i + b
+
+The minimum and maximum coordinates are determined
+independently along each Cartesian axis.
+
+All stored vertices participate in the calculation,
+including vertices that are not referenced by faces.
+
+This preserves consistency with the original
+mesh bounding box and import metadata.
+
+The calculation uses actual transformed vertices
+to obtain tight axis-aligned bounds up to
+floating-point precision.
+
+Transforming only the eight corners of the original
+bounding box could introduce unnecessary empty
+space around asymmetric or rotated geometry.
+
+### Bounding Box Cache
+
+The cached linear bounding box contains the
+component-wise extrema of:
+
+    p_i_linear = A * p_i
+
+For a fixed linear transformation, a change in
+the affine translation component shifts every
+vertex by the same displacement.
+
+Consequently:
+
+    minimum_world = minimum_linear + b
+    maximum_world = maximum_linear + b
+
+Pure translations reuse the cached linear bounds.
+
+Rotation and scaling changes require a new traversal
+of the original vertices.
+
+The linear matrix coefficients are compared exactly.
+A tolerance-based comparison could incorrectly reuse
+stale bounds after small rotations of large geometry.
+
+World-space bounds are reconstructed from the absolute
+affine offset to avoid accumulated translation drift.
+
+### Transactional Object State Updates
+
+ObjectState prepares an independent candidate
+transformation before updating its cached geometry.
+
+The candidate operation:
+
+1. Validates the requested pose.
+2. Constructs the candidate transformation.
+3. Determines whether the linear cache is reusable.
+4. Recalculates linear bounds when required.
+5. Calculates the final world-space bounds.
+6. Validates the representability of all dimensions.
+7. Commits the transformation and bounding boxes.
+
+Finite bounding box endpoints alone do not guarantee
+that their Cartesian differences are representable.
+
+The dimensions are therefore validated before
+the candidate state is committed.
+
+A failed operation preserves the original pose,
+transformation matrices and cached bounding boxes.
+
+### State Restoration
+
+Resetting the object restores zero translation,
+identity rotation and unit scaling.
+
+The original local pivot is preserved.
+
+Both bounding box caches are restored directly
+from the original imported bounds.
+
+No vertex traversal or mesh reconstruction is
+required during restoration.
+
+### Computational Complexity
+
+Let V denote the number of stored mesh vertices.
+
+| Operation | Time | Auxiliary space |
+|---|---|---|
+| Transform construction | O(1) | O(1) |
+| Pose validation | O(1) | O(1) |
+| Model matrix construction | O(1) | O(1) |
+| Inverse matrix construction | O(1) | O(1) |
+| ObjectState construction with cached bounds | O(1) | O(1) |
+| Pure translation | O(1) | O(1) |
+| Rotation with updated world bounds | O(V) | O(1) |
+| Scaling with updated world bounds | O(V) | O(1) |
+| Bounding box query | O(1) | O(1) |
+| Pose restoration | O(1) | O(1) |
+
+The original mesh storage is excluded from
+auxiliary space complexity because it is owned
+by the imported model and remains unchanged.
+
+### Current Integration Boundary
+
+The mathematical representation supports
+object transformations and world-space bounds.
+
+The Viewport constructs the object state during
+model replacement and uses its world bounds
+for camera framing.
+
+Dynamic model matrix rendering and interactive
+pose controls remain subsequent integration tasks.
 
 ## 8. Mathematical Core
 
@@ -2713,6 +3044,8 @@ The current test executables are:
 | mesh_topology_tests | Edge incidence and connectivity | 35 |
 | matrix_tests | Homogeneous transformations, transposition and matrix inversion | 86 |
 | quaternion_tests | Unit quaternion rotations, composition and Euler conversions | 8 |
+| transform_tests | Pivot-based transformations, inverse operations and pose validation | 6 |
+| object_state_tests | World-space bounding boxes, cache consistency and transactional object updates | 5 |
 | mesh_primitives_tests | Primitive mesh construction | 28 |
 | render_mesh_tests | CPU-side rendering attributes, graphics capacity and GPU matrix conversion | 28 |
 | stl_reader_tests | ASCII and binary STL import | 59 |
@@ -2721,7 +3054,7 @@ The current test executables are:
 | orbit_camera_tests | Orbital camera mathematics and additional reference clipping | 83 |
 | reference_grid_tests | Spatial reference geometry and attribute validation | 21 |
 | imported_model_tests | Imported model metadata and module integration | 28 |
-| Total | | 648 |
+| Total | | 659 |
 
 Each executable reports individual test results
 and returns a nonzero exit code if any test fails.
@@ -3112,10 +3445,43 @@ manual validation are removed from production code.
 The Phase 1 regression baseline contains
 604 automated cases.
 
-The initial Phase 2 mathematical expansion adds
-36 matrix cases and eight quaternion cases,
-bringing the expected total to 648 cases
-across fourteen CTest executables.
+The Phase 2 mathematical and spatial state
+expansion adds:
+
+- 36 matrix regression cases.
+- Eight quaternion regression cases.
+- Six object transformation cases.
+- Five object state and bounding box cases.
+
+The current suite contains 659 individual cases
+across sixteen CTest executables.
+
+Transform regression coverage includes:
+
+- Initial identity transformations.
+- Non-origin pivot preservation.
+- Local scaling and world translation.
+- World-axis rotation composition.
+- Inverse coordinate transformations.
+- Reversal of incremental movements.
+- Rejection of invalid scaling factors.
+- Preservation of cached matrices after failure.
+- Restoration of the original pose.
+
+ObjectState regression coverage includes:
+
+- Transformed cube bounds.
+- Non-uniform scaling.
+- Asymmetric geometry under rotation.
+- Inclusion of unreferenced vertices.
+- Repeated absolute translations.
+- Bounding box dimension overflow.
+- Transactional failure recovery.
+- Preservation of original vertex coordinates.
+- Restoration of original local bounds.
+
+These tests operate independently of the
+graphical interface and OpenGL context.
 
 Local regression testing was reported successful
 during development.
@@ -3136,9 +3502,9 @@ and supports manual execution.
 Each job builds all headless modules with C++20
 and executes all registered CTest targets.
 
-The current configuration registers fourteen
-test executables, including the independent
-quaternion regression suite.
+The current configuration registers sixteen
+test executables, including independent
+transformation and object state regression suites.
 
 The first successful CI run (49144525373) validates
 commit ade362c401622065963af48f5c432d703921951c
@@ -3158,9 +3524,9 @@ The original Phase 1 CI baseline comprised
 604 individual test cases across thirteen
 test executables.
 
-The current mathematical expansion increases
-the suite to 648 individual test cases across
-fourteen test executables.
+The current mathematical and spatial state
+expansion increases the suite to 659 individual
+test cases across sixteen test executables.
 
 CTest reports executable-level results.
 Each executable returns failure if any case fails.

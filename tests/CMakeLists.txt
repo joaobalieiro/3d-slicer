@@ -79,6 +79,32 @@ add_test(
     COMMAND quaternion_tests
 )
 
+add_executable(transform_tests
+    test_transform.cpp
+)
+
+target_link_libraries(transform_tests PRIVATE
+    slicer_core
+)
+
+add_test(
+    NAME transform_tests
+    COMMAND transform_tests
+)
+
+add_executable(object_state_tests
+    test_object_state.cpp
+)
+
+target_link_libraries(object_state_tests PRIVATE
+    slicer_core
+)
+
+add_test(
+    NAME object_state_tests
+    COMMAND object_state_tests
+)
+
 add_executable(mesh_primitives_tests
     test_mesh_primitives.cpp
 )

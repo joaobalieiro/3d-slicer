@@ -7,6 +7,10 @@ add_library(slicer_core STATIC
     math/Matrix.cpp
     math/Quaternion.hpp
     math/Quaternion.cpp
+    scene/Transform.hpp
+    scene/Transform.cpp
+    scene/ObjectState.hpp
+    scene/ObjectState.cpp
     geometry/Mesh.hpp
     geometry/Mesh.cpp
     geometry/MeshGeometry.hpp
