@@ -14,6 +14,10 @@ using slicer::math::Matrix4;
 using slicer::math::identity;
 using slicer::math::multiply;
 using slicer::math::transform;
+using slicer::math::transpose;
+using slicer::math::inverse;
+using slicer::math::transformPoint;
+using slicer::math::transformDirection;
 using slicer::math::translation;
 using slicer::math::scaling;
 using slicer::math::rotationX;
@@ -37,6 +41,17 @@ bool matchesScalar(
 {
     return std::isfinite(result) &&
            std::abs(result - expected) <= tolerance;
+}
+
+bool matchesVector3(
+    const Vector3& result,
+    const Vector3& expected
+)
+{
+    return
+        matchesScalar(result.x, expected.x) &&
+        matchesScalar(result.y, expected.y) &&
+        matchesScalar(result.z, expected.z);
 }
 
 bool matchesVector4(
@@ -729,6 +744,451 @@ int main()
         matchesScalar(clip.x / clip.w, 0.2) &&
         matchesScalar(clip.y / clip.w, 0.0) &&
         matchesScalar(clip.z / clip.w, 7.0 / 9.0)
+    );
+
+    // =========================================================
+    // MATRIX TRANSPOSITION
+    // =========================================================
+
+    Matrix4 expectedTranspose = identity();
+
+    expectedTranspose(0, 0) = 1.0;
+    expectedTranspose(0, 1) = 3.0;
+    expectedTranspose(1, 0) = 2.0;
+    expectedTranspose(1, 1) = 4.0;
+
+    record(
+        "Transpose of a nonsymmetric matrix",
+        matchesMatrix(
+            transpose(a),
+            expectedTranspose
+        )
+    );
+
+    record(
+        "Double transpose preserves matrix",
+        matchesMatrix(
+            transpose(transpose(a)),
+            a
+        )
+    );
+
+    Matrix4 nonFiniteMatrix = identity();
+
+    nonFiniteMatrix(0, 0) = nan;
+
+    record(
+        "Reject non-finite matrix transpose",
+        throwsAs<std::invalid_argument>([&]()
+        {
+            transpose(nonFiniteMatrix);
+        })
+    );
+
+    // =========================================================
+    // MATRIX INVERSION
+    // =========================================================
+
+    record(
+        "Inverse of identity matrix",
+        matchesMatrix(
+            inverse(unit),
+            unit
+        )
+    );
+
+    record(
+        "Inverse of translation matrix",
+        matchesMatrix(
+            inverse(t),
+            translation({-2, -3, -4})
+        )
+    );
+
+    record(
+        "Inverse of rotation equals transpose",
+        matchesMatrix(
+            inverse(rotationY(0.7)),
+            transpose(rotationY(0.7))
+        )
+    );
+
+    record(
+        "Inverse of signed nonuniform scaling",
+        matchesMatrix(
+            inverse(scaling({2, -4, 8})),
+            scaling({0.5, -0.25, 0.125})
+        )
+    );
+
+    Matrix4 permutation = identity();
+
+    permutation(0, 0) = 0.0;
+    permutation(1, 1) = 0.0;
+    permutation(0, 1) = 1.0;
+    permutation(1, 0) = 1.0;
+
+    record(
+        "Matrix inversion requires row pivoting",
+        matchesMatrix(
+            inverse(permutation),
+            permutation
+        )
+    );
+
+    const Matrix4 inverseModel =
+        inverse(model);
+
+    record(
+        "Affine inverse satisfies both multiplication orders",
+        matchesMatrix(
+            multiply(model, inverseModel),
+            unit
+        ) &&
+        matchesMatrix(
+            multiply(inverseModel, model),
+            unit
+        )
+    );
+
+    const Matrix4 inverseProjection =
+        inverse(projection);
+
+    record(
+        "Perspective projection has a valid inverse",
+        matchesMatrix(
+            multiply(projection, inverseProjection),
+            unit
+        ) &&
+        matchesMatrix(
+            multiply(inverseProjection, projection),
+            unit
+        )
+    );
+
+    const Matrix4 viewProjection =
+        multiply(sceneProjection, sceneView);
+
+    const Vector3 worldPoint{1, 0, 0};
+
+    const Vector3 projectedPoint =
+        transformPoint(viewProjection, worldPoint);
+
+    record(
+        "World projection and inverse projection round trip",
+        matchesVector3(
+            transformPoint(
+                inverse(viewProjection),
+                projectedPoint
+            ),
+            worldPoint
+        )
+    );
+
+    record(
+        "Reject inverse of zero matrix",
+        throwsAs<std::domain_error>([&]()
+        {
+            inverse(zero);
+        })
+    );
+
+    Matrix4 dependentRows = identity();
+
+    for (std::size_t k = 0; k < 4; ++k)
+    {
+        dependentRows(1, k) =
+            dependentRows(0, k);
+    }
+
+    record(
+        "Reject matrix with duplicate rows",
+        throwsAs<std::domain_error>([&]()
+        {
+            inverse(dependentRows);
+        })
+    );
+
+    record(
+        "Reject singular zero scaling",
+        throwsAs<std::domain_error>([]()
+        {
+            inverse(scaling({1, 0, 1}));
+        })
+    );
+
+    record(
+        "Reject non-finite matrix inversion",
+        throwsAs<std::invalid_argument>([&]()
+        {
+            inverse(nonFiniteMatrix);
+        })
+    );
+
+    const Matrix4 mixedScale =
+        scaling({1e-200, 1e200, 2.0});
+
+    const Matrix4 inverseMixedScale =
+        inverse(mixedScale);
+
+    record(
+        "Invert extremely small and large scaling factors",
+        matchesMatrix(
+            multiply(mixedScale, inverseMixedScale),
+            unit
+        ) &&
+        matchesMatrix(
+            multiply(inverseMixedScale, mixedScale),
+            unit
+        )
+    );
+
+    const Matrix4 largeTranslation =
+        translation({1e200, -1e200, 1e200});
+
+    record(
+        "Invert large translation without absolute pivot threshold",
+        matchesMatrix(
+            multiply(
+                largeTranslation,
+                inverse(largeTranslation)
+            ),
+            unit
+        )
+    );
+
+    Matrix4 nearlyDependent = identity();
+
+    nearlyDependent(0, 0) = 1.0;
+    nearlyDependent(0, 1) = 1.0;
+    nearlyDependent(1, 0) = 1.0;
+    nearlyDependent(1, 1) = 1.0 + 1e-8;
+
+    const Matrix4 inverseNearlyDependent =
+        inverse(nearlyDependent);
+
+    record(
+        "Invert nearly dependent nonsingular matrix",
+        matchesScalar(
+            multiply(
+                nearlyDependent,
+                inverseNearlyDependent
+            )(0, 0),
+            1.0,
+            1e-6
+        ) &&
+        matchesScalar(
+            multiply(
+                inverseNearlyDependent,
+                nearlyDependent
+            )(1, 1),
+            1.0,
+            1e-6
+        )
+    );
+
+    record(
+        "Reject inverse exceeding double precision range",
+        throwsAs<std::overflow_error>([]()
+        {
+            inverse(
+                scaling({
+                    std::numeric_limits<double>::denorm_min(),
+                    1.0,
+                    1.0
+                })
+            );
+        })
+    );
+
+    // =========================================================
+    // CARTESIAN POINT TRANSFORMATION
+    // =========================================================
+
+    record(
+        "Identity preserves Cartesian point",
+        matchesVector3(
+            transformPoint(unit, {1, 2, 3}),
+            {1, 2, 3}
+        )
+    );
+
+    record(
+        "Translate Cartesian point",
+        matchesVector3(
+            transformPoint(t, {1, 2, 3}),
+            {3, 5, 7}
+        )
+    );
+
+    record(
+        "Transform point with composed affine matrix",
+        matchesVector3(
+            transformPoint(model, {1, 0, 0}),
+            {2, 5, 4}
+        )
+    );
+
+    record(
+        "Perspective division produces NDC coordinates",
+        matchesVector3(
+            transformPoint(
+                projection,
+                {2, 0, -2}
+            ),
+            {0.5, 0.0, 1.0 / 9.0}
+        )
+    );
+
+    Matrix4 negativeW = identity();
+
+    negativeW(3, 3) = -2.0;
+
+    record(
+        "Allow negative nonzero homogeneous w",
+        matchesVector3(
+            transformPoint(
+                negativeW,
+                {2, 4, 6}
+            ),
+            {-1, -2, -3}
+        )
+    );
+
+    record(
+        "Reject zero homogeneous w",
+        throwsAs<std::domain_error>([&]()
+        {
+            transformPoint(
+                projection,
+                {1, 2, 0}
+            );
+        })
+    );
+
+    Matrix4 smallW = identity();
+
+    smallW(3, 3) = 1e-200;
+
+    record(
+        "Allow small representable homogeneous w",
+        matchesVector3(
+            transformPoint(
+                smallW,
+                {2e-200, -3e-200, 4e-200}
+            ),
+            {2, -3, 4}
+        )
+    );
+
+    record(
+        "Reject non-finite Cartesian point",
+        throwsAs<std::invalid_argument>([&]()
+        {
+            transformPoint(unit, {nan, 0, 0});
+        })
+    );
+
+    record(
+        "Reject non-finite point transformation matrix",
+        throwsAs<std::invalid_argument>([&]()
+        {
+            transformPoint(
+                nonFiniteMatrix,
+                {1, 2, 3}
+            );
+        })
+    );
+
+    Matrix4 overflowingDivision = identity();
+
+    overflowingDivision(3, 3) =
+        std::numeric_limits<double>::denorm_min();
+
+    record(
+        "Reject overflowing homogeneous division",
+        throwsAs<std::overflow_error>([&]()
+        {
+            transformPoint(
+                overflowingDivision,
+                {1, 0, 0}
+            );
+        })
+    );
+
+    // =========================================================
+    // DIRECTION TRANSFORMATION
+    // =========================================================
+
+    record(
+        "Translation preserves Cartesian direction",
+        matchesVector3(
+            transformDirection(t, {1, 2, 3}),
+            {1, 2, 3}
+        )
+    );
+
+    record(
+        "Direction transformation preserves scaling",
+        matchesVector3(
+            transformDirection(
+                model,
+                {1, 0, 0}
+            ),
+            {0, 2, 0}
+        )
+    );
+
+    record(
+        "Allow zero direction",
+        matchesVector3(
+            transformDirection(model, {0, 0, 0}),
+            {0, 0, 0}
+        )
+    );
+
+    record(
+        "Reject projective direction transformation",
+        throwsAs<std::invalid_argument>([&]()
+        {
+            transformDirection(
+                projection,
+                {1, 0, 0}
+            );
+        })
+    );
+
+    record(
+        "Reject non-finite direction",
+        throwsAs<std::invalid_argument>([&]()
+        {
+            transformDirection(
+                unit,
+                {0, infinity, 0}
+            );
+        })
+    );
+
+    record(
+        "Reject non-finite direction transformation matrix",
+        throwsAs<std::invalid_argument>([&]()
+        {
+            transformDirection(
+                nonFiniteMatrix,
+                {1, 0, 0}
+            );
+        })
+    );
+
+    record(
+        "Reject overflowing direction transformation",
+        throwsAs<std::overflow_error>([&]()
+        {
+            transformDirection(
+                extremeScale,
+                {2, 0, 0}
+            );
+        })
     );
 
     // =========================================================

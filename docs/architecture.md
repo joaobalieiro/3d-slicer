@@ -15,7 +15,7 @@ designed as independent components.
 |---|---|
 | app | Application initialization and lifecycle |
 | core | Independent domain logic |
-| core/math | Vector and matrix operations |
+| core/math | Vector operations, homogeneous matrices, matrix inversion and unit quaternion rotations |
 | core/geometry | Indexed meshes, primitives, geometric analysis and topology |
 | core/camera | Orbital camera, scene framing and adaptive perspective clipping |
 | io | STL and OBJ mesh import, polygon triangulation and imported model metadata |
@@ -1988,7 +1988,16 @@ These transformations use homogeneous coordinates.
 ## 8. Mathematical Core
 
 The mathematical core implements three-dimensional
-Euclidean vector operations using double precision.
+Euclidean vector operations, homogeneous matrix
+transformations and unit quaternion rotations
+using double precision.
+
+All mathematical modules remain independent of
+Qt, OpenGL and external mathematics libraries.
+
+The core provides reusable operations for geometry
+processing, camera navigation, object transformations
+and future computational geometry algorithms.
 
 ### Vector Operations
 
@@ -2047,6 +2056,10 @@ row and column indices.
 | identity | Identity matrix construction |
 | multiply | Matrix-matrix multiplication |
 | transform | Matrix-vector multiplication |
+| transpose | Matrix transposition |
+| inverse | General 4x4 matrix inversion |
+| transformPoint | Homogeneous point transformation and perspective division |
+| transformDirection | Affine direction transformation without translation |
 | translation | Translation matrix |
 | scaling | Scaling matrix |
 | rotationX | Right-handed X-axis rotation |
@@ -2082,9 +2095,299 @@ The rendering transformation is:
 Matrix coefficients are converted to single precision
 at the rendering boundary.
 
-Determinants, inverse matrices, orthographic
-projection and additional transformation operations
-will be introduced when required by later algorithms.
+#### Matrix Transposition
+
+The transpose function exchanges matrix rows
+and columns while preserving the original matrix.
+
+Transposition operates on mathematical indices
+independently of the underlying column-major
+storage representation.
+
+#### Matrix Inversion
+
+The inverse function implements Gauss-Jordan
+elimination with partial pivoting.
+
+The algorithm operates on an augmented 4x8 matrix
+containing the input matrix and the identity matrix.
+
+For each pivot column, the algorithm:
+
+1. Selects the remaining row with the largest
+   absolute pivot coefficient.
+2. Exchanges rows when necessary.
+3. Normalizes the pivot row.
+4. Eliminates the pivot coefficient from every
+   other row.
+
+Fused multiply-add operations reduce intermediate
+rounding during elimination.
+
+A zero pivot after partial pivoting indicates
+that elimination cannot continue.
+
+The implementation avoids a fixed absolute pivot
+threshold because valid transformations may contain
+coefficients with substantially different magnitudes.
+
+The resulting inverse is validated in both
+multiplication orders:
+
+    A * inverse(A) ≈ I
+    inverse(A) * A ≈ I
+
+Residual validation uses scaled products and
+a combined absolute and relative tolerance based
+on double-precision machine epsilon.
+
+The absolute component accommodates rounding errors
+in entries whose expected value is zero.
+
+The relative component accounts for the magnitude
+of the terms involved in each matrix product.
+
+The validation detects unacceptable residuals.
+It does not provide a condition number estimate
+or guarantee a small forward error for arbitrarily
+ill-conditioned matrices.
+
+Invalid inputs, singular matrices, unacceptable
+residuals and non-representable intermediate results
+are reported through exceptions.
+
+The implementation has constant time and auxiliary
+space complexity for the fixed 4x4 matrix dimension.
+
+#### Point and Direction Transformations
+
+The transformPoint function extends a three-dimensional
+point using homogeneous coordinate w = 1.
+
+After matrix multiplication, the resulting Cartesian
+coordinates are recovered through perspective division:
+
+    x = x' / w'
+    y = y' / w'
+    z = z' / w'
+
+A zero homogeneous denominator is rejected.
+
+Negative homogeneous denominators remain valid
+for the mathematical transformation. Visibility
+and clipping decisions belong to the corresponding
+projection or rendering algorithms.
+
+The transformDirection function extends a direction
+using homogeneous coordinate w = 0.
+
+Affine translation therefore has no effect on
+the resulting direction.
+
+The function requires an affine transformation
+with the final mathematical row:
+
+    [0, 0, 0, 1]
+
+Direction transformations preserve the effect
+of scaling and do not normalize their results.
+
+Surface normals under non-uniform scaling require
+the inverse-transpose transformation of the linear
+component of the model matrix.
+
+Determinants and orthographic projection remain
+available for future implementation when required
+by the corresponding algorithms.
+
+### Quaternion Operations
+
+The Quaternion module represents three-dimensional
+rotations using double-precision unit quaternions.
+
+The representation follows a right-handed Cartesian
+coordinate system and stores components in
+scalar-first order:
+
+    q = (w, x, y, z)
+
+The default quaternion represents the identity
+rotation:
+
+    q = (1, 0, 0, 0)
+
+All components are dimensionless.
+
+The quaternions q and -q represent the same
+physical orientation.
+
+| Operation | Responsibility |
+|---|---|
+| Quaternion | Identity construction and component normalization |
+| fromAxisAngle | Rotation around an arbitrary nonzero axis |
+| fromEuler | Construction from fixed-axis Euler angles |
+| compose | Hamilton product and rotation composition |
+| conjugate | Quaternion conjugation |
+| inverse | Inverse unit quaternion rotation |
+| toMatrix | Homogeneous rotation matrix construction |
+| toEuler | Euler angle extraction |
+
+#### Unit-Length Invariant
+
+Quaternion components are private to preserve
+the unit-length invariant.
+
+Construction rejects non-finite components
+and the zero quaternion.
+
+Normalization first divides all components
+by their largest absolute magnitude.
+
+This rescaling avoids unnecessary overflow and
+underflow when calculating the Euclidean norm
+of finite components with extreme magnitudes.
+
+The scaled quaternion has a norm between 1 and 2
+before final normalization.
+
+Rotation composition automatically normalizes
+the resulting quaternion to limit accumulated
+floating-point drift.
+
+#### Axis-Angle Representation
+
+An axis-angle rotation uses a normalized direction
+u and a signed angle theta expressed in radians.
+
+The resulting quaternion is:
+
+    q = (cos(theta / 2), u * sin(theta / 2))
+
+The input axis is normalized internally using
+the existing Vector module.
+
+Zero axes and non-finite inputs are rejected.
+
+#### Rotation Composition
+
+Quaternion composition uses the Hamilton product.
+
+Given two quaternions:
+
+    q1 = (w1, u)
+    q2 = (w2, v)
+
+Their product is:
+
+    w = w1 * w2 - dot(u, v)
+
+    xyz = w1 * v + w2 * u + cross(u, v)
+
+The composition order follows the column-vector
+convention used by the Matrix module.
+
+The expression:
+
+    q1.compose(q2)
+
+applies q2 first and q1 second.
+
+For an existing orientation q and an incremental
+rotation delta, world-axis composition uses:
+
+    q_new = delta.compose(q)
+
+Local-axis composition uses:
+
+    q_new = q.compose(delta)
+
+Rotation composition is generally noncommutative.
+
+#### Conjugation and Inversion
+
+Quaternion conjugation preserves the scalar
+component and negates the vector components.
+
+    conjugate(q) = (w, -x, -y, -z)
+
+Because Quaternion maintains unit length,
+the inverse rotation is obtained directly
+through conjugation.
+
+    inverse(q) = conjugate(q)
+
+This avoids general matrix inversion when
+only an inverse rotation is required.
+
+#### Homogeneous Rotation Matrices
+
+The toMatrix function constructs a 4x4 homogeneous
+rotation matrix compatible with Matrix4.
+
+The upper-left 3x3 block contains the rotation.
+
+The translation column is zero and the final
+mathematical row is:
+
+    [0, 0, 0, 1]
+
+The resulting transformation preserves Euclidean
+lengths and angles up to floating-point rounding.
+
+#### Euler Angle Convention
+
+Euler angles are expressed in radians within
+the mathematical core.
+
+The adopted convention uses rotations about
+fixed world axes in the following composition:
+
+    R = Rz(gamma) * Ry(beta) * Rx(alpha)
+
+The X rotation is applied first, followed by
+the Y rotation and finally the Z rotation.
+
+The corresponding quaternion composition is:
+
+    q = qz * qy * qx
+
+Euler extraction returns angles in the ranges:
+
+- X: [-pi, pi].
+- Y: [-pi/2, pi/2].
+- Z: [-pi, pi].
+
+The extraction algorithm uses coupled half-angle
+expressions and atan2 to recover the orientation
+while reducing sensitivity near Euler singularities.
+
+At positive or negative gimbal lock, the X angle
+is set to zero and the Z angle absorbs the
+remaining coupled rotation.
+
+Different Euler angle combinations may represent
+the same orientation.
+
+The quaternion remains the authoritative
+representation of the rotation.
+
+Euler angles are suitable for numerical input
+and display. Repeated conversion through Euler
+angles should be avoided during incremental
+rotation updates.
+
+#### Computational Complexity
+
+All quaternion operations use a fixed number
+of scalar and vector operations.
+
+Time complexity: O(1).
+
+Auxiliary space complexity: O(1).
+
+No dynamic memory allocation is required for
+the quaternion representation or successful
+rotation calculations.
 
 ### Indexed Mesh Representation
 
@@ -2408,7 +2711,8 @@ The current test executables are:
 | mesh_tests | Indexed mesh structural integrity | 21 |
 | mesh_geometry_tests | Geometric calculations | 63 |
 | mesh_topology_tests | Edge incidence and connectivity | 35 |
-| matrix_tests | Homogeneous matrix transformations | 50 |
+| matrix_tests | Homogeneous transformations, transposition and matrix inversion | 86 |
+| quaternion_tests | Unit quaternion rotations, composition and Euler conversions | 8 |
 | mesh_primitives_tests | Primitive mesh construction | 28 |
 | render_mesh_tests | CPU-side rendering attributes, graphics capacity and GPU matrix conversion | 28 |
 | stl_reader_tests | ASCII and binary STL import | 59 |
@@ -2417,7 +2721,7 @@ The current test executables are:
 | orbit_camera_tests | Orbital camera mathematics and additional reference clipping | 83 |
 | reference_grid_tests | Spatial reference geometry and attribute validation | 21 |
 | imported_model_tests | Imported model metadata and module integration | 28 |
-| Total | | 604 |
+| Total | | 648 |
 
 Each executable reports individual test results
 and returns a nonzero exit code if any test fails.
@@ -2432,6 +2736,49 @@ rendering attribute preparation.
 
 The matrix tests validate the complete
 model-view-projection transformation.
+
+Additional matrix regression cases cover:
+
+- Matrix transposition and double transposition.
+- Identity and affine matrix inversion.
+- Rotation and scaling inversion.
+- Perspective projection inversion.
+- Combined transformation inversion.
+- Partial pivoting and row permutations.
+- Singular and nearly dependent matrices.
+- Extreme numerical magnitudes.
+- Homogeneous point transformations.
+- Perspective division and invalid denominators.
+- Affine direction transformations.
+- Translation independence for directions.
+- Invalid inputs and numerical overflow.
+
+Quaternion regression cases cover:
+
+- Identity orientation.
+- Normalization across extreme component magnitudes.
+- Equivalent quaternion signs.
+- Axis-angle construction.
+- World-axis rotation composition.
+- Euler angle composition and reconstruction.
+- Inverse rotations and Euclidean length preservation.
+- Positive and negative Euler singularities.
+- Invalid quaternion components, axes and angles.
+
+Rotation equivalence is evaluated through
+the corresponding transformation matrices.
+
+This comparison accommodates equivalent quaternion
+signs and non-unique Euler angle representations.
+
+The quaternion tests use an absolute tolerance
+of 1e-12 for dimensionless rotation matrix
+coefficients and the selected small-scale
+length preservation case.
+
+This tolerance is specific to these regression
+cases and does not define a global geometric
+acceptance policy.
 
 CPU-side rendering attribute tests do not require
 a graphical context.
@@ -2762,9 +3109,19 @@ introduced during the Phase 1 audit validate:
 Temporary diagnostic modifications used during
 manual validation are removed from production code.
 
-The 604 automated cases have passed in the
-local GUI-enabled and independent headless builds,
-as reported during development.
+The Phase 1 regression baseline contains
+604 automated cases.
+
+The initial Phase 2 mathematical expansion adds
+36 matrix cases and eight quaternion cases,
+bringing the expected total to 648 cases
+across fourteen CTest executables.
+
+Local regression testing was reported successful
+during development.
+
+Graphical builds and independent headless builds
+share the same mathematical implementation.
 
 Automated GPU integration tests, physical context
 loss tests and formal performance benchmarks
@@ -2777,7 +3134,11 @@ pushes and pull requests targeting main or develop,
 and supports manual execution.
 
 Each job builds all headless modules with C++20
-and executes the thirteen registered CTest targets.
+and executes all registered CTest targets.
+
+The current configuration registers fourteen
+test executables, including the independent
+quaternion regression suite.
 
 The first successful CI run (49144525373) validates
 commit ade362c401622065963af48f5c432d703921951c
@@ -2793,9 +3154,16 @@ The instrumented build enables address, leak and
 undefined behavior detection with fail-fast settings.
 No sanitizer failures were reported by this run.
 
-The suite comprises 604 individual test cases.
-CTest reports executable-level results; each
-executable returns failure if any case fails.
+The original Phase 1 CI baseline comprised
+604 individual test cases across thirteen
+test executables.
+
+The current mathematical expansion increases
+the suite to 648 individual test cases across
+fourteen test executables.
+
+CTest reports executable-level results.
+Each executable returns failure if any case fails.
 
 The graphical and headless clean local builds
 were also validated during development.

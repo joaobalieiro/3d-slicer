@@ -66,6 +66,19 @@ add_test(
     COMMAND matrix_tests
 )
 
+add_executable(quaternion_tests
+    test_quaternion.cpp
+)
+
+target_link_libraries(quaternion_tests PRIVATE
+    slicer_core
+)
+
+add_test(
+    NAME quaternion_tests
+    COMMAND quaternion_tests
+)
+
 add_executable(mesh_primitives_tests
     test_mesh_primitives.cpp
 )

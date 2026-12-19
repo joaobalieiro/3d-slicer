@@ -1,6 +1,8 @@
 #include "Matrix.hpp"
 
+#include <algorithm>
 #include <cmath>
+#include <limits>
 #include <numbers>
 #include <stdexcept>
 
@@ -67,6 +69,109 @@ namespace slicer::math
             }
 
             return value;
+        }
+
+        // Dimensionless residual tolerance for 4x4
+        // matrix inversion, based on machine precision.
+        constexpr double INVERSE_RESIDUAL_TOLERANCE =
+            64.0 * std::numeric_limits<double>::epsilon();
+
+        void requireFiniteMatrix(const Matrix4& matrix)
+        {
+            for (const double value : matrix.elements())
+            {
+                if (!std::isfinite(value))
+                {
+                    throw std::invalid_argument(
+                        "Matrix coefficients must be finite."
+                    );
+                }
+            }
+        }
+
+        bool isAffine(const Matrix4& matrix)
+        {
+            return
+                matrix(3, 0) == 0.0 &&
+                matrix(3, 1) == 0.0 &&
+                matrix(3, 2) == 0.0 &&
+                matrix(3, 3) == 1.0;
+        }
+
+        void validateInverseProduct(
+            const Matrix4& left,
+            const Matrix4& right
+        )
+        {
+            for (std::size_t row = 0;
+                 row < MATRIX_ORDER;
+                 ++row)
+            {
+                for (std::size_t column = 0;
+                     column < MATRIX_ORDER;
+                     ++column)
+                {
+                    std::array<double, MATRIX_ORDER>
+                        products{};
+
+                    double magnitudeScale = 1.0;
+
+                    for (std::size_t k = 0;
+                         k < MATRIX_ORDER;
+                         ++k)
+                    {
+                        products[k] = checkedResult(
+                            left(row, k) *
+                            right(k, column)
+                        );
+
+                        magnitudeScale = std::max(
+                            magnitudeScale,
+                            std::abs(products[k])
+                        );
+                    }
+
+                    double scaledSum = 0.0;
+                    double scaledMagnitude = 0.0;
+
+                    // Scale before accumulation to avoid
+                    // overflow in the residual calculation.
+                    for (const double product : products)
+                    {
+                        const double scaledProduct =
+                            product / magnitudeScale;
+
+                        scaledSum += scaledProduct;
+
+                        scaledMagnitude +=
+                            std::abs(scaledProduct);
+                    }
+
+                    const double expected =
+                        row == column ? 1.0 : 0.0;
+
+                    const double scaledExpected =
+                        expected / magnitudeScale;
+
+                    const double residual = std::abs(
+                        scaledSum - scaledExpected
+                    );
+
+                    const double tolerance =
+                        INVERSE_RESIDUAL_TOLERANCE *
+                        std::max(
+                            1.0,
+                            scaledMagnitude + std::abs(scaledExpected)
+                        );
+
+                    if (residual > tolerance)
+                    {
+                        throw std::domain_error(
+                            "Matrix inverse failed residual validation."
+                        );
+                    }
+                }
+            }
         }
     }
 
@@ -194,6 +299,258 @@ namespace slicer::math
             output[1],
             output[2],
             output[3]
+        };
+    }
+
+    Matrix4 transpose(const Matrix4& matrix)
+    {
+        requireFiniteMatrix(matrix);
+
+        Matrix4 result;
+
+        for (std::size_t column = 0;
+             column < MATRIX_ORDER;
+             ++column)
+        {
+            for (std::size_t row = 0;
+                 row < MATRIX_ORDER;
+                 ++row)
+            {
+                result(row, column) =
+                    matrix(column, row);
+            }
+        }
+
+        return result;
+    }
+
+    Matrix4 inverse(const Matrix4& matrix)
+    {
+        requireFiniteMatrix(matrix);
+
+        constexpr std::size_t AUGMENTED_COLUMNS =
+            2 * MATRIX_ORDER;
+
+        std::array<
+            std::array<double, AUGMENTED_COLUMNS>,
+            MATRIX_ORDER
+        > augmented{};
+
+        // Construct the augmented matrix [A | I].
+        for (std::size_t row = 0;
+             row < MATRIX_ORDER;
+             ++row)
+        {
+            for (std::size_t column = 0;
+                 column < MATRIX_ORDER;
+                 ++column)
+            {
+                augmented[row][column] =
+                    matrix(row, column);
+
+                augmented[row][column + MATRIX_ORDER] =
+                    row == column ? 1.0 : 0.0;
+            }
+        }
+
+        for (std::size_t column = 0;
+             column < MATRIX_ORDER;
+             ++column)
+        {
+            // Partial pivoting selects the largest
+            // remaining absolute coefficient in the
+            // current column.
+            std::size_t pivotRow = column;
+
+            double pivotMagnitude = std::abs(
+                augmented[column][column]
+            );
+
+            for (std::size_t row = column + 1;
+                 row < MATRIX_ORDER;
+                 ++row)
+            {
+                const double candidateMagnitude =
+                    std::abs(augmented[row][column]);
+
+                if (candidateMagnitude > pivotMagnitude)
+                {
+                    pivotMagnitude = candidateMagnitude;
+                    pivotRow = row;
+                }
+            }
+
+            // A small nonzero pivot is not necessarily
+            // singular: the matrix may represent a
+            // valid transformation at a small scale.
+            if (pivotMagnitude == 0.0)
+            {
+                throw std::domain_error(
+                    "Matrix is singular."
+                );
+            }
+
+            if (pivotRow != column)
+            {
+                std::swap(
+                    augmented[pivotRow],
+                    augmented[column]
+                );
+            }
+
+            const double pivot =
+                augmented[column][column];
+
+            // Normalize the pivot row.
+            //
+            // Earlier columns have already been
+            // eliminated and remain unchanged.
+            for (std::size_t k = column + 1;
+                 k < AUGMENTED_COLUMNS;
+                 ++k)
+            {
+                augmented[column][k] = checkedResult(
+                    augmented[column][k] / pivot
+                );
+            }
+
+            augmented[column][column] = 1.0;
+
+            // Eliminate the pivot column from all
+            // other rows.
+            for (std::size_t row = 0;
+                 row < MATRIX_ORDER;
+                 ++row)
+            {
+                if (row == column)
+                {
+                    continue;
+                }
+
+                const double factor =
+                    augmented[row][column];
+
+                if (factor == 0.0)
+                {
+                    continue;
+                }
+
+                for (std::size_t k = column + 1;
+                     k < AUGMENTED_COLUMNS;
+                     ++k)
+                {
+                    // Fused multiply-add reduces
+                    // intermediate rounding during
+                    // elementary row operations.
+                    augmented[row][k] = checkedResult(
+                        std::fma(
+                            -factor,
+                            augmented[column][k],
+                            augmented[row][k]
+                        )
+                    );
+                }
+
+                augmented[row][column] = 0.0;
+            }
+        }
+
+        Matrix4 result;
+
+        // Extract the inverse from [I | A^-1].
+        for (std::size_t row = 0;
+             row < MATRIX_ORDER;
+             ++row)
+        {
+            for (std::size_t column = 0;
+                 column < MATRIX_ORDER;
+                 ++column)
+            {
+                result(row, column) =
+                    augmented[row][column + MATRIX_ORDER];
+            }
+        }
+
+        // Validate both multiplication orders.
+        validateInverseProduct(matrix, result);
+        validateInverseProduct(result, matrix);
+
+        return result;
+    }
+
+    Vector3 transformPoint(
+        const Matrix4& matrix,
+        const Vector3& point
+    )
+    {
+        requireFiniteMatrix(matrix);
+
+        requireFiniteVector(
+            point,
+            "Point coordinates must be finite."
+        );
+
+        const Vector4 homogeneous = transform(
+            matrix,
+            {point.x, point.y, point.z, 1.0}
+        );
+
+        if (homogeneous.w == 0.0)
+        {
+            throw std::domain_error(
+                "Cannot divide by zero homogeneous w."
+            );
+        }
+
+        // Divide each coordinate directly instead of
+        // calculating 1 / w first, since the reciprocal
+        // could overflow even when the quotient is finite.
+        return {
+            checkedResult(
+                homogeneous.x / homogeneous.w
+            ),
+            checkedResult(
+                homogeneous.y / homogeneous.w
+            ),
+            checkedResult(
+                homogeneous.z / homogeneous.w
+            )
+        };
+    }
+
+    Vector3 transformDirection(
+        const Matrix4& matrix,
+        const Vector3& direction
+    )
+    {
+        requireFiniteMatrix(matrix);
+
+        requireFiniteVector(
+            direction,
+            "Direction components must be finite."
+        );
+
+        if (!isAffine(matrix))
+        {
+            throw std::invalid_argument(
+                "Direction transformation requires an affine matrix."
+            );
+        }
+
+        const Vector4 homogeneous = transform(
+            matrix,
+            {
+                direction.x,
+                direction.y,
+                direction.z,
+                0.0
+            }
+        );
+
+        return {
+            homogeneous.x,
+            homogeneous.y,
+            homogeneous.z
         };
     }
 

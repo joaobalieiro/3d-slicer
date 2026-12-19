@@ -5,6 +5,8 @@ add_library(slicer_core STATIC
     math/Vector.cpp
     math/Matrix.hpp
     math/Matrix.cpp
+    math/Quaternion.hpp
+    math/Quaternion.cpp
     geometry/Mesh.hpp
     geometry/Mesh.cpp
     geometry/MeshGeometry.hpp
