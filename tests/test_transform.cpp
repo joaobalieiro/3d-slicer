@@ -1,0 +1,168 @@
+#include <cmath>
+#include <cstdlib>
+#include <iostream>
+#include <limits>
+#include <numbers>
+#include <stdexcept>
+
+#include "scene/Transform.hpp"
+
+using slicer::math::Quaternion;
+using slicer::math::Vector3;
+using slicer::math::identity;
+using slicer::math::transformPoint;
+using slicer::scene::Transform;
+
+namespace
+{
+    // Absolute tolerance in mm for the small coordinates below.
+    bool matches(const Vector3& a, const Vector3& b)
+    {
+        return slicer::math::norm(
+            slicer::math::subtract(a, b)
+        ) <= 1e-12;
+    }
+
+    template<typename Exception>
+    bool rejectsScale(Transform& object, double factor)
+    {
+        auto candidate = object.pose();
+        candidate.scale.x = factor;
+
+        try
+        {
+            object.setPose(candidate);
+        }
+        catch (const Exception&)
+        {
+            return true;
+        }
+
+        return false;
+    }
+}
+
+/**
+ * @brief Checks pivoted transforms and transactional pose updates.
+ */
+int main()
+{
+    int total = 0;
+    int failures = 0;
+
+    const auto record = [&](const char* name, bool passed)
+    {
+        ++total;
+        failures += !passed;
+
+        auto& output = passed ? std::cout : std::cerr;
+
+        output << (passed ? "[PASS] " : "[FAIL] ")
+               << name << '\n';
+    };
+
+    try
+    {
+        constexpr double HALF_PI = std::numbers::pi / 2.0;
+
+        const Vector3 pivot{2, 3, 4};
+        const Vector3 point{3, 4, 5};
+
+        Transform object(pivot);
+
+        record(
+            "Initial pose preserves local coordinates",
+            object.modelMatrix().elements() == identity().elements() &&
+            object.inverseMatrix().elements() == identity().elements()
+        );
+
+        const auto z = Quaternion::fromAxisAngle(
+            {0, 0, 1},
+            HALF_PI
+        );
+
+        const auto x = Quaternion::fromAxisAngle(
+            {1, 0, 0},
+            HALF_PI
+        );
+
+        object.setPose({
+            {5, -2, 1},
+            z,
+            {2, 3, 4}
+        });
+
+        const auto world = [&](const Vector3& p)
+        {
+            return transformPoint(object.modelMatrix(), p);
+        };
+
+        record(
+            "Local scale, pivoted rotation and world translation",
+            matches(world(pivot), {7, 1, 5}) &&
+            matches(world(point), {4, 3, 9}) &&
+            matches(
+                transformPoint(object.inverseMatrix(), {4, 3, 9}),
+                point
+            )
+        );
+
+        object.rotateWorld(x);
+
+        record(
+            "World rotation keeps the translated pivot fixed",
+            matches(world(pivot), {7, 1, 5}) &&
+            matches(world(point), {4, -3, 7})
+        );
+
+        object.rotateWorld(x.inverse());
+        object.translateWorld({1, 2, 3});
+
+        const bool moved = matches(world(point), {5, 5, 12});
+
+        object.translateWorld({-1, -2, -3});
+
+        record(
+            "Inverse increments restore the previous pose",
+            moved && matches(world(point), {4, 3, 9})
+        );
+
+        const auto model = object.modelMatrix();
+        const auto inverse = object.inverseMatrix();
+
+        const double tiny =
+            std::numeric_limits<double>::denorm_min();
+
+        record(
+            "Rejected scale preserves pose and both matrices",
+            rejectsScale<std::invalid_argument>(object, 0.0) &&
+            rejectsScale<std::invalid_argument>(object, -1.0) &&
+            rejectsScale<std::overflow_error>(object, tiny) &&
+            object.pose().scale.x == 2.0 &&
+            object.modelMatrix().elements() == model.elements() &&
+            object.inverseMatrix().elements() == inverse.elements()
+        );
+
+        object.reset();
+
+        record(
+            "Reset restores identity and retains the pivot",
+            matches(object.pivot(), pivot) &&
+            object.modelMatrix().elements() == identity().elements() &&
+            object.inverseMatrix().elements() == identity().elements()
+        );
+    }
+    catch (const std::exception& error)
+    {
+        std::cerr << "[FAIL] Unexpected exception: "
+                  << error.what() << '\n';
+
+        return EXIT_FAILURE;
+    }
+
+    std::cout << "\nTotal tests: " << total << '\n';
+    std::cout << "Passed: " << total - failures << '\n';
+    std::cout << "Failed: " << failures << '\n';
+
+    return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+}
