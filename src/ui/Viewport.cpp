@@ -5,7 +5,9 @@
 #include "render/SceneMatrices.hpp"
 #include "geometry/Picking.hpp"
 
+#include <QApplication>
 #include <QDebug>
+#include <QEvent>
 #include <QOpenGLContext>
 #include <QOpenGLVersionFunctionsFactory>
 #include <QSurfaceFormat>
@@ -14,6 +16,7 @@
 #include <QKeyEvent>
 #include <QScopeGuard>
 
+#include <cmath>
 #include <exception>
 #include <numbers>
 #include <stdexcept>
@@ -21,6 +24,13 @@
 
 namespace
 {
+    // Minimum absolute Z component of a normalized
+    // world-space ray used for planar dragging.
+    //
+    // Reject nearly horizontal rays to avoid excessively
+    // large translations near the viewing horizon.
+    constexpr double MIN_DRAG_Z = 0.02;
+
     // Angular displacement per logical mouse pixel.
     constexpr double ORBIT_SENSITIVITY = 0.005;
 
@@ -173,6 +183,38 @@ void Viewport::selectObjectAt(const QPointF& position)
 
         const bool selected = hit.has_value();
 
+        // =====================================================
+        // PLANAR DRAG INITIALIZATION
+        // =====================================================
+
+        // Reuse the closest visible intersection obtained
+        // during object selection.
+        //
+        // The original contact point remains attached to
+        // the cursor throughout the drag, preventing the
+        // object from jumping to its center or pivot.
+        if (
+            hit &&
+            std::abs(ray.direction.z) >= MIN_DRAG_Z
+        )
+        {
+            const auto anchor = slicer::math::add(
+                ray.origin,
+                slicer::math::scale(
+                    ray.direction,
+                    hit->distance
+                )
+            );
+
+            m_drag = ObjectDrag{
+                position,
+                anchor,
+                m_object->transform().pose().translation,
+                matrices.view,
+                matrices.projection
+            };
+        }
+
         // Commit only after all geometric operations succeed.
         // Repaint only when the visible selection changes.
         if (selected != m_objectSelected)
@@ -194,6 +236,36 @@ void Viewport::selectObjectAt(const QPointF& position)
 // =============================================================
 // MOUSE INPUT DISPATCH
 // =============================================================
+
+bool Viewport::event(QEvent* event)
+{
+    if (m_drag)
+    {
+        // Invalidate the current drag before processing
+        // events that may change camera projection,
+        // input ownership or object transformation.
+        //
+        // Preserve the last successfully committed pose.
+        switch (event->type())
+        {
+            case QEvent::MouseButtonPress:
+            case QEvent::MouseButtonDblClick:
+            case QEvent::FocusOut:
+            case QEvent::UngrabMouse:
+            case QEvent::Resize:
+            case QEvent::Wheel:
+            case QEvent::KeyPress:
+                m_drag.reset();
+                break;
+
+            default:
+                break;
+        }
+    }
+
+    // Preserve the standard Qt event dispatch mechanism.
+    return QOpenGLWidget::event(event);
+}
 
 void Viewport::mousePressEvent(QMouseEvent* event)
 {
@@ -366,6 +438,10 @@ void Viewport::replaceModel(
     //
     // Moving the unique_ptr preserves the address of
     // the candidate mesh and its internal containers.
+    // Discard interaction state associated with the
+    // previous object before committing its replacement.
+    m_drag.reset();
+
     m_object = std::move(candidateObject);
 
     m_model = std::move(candidate);
@@ -768,10 +844,190 @@ void Viewport::handleCameraPress(
     QOpenGLWidget::mousePressEvent(event);
 }
 
+// =============================================================
+// PLANAR OBJECT TRANSLATION
+// =============================================================
+
+void Viewport::dragObjectTo(const QPointF& position)
+{
+    if (
+        !m_drag ||
+        !isObjectSelected() ||
+        width() <= 0 ||
+        height() <= 0
+    )
+    {
+        return;
+    }
+
+    auto& drag = *m_drag;
+
+    // =========================================================
+    // DRAG ACTIVATION
+    // =========================================================
+
+    // Respect the platform-specific drag threshold.
+    // Small cursor movements during selection must not
+    // accidentally modify the object transformation.
+    if (!drag.active)
+    {
+        const auto delta = position - drag.press;
+
+        if (
+            delta.manhattanLength() <
+            QApplication::startDragDistance()
+        )
+        {
+            return;
+        }
+
+        drag.active = true;
+    }
+
+    // Ignore positions outside the logical viewport.
+    // Preserve the last successfully validated pose.
+    if (
+        position.x() < 0.0 ||
+        position.y() < 0.0 ||
+        position.x() >= width() ||
+        position.y() >= height()
+    )
+    {
+        return;
+    }
+
+    try
+    {
+        // =====================================================
+        // SCREEN-TO-WORLD UNPROJECTION
+        // =====================================================
+
+        const double ndcX =
+            2.0 * position.x() /
+            static_cast<double>(width()) - 1.0;
+
+        const double ndcY =
+            1.0 - 2.0 * position.y() /
+            static_cast<double>(height());
+
+        const auto ray =
+            slicer::geometry::makePickRay(
+                ndcX,
+                ndcY,
+                drag.view,
+                drag.projection
+            );
+
+        // =====================================================
+        // RAY-PLANE INTERSECTION
+        // =====================================================
+
+        // The horizontal interaction plane passes through
+        // the original world-space contact point.
+        //
+        // Ray:
+        //     P(t) = O + tD
+        //
+        // Plane:
+        //     P.z = anchor.z
+        //
+        // Intersection:
+        //     t = (anchor.z - O.z) / D.z
+
+        if (std::abs(ray.direction.z) < MIN_DRAG_Z)
+        {
+            return;
+        }
+
+        const double t =
+            (drag.anchor.z - ray.origin.z) /
+            ray.direction.z;
+
+        // Reject invalid or invisible intersections.
+        if (
+            !std::isfinite(t) ||
+            t < 0.0 ||
+            t >= ray.maxDistance
+        )
+        {
+            return;
+        }
+
+        const auto point = slicer::math::add(
+            ray.origin,
+            slicer::math::scale(
+                ray.direction,
+                t
+            )
+        );
+
+        // =====================================================
+        // ABSOLUTE TRANSLATION UPDATE
+        // =====================================================
+
+        // Compute displacement relative to the original
+        // contact point instead of accumulating successive
+        // mouse movements.
+        //
+        // This avoids cumulative numerical drift.
+
+        auto pose = m_object->transform().pose();
+
+        const auto previous = pose.translation;
+
+        pose.translation.x =
+            drag.translation.x +
+            (point.x - drag.anchor.x);
+
+        pose.translation.y =
+            drag.translation.y +
+            (point.y - drag.anchor.y);
+
+        // Preserve Z translation, orientation and scale.
+        //
+        // Reuse the existing transactional validation path
+        // and avoid redundant updates on mouse release.
+        if (
+            pose.translation.x != previous.x ||
+            pose.translation.y != previous.y
+        )
+        {
+            setObjectPose(pose);
+        }
+    }
+    catch (const std::exception& error)
+    {
+        // Terminate invalid interactions without replacing
+        // the last successfully validated transformation.
+        m_drag.reset();
+
+        qWarning() << "Object drag rejected:"
+                   << error.what();
+    }
+}
+
+// =============================================================
+// MOUSE MOVEMENT DISPATCH
+// =============================================================
+
 void Viewport::mouseMoveEvent(
     QMouseEvent* event
 )
 {
+    // Reserve isolated left-button dragging for object
+    // translation, preserving existing camera controls.
+    if (
+        m_drag &&
+        event->buttons() == Qt::LeftButton
+    )
+    {
+        dragObjectTo(event->position());
+
+        event->accept();
+
+        return;
+    }
+
     const bool orbitActive =
         event->buttons().testFlag(
             Qt::RightButton
@@ -877,6 +1133,24 @@ void Viewport::mouseReleaseEvent(
     QMouseEvent* event
 )
 {
+    // Commit the final cursor position before releasing
+    // the temporary interaction state.
+    //
+    // The object remains selected after dragging.
+    if (event->button() == Qt::LeftButton)
+    {
+        if (m_drag)
+        {
+            dragObjectTo(event->position());
+
+            m_drag.reset();
+        }
+
+        event->accept();
+
+        return;
+    }
+
     if (
         m_functionsReady &&
         m_referenceRenderer &&

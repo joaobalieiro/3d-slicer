@@ -219,7 +219,10 @@ protected:
     void resizeGL(int width, int height) override;
 
     /**
-     * @brief Records the initial position of a camera drag.
+     * @brief Initializes object selection or camera interaction.
+     *
+     * An isolated left-button press performs mesh picking
+     * and prepares a possible planar object translation.
      *
      * @param event Mouse button press event.
      *
@@ -229,7 +232,10 @@ protected:
     void mousePressEvent(QMouseEvent* event) override;
 
     /**
-     * @brief Updates the camera from mouse displacement.
+     * @brief Updates object translation or camera navigation.
+     *
+     * Left-button dragging translates the selected object
+     * in the world XY plane while preserving its height.
      *
      * @param event Mouse movement event.
      *
@@ -240,7 +246,10 @@ protected:
     void mouseMoveEvent(QMouseEvent* event) override;
 
     /**
-     * @brief Completes a camera drag interaction.
+     * @brief Completes an object or camera drag interaction.
+     *
+     * Releases temporary interaction state while preserving
+     * the last successfully validated object transformation.
      * @param event Mouse button release event.
      */
     void mouseReleaseEvent(QMouseEvent* event) override;
@@ -310,6 +319,59 @@ private:
      * Auxiliary space complexity: O(1).
      */
     void selectObjectAt(const QPointF& position);
+
+    /**
+     * @brief Temporary state of a planar object drag.
+     *
+     * Preserves the original contact point and translation
+     * throughout the interaction.
+     *
+     * Camera matrices are captured at mouse press to keep
+     * the screen-to-world mapping consistent.
+     *
+     * No mesh geometry or GPU resources are copied.
+     */
+    struct ObjectDrag
+    {
+        QPointF press;
+
+        slicer::math::Vector3 anchor;
+
+        slicer::math::Vector3 translation;
+
+        slicer::math::Matrix4 view;
+
+        slicer::math::Matrix4 projection;
+
+        bool active = false;
+    };
+
+    // A disengaged optional represents an idle interaction.
+    std::optional<ObjectDrag> m_drag;
+
+    /**
+     * @brief Updates the selected object's XY translation.
+     *
+     * @param position Cursor position in logical pixels.
+     *
+     * Preserves the original contact height, orientation
+     * and scale throughout the interaction.
+     *
+     * Invalid intersections preserve the last valid pose.
+     * No additional mesh intersection search is required.
+     */
+    void dragObjectTo(const QPointF& position);
+
+    /**
+     * @brief Handles interruptions of an object drag.
+     *
+     * @param event Incoming Qt event.
+     * @return Result of the underlying widget event handler.
+     *
+     * Invalidates temporary interaction state whenever
+     * the original interaction context becomes unreliable.
+     */
+    bool event(QEvent* event) override;
 
     /**
      * @brief Validates a candidate camera and object state.
