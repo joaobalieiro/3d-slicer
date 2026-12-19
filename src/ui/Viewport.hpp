@@ -101,6 +101,21 @@ public:
     const slicer::io::ImportedModel* activeModel() const noexcept;
 
     /**
+     * @brief Checks whether the active object is selected.
+     *
+     * @return True when an imported object exists and
+     *         is currently selected.
+     *
+     * Independent of camera navigation and GPU resources.
+     *
+     * Time complexity: O(1).
+     */
+    bool isObjectSelected() const noexcept
+    {
+        return m_object && m_objectSelected;
+    }
+
+    /**
      * @brief Applies an absolute pose to the active object.
      *
      * @param pose Candidate translation, rotation and scaling.
@@ -232,6 +247,34 @@ private:
     void fitScene();
 
     /**
+     * @brief Processes the existing camera mouse controls.
+     *
+     * @param event Original mouse press event.
+     *
+     * Preserves the established orbital navigation
+     * and camera panning behavior.
+     */
+    void handleCameraPress(QMouseEvent* event);
+
+    /**
+     * @brief Updates object selection from viewport coordinates.
+     *
+     * @param position Cursor position in Qt logical pixels.
+     *
+     * Converts the cursor to normalized device coordinates,
+     * constructs a world-space ray and tests the original
+     * indexed geometry in local coordinates.
+     *
+     * Empty-space clicks clear the selection.
+     *
+     * Numerical failures preserve the previous selection.
+     *
+     * Time complexity: O(F).
+     * Auxiliary space complexity: O(1).
+     */
+    void selectObjectAt(const QPointF& position);
+
+    /**
      * @brief Validates a candidate camera and object state.
      *
      * @param camera Candidate orbital camera.
@@ -261,6 +304,11 @@ private:
     // Declaration order ensures that the borrowing state
     // is destroyed before its mesh owner.
     std::unique_ptr<slicer::scene::ObjectState> m_object;
+
+    // Selection belongs to the graphical interaction state.
+    // Camera navigation and OpenGL context recreation
+    // preserve the current selection.
+    bool m_objectSelected = false;
 
     std::unique_ptr<Renderer> m_renderer;
 

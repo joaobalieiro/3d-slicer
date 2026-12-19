@@ -47,6 +47,8 @@ public:
      * @param gl Initialized OpenGL 3.3 Core functions.
      * @param uniforms Model-view-projection and normal matrices
      *        prepared by the independent scene matrix module.
+     * @param selected Whether the active object should be
+     *        rendered using the selection highlight color.
      *
      * Object manipulation updates transformation uniforms
      * while preserving the original vertex buffer contents.
@@ -66,7 +68,8 @@ public:
      */
     void renderMesh(
         QOpenGLFunctions_3_3_Core& gl,
-        const slicer::render::MeshUniforms& uniforms
+        const slicer::render::MeshUniforms& uniforms,
+        bool selected
     );
 
 private:
@@ -101,4 +104,5 @@ private:
 
     GLint m_normalLocation = -1;
     GLint m_mvpLocation = -1;
+    GLint m_selectedLocation = -1;
 };

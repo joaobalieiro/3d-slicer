@@ -27,7 +27,8 @@ bool Renderer::initialize(
 
 void Renderer::renderMesh(
     QOpenGLFunctions_3_3_Core& gl,
-    const slicer::render::MeshUniforms& uniforms
+    const slicer::render::MeshUniforms& uniforms,
+    bool selected
 )
 {
     if (m_vertexCount == 0)
@@ -56,6 +57,13 @@ void Renderer::renderMesh(
         1,
         GL_FALSE,
         uniforms.mvp.data()
+    );
+
+    // Selection is independent of mesh geometry,
+    // object transformations and camera navigation.
+    gl.glUniform1i(
+        m_selectedLocation,
+        selected ? 1 : 0
     );
 
     {
@@ -114,10 +122,14 @@ bool Renderer::initializeShaders()
     m_mvpLocation =
         m_shaderProgram.uniformLocation("uMVP");
 
+    m_selectedLocation =
+        m_shaderProgram.uniformLocation("uSelected");
+
     if (m_normalLocation < 0 ||
-        m_mvpLocation < 0)
+        m_mvpLocation < 0 ||
+        m_selectedLocation < 0)
     {
-        qCritical() << "Required matrix uniforms are unavailable.";
+        qCritical() << "Required mesh uniforms are unavailable.";
 
         return false;
     }

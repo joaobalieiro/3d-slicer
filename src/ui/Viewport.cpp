@@ -3,6 +3,7 @@
 #include "render/ReferenceRenderer.hpp"
 #include "render/ReferenceGrid.hpp"
 #include "render/SceneMatrices.hpp"
+#include "geometry/Picking.hpp"
 
 #include <QDebug>
 #include <QOpenGLContext>
@@ -87,6 +88,125 @@ void Viewport::setObjectPose(
     m_object.swap(candidate);
 
     update();
+}
+
+// =============================================================
+// OBJECT SELECTION
+// =============================================================
+
+void Viewport::selectObjectAt(const QPointF& position)
+{
+    if (
+        !m_model ||
+        !m_object ||
+        !m_renderer ||
+        !m_referenceBounds ||
+        width() <= 0 ||
+        height() <= 0
+    )
+    {
+        return;
+    }
+
+    try
+    {
+        const double viewportWidth =
+            static_cast<double>(width());
+
+        const double viewportHeight =
+            static_cast<double>(height());
+
+        // Ignore coordinates outside the logical viewport.
+        if (
+            position.x() < 0.0 ||
+            position.y() < 0.0 ||
+            position.x() >= viewportWidth ||
+            position.y() >= viewportHeight
+        )
+        {
+            return;
+        }
+
+        // Qt uses a top-left origin with Y increasing downwards.
+        // OpenGL NDC uses positive Y upwards.
+        //
+        // Cursor coordinates and viewport dimensions are both
+        // expressed in logical pixels, preserving high-DPI behavior.
+        const double ndcX =
+            2.0 * position.x() / viewportWidth - 1.0;
+
+        const double ndcY =
+            1.0 - 2.0 * position.y() / viewportHeight;
+
+        const double aspectRatio =
+            viewportWidth / viewportHeight;
+
+        // Reuse the rendering projection, including adaptive
+        // clipping for the object and spatial references.
+        const auto matrices =
+            slicer::render::prepareSceneMatrices(
+                m_camera,
+                aspectRatio,
+                *m_referenceBounds,
+                m_object.get()
+            );
+
+        const auto ray =
+            slicer::geometry::makePickRay(
+                ndcX,
+                ndcY,
+                matrices.view,
+                matrices.projection
+            );
+
+        const auto hit =
+            slicer::geometry::pickFace(
+                m_model->imported.mesh,
+                m_object->transform().inverseMatrix(),
+                ray
+            );
+
+        const bool selected = hit.has_value();
+
+        // Commit only after all geometric operations succeed.
+        // Repaint only when the visible selection changes.
+        if (selected != m_objectSelected)
+        {
+            m_objectSelected = selected;
+
+            update();
+        }
+    }
+    catch (const std::exception& error)
+    {
+        qWarning() << "Object selection failed:"
+                   << error.what();
+    }
+}
+
+// =============================================================
+// MOUSE INPUT DISPATCH
+// =============================================================
+
+void Viewport::mousePressEvent(QMouseEvent* event)
+{
+    // Reserve an isolated left-button press for object selection.
+    // Existing camera controls remain independent.
+    if (
+        event->button() == Qt::LeftButton &&
+        event->buttons() == Qt::LeftButton
+    )
+    {
+        setFocus(Qt::MouseFocusReason);
+
+        selectObjectAt(event->position());
+
+        event->accept();
+
+        return;
+    }
+
+    handleCameraPress(event);
 }
 
 QString Viewport::graphicsError() const
@@ -242,6 +362,10 @@ void Viewport::replaceModel(
     m_object = std::move(candidateObject);
 
     m_model = std::move(candidate);
+
+    // A successfully imported model starts unselected.
+    // Failed imports preserve the previous selection.
+    m_objectSelected = false;
 
     m_camera = candidateCamera;
 
@@ -524,7 +648,8 @@ void Viewport::paintGL()
         {
             m_renderer->renderMesh(
                 *m_gl,
-                *matrices.mesh
+                *matrices.mesh,
+                m_objectSelected
             );
         }
 
@@ -605,7 +730,7 @@ void Viewport::resizeGL(int width, int height)
 // CAMERA MOUSE INTERACTION
 // =============================================================
 
-void Viewport::mousePressEvent(
+void Viewport::handleCameraPress(
     QMouseEvent* event
 )
 {

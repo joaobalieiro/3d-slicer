@@ -1,0 +1,182 @@
+#include <cmath>
+#include <cstdlib>
+#include <iostream>
+#include <numbers>
+#include <stdexcept>
+
+#include "geometry/Picking.hpp"
+#include "scene/Transform.hpp"
+
+using slicer::geometry::Mesh;
+using slicer::geometry::makePickRay;
+using slicer::geometry::pickFace;
+using slicer::math::identity;
+using slicer::scene::Transform;
+
+namespace
+{
+    /**
+     * @brief Inserts a triangle parallel to the XY plane.
+     *
+     * @param mesh Destination mesh.
+     * @param z Triangle depth in mm.
+     * @param reverse Whether to reverse the face winding.
+     */
+    void addTriangle(
+        Mesh& mesh,
+        double z,
+        bool reverse = false
+    )
+    {
+        const auto a = mesh.addVertex({-1, -1, z});
+        const auto b = mesh.addVertex({1, -1, z});
+        const auto c = mesh.addVertex({0, 1, z});
+
+        if (reverse)
+        {
+            mesh.addFace(a, c, b);
+        }
+        else
+        {
+            mesh.addFace(a, b, c);
+        }
+    }
+}
+
+/**
+ * @brief Checks camera unprojection and front-facing mesh selection.
+ */
+int main()
+{
+    int total = 0;
+    int failures = 0;
+
+    const auto record = [&](const char* name, bool passed)
+    {
+        ++total;
+        failures += !passed;
+
+        auto& output = passed ? std::cout : std::cerr;
+
+        output << (passed ? "[PASS] " : "[FAIL] ")
+               << name << '\n';
+    };
+
+    try
+    {
+        const auto projection = slicer::math::perspective(
+            std::numbers::pi / 2.0,
+            1.0,
+            1.0,
+            9.0
+        );
+
+        const auto ray = makePickRay(
+            0,
+            0,
+            identity(),
+            projection
+        );
+
+        // =====================================================
+        // CLOSEST FRONT-FACING TRIANGLE
+        // =====================================================
+
+        Mesh mesh;
+
+        addTriangle(mesh, -7.0);
+        addTriangle(mesh, -3.0);
+        addTriangle(mesh, -2.0, true);
+
+        const auto hit = pickFace(
+            mesh,
+            identity(),
+            ray
+        );
+
+        record(
+            "Closest front face wins regardless of insertion order",
+            hit &&
+            hit->faceIndex == 1 &&
+            std::abs(hit->distance - 2.0) < 1e-12
+        );
+
+        // =====================================================
+        // EMPTY-SPACE SELECTION
+        // =====================================================
+
+        const auto miss = makePickRay(
+            0.8,
+            0.8,
+            identity(),
+            projection
+        );
+
+        record(
+            "Cursor outside the mesh",
+            !pickFace(mesh, identity(), miss)
+        );
+
+        // =====================================================
+        // CLIPPING AND BACK-FACE CULLING
+        // =====================================================
+
+        Mesh clipped;
+
+        addTriangle(clipped, -0.5);
+        addTriangle(clipped, -10.0);
+        addTriangle(clipped, -2.0, true);
+
+        record(
+            "Reject clipped and back-facing triangles",
+            !pickFace(clipped, identity(), ray)
+        );
+
+        // =====================================================
+        // TRANSFORMED OBJECT
+        // =====================================================
+
+        Transform object;
+
+        object.setPose({
+            {2, 0, 0},
+            slicer::math::Quaternion::fromAxisAngle(
+                {0, 0, 1},
+                std::numbers::pi / 2.0
+            ),
+            {0.25, 2, 2}
+        });
+
+        const auto view = slicer::math::lookAt(
+            {2, 0, 0},
+            {2, 0, -1},
+            {0, 1, 0}
+        );
+
+        const auto moved = pickFace(
+            mesh,
+            object.inverseMatrix(),
+            makePickRay(0, 0, view, projection)
+        );
+
+        record(
+            "Transformed mesh preserves world hit distance",
+            moved &&
+            moved->faceIndex == 1 &&
+            std::abs(moved->distance - 5.0) < 1e-12
+        );
+    }
+    catch (const std::exception& error)
+    {
+        std::cerr << "[FAIL] Unexpected exception: "
+                  << error.what() << '\n';
+
+        return EXIT_FAILURE;
+    }
+
+    std::cout << "\nTotal tests: " << total << '\n';
+    std::cout << "Passed: " << total - failures << '\n';
+    std::cout << "Failed: " << failures << '\n';
+
+    return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+}

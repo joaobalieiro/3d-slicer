@@ -105,6 +105,19 @@ add_test(
     COMMAND object_state_tests
 )
 
+add_executable(picking_tests
+    test_picking.cpp
+)
+
+target_link_libraries(picking_tests PRIVATE
+    slicer_core
+)
+
+add_test(
+    NAME picking_tests
+    COMMAND picking_tests
+)
+
 add_executable(mesh_primitives_tests
     test_mesh_primitives.cpp
 )

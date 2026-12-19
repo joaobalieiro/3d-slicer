@@ -19,6 +19,8 @@ add_library(slicer_core STATIC
     geometry/MeshTopology.cpp
     geometry/MeshPrimitives.hpp
     geometry/MeshPrimitives.cpp
+    geometry/Picking.hpp
+    geometry/Picking.cpp
     camera/OrbitCamera.hpp
     camera/OrbitCamera.cpp
 )
