@@ -2,6 +2,7 @@
 #include "render/Renderer.hpp"
 #include "render/ReferenceRenderer.hpp"
 #include "render/ReferenceGrid.hpp"
+#include "render/SceneMatrices.hpp"
 
 #include <QDebug>
 #include <QOpenGLContext>
@@ -51,6 +52,41 @@ const slicer::io::ImportedModel*
 Viewport::activeModel() const noexcept
 {
     return m_model.get();
+}
+
+void Viewport::setObjectPose(
+    const slicer::scene::Transform::Pose& pose
+)
+{
+    if (!m_object || !m_model || !m_renderer)
+    {
+        throw std::logic_error(
+            "No active renderable object is available."
+        );
+    }
+
+    // Copy only the spatial state and its non-owning mesh
+    // reference. Vertex and face containers remain shared
+    // with the original immutable imported model.
+    auto candidate =
+        std::make_unique<slicer::scene::ObjectState>(
+            *m_object
+        );
+
+    candidate->setPose(pose);
+
+    // Reject transformations that cannot be represented
+    // by the current camera and GPU matrix configuration.
+    validateCameraForRendering(
+        m_camera,
+        candidate.get()
+    );
+
+    // Commit only after all numerical validation succeeds.
+    // The original renderer and VBO remain unchanged.
+    m_object.swap(candidate);
+
+    update();
 }
 
 QString Viewport::graphicsError() const
@@ -138,9 +174,12 @@ void Viewport::replaceModel(
         aspectRatio
     );
 
-    // Validate the initial combined transformation
-    // before allocating candidate GPU resources.
-    validateCameraForRendering(candidateCamera);
+    // Validate the candidate model independently of
+    // the currently displayed object and its pose.
+    validateCameraForRendering(
+        candidateCamera,
+        candidateObject.get()
+    );
 
     // =========================================================
     // ACTIVATE OPENGL CONTEXT
@@ -469,41 +508,32 @@ void Viewport::paintGL()
             static_cast<double>(width()) /
             static_cast<double>(height());
 
-        const auto view =
-            m_camera.viewMatrix();
-
-        // Extend the clipping interval to include
-        // the spatial references without modifying
-        // orbital camera state or object framing.
-        const auto projection =
-            m_camera.projectionMatrix(
+        // Prepare the camera and object transformations
+        // using a shared perspective clipping interval.
+        const auto matrices =
+            slicer::render::prepareSceneMatrices(
+                m_camera,
                 aspectRatio,
-                *m_referenceBounds
+                *m_referenceBounds,
+                m_object.get()
             );
 
-        // Render opaque mesh geometry only when an
-        // active graphical mesh representation exists.
-        //
-        // Its visible surfaces populate the depth buffer
-        // before spatial reference rendering.
-        if (m_renderer)
+        // Object transformations affect only mesh uniforms.
+        // The original vertex buffer remains unchanged.
+        if (m_renderer && matrices.mesh)
         {
             m_renderer->renderMesh(
                 *m_gl,
-                view,
-                projection
+                *matrices.mesh
             );
         }
 
-        // Render spatial references using the same
-        // camera matrices and existing depth buffer.
-        //
-        // Reference lines behind visible mesh surfaces
-        // are rejected by the depth test.
+        // Spatial references remain fixed in world space.
+        // Both renderers share the existing depth buffer.
         m_referenceRenderer->render(
             *m_gl,
-            view,
-            projection
+            matrices.view,
+            matrices.projection
         );
     }
     catch (const std::exception& error)
@@ -687,7 +717,10 @@ void Viewport::mouseMoveEvent(
 
         // Commit the candidate only after validating
         // its extended projection and GPU representation.
-        validateCameraForRendering(candidateCamera);
+        validateCameraForRendering(
+            candidateCamera,
+            m_object.get()
+        );
 
         m_camera = candidateCamera;
 
@@ -782,7 +815,10 @@ void Viewport::wheelEvent(
 
         candidateCamera.zoom(wheelSteps);
 
-        validateCameraForRendering(candidateCamera);
+        validateCameraForRendering(
+            candidateCamera,
+            m_object.get()
+        );
 
         m_camera = candidateCamera;
 
@@ -830,7 +866,8 @@ void Viewport::keyPressEvent(
 // =============================================================
 
 void Viewport::validateCameraForRendering(
-    const slicer::camera::OrbitCamera& camera
+    const slicer::camera::OrbitCamera& camera,
+    const slicer::scene::ObjectState* object
 ) const
 {
     if (
@@ -848,18 +885,13 @@ void Viewport::validateCameraForRendering(
         static_cast<double>(width()) /
         static_cast<double>(height());
 
-    // Validate the same extended projection used by
-    // both renderers without changing the current state.
-    const auto view = camera.viewMatrix();
-
-    const auto projection = camera.projectionMatrix(
+    // Reuse the complete rendering preparation path.
+    // No OpenGL context or GPU allocation is required.
+    (void)slicer::render::prepareSceneMatrices(
+        camera,
         aspectRatio,
-        *m_referenceBounds
-    );
-
-    Renderer::validateTransformation(
-        view,
-        projection
+        *m_referenceBounds,
+        object
     );
 }
 
@@ -893,7 +925,10 @@ void Viewport::fitScene()
             aspectRatio
         );
 
-        validateCameraForRendering(candidateCamera);
+        validateCameraForRendering(
+            candidateCamera,
+            m_object.get()
+        );
 
         // Commit only the successfully validated camera.
         m_camera = candidateCamera;

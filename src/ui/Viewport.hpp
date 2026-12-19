@@ -101,6 +101,36 @@ public:
     const slicer::io::ImportedModel* activeModel() const noexcept;
 
     /**
+     * @brief Applies an absolute pose to the active object.
+     *
+     * @param pose Candidate translation, rotation and scaling.
+     *
+     * Validates the candidate transformation, world bounds,
+     * camera clipping interval and GPU matrix representation
+     * before replacing the active spatial state.
+     *
+     * The original mesh and existing GPU buffers are preserved.
+     *
+     * Requests a repaint after successful validation.
+     *
+     * @throws std::logic_error if no active object exists.
+     * @throws std::runtime_error if projection is unavailable.
+     *
+     * Numerical and allocation exceptions may propagate.
+     *
+     * A rejected pose preserves the previous object state.
+     *
+     * Time complexity:
+     * - O(1) for pure translations.
+     * - O(V) for changes to rotation or scale.
+     *
+     * Auxiliary space complexity: O(1).
+     */
+    void setObjectPose(
+        const slicer::scene::Transform::Pose& pose
+    );
+
+    /**
      * @brief Reports the current graphical initialization error.
      *
      * @return Empty string when the graphical scene is ready,
@@ -202,15 +232,16 @@ private:
     void fitScene();
 
     /**
-     * @brief Validates a candidate camera for graphical rendering.
+     * @brief Validates a candidate camera and object state.
      *
-     * @param camera Candidate orbital camera state.
+     * @param camera Candidate orbital camera.
+     * @param object Active or candidate spatial state,
+     *        or nullptr for an empty scene.
      *
-     * Checks the shared perspective projection with
-     * extended reference clipping and validates the
-     * resulting GPU matrix coefficients.
+     * Uses the same matrix preparation and clipping
+     * calculations as the rendering path.
      *
-     * Does not modify the current camera or GPU resources.
+     * Does not modify scene state or GPU resources.
      *
      * @throws std::runtime_error if viewport dimensions
      *         or reference bounds are unavailable.
@@ -218,7 +249,8 @@ private:
      * Numerical validation exceptions may propagate.
      */
     void validateCameraForRendering(
-        const slicer::camera::OrbitCamera& camera
+        const slicer::camera::OrbitCamera& camera,
+        const slicer::scene::ObjectState* object
     ) const;
 
     // The original indexed mesh remains available

@@ -3,6 +3,7 @@
 
 add_library(slicer_render_data STATIC
     GpuMatrix.hpp
+    SceneMatrices.hpp
     RenderMesh.hpp
     RenderMesh.cpp
     ReferenceGrid.hpp

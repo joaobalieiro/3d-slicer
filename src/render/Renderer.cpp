@@ -1,16 +1,9 @@
 #include "Renderer.hpp"
 #include "RenderMesh.hpp"
-#include "GpuMatrix.hpp"
 
 #include <QDebug>
 
-#include <array>
-#include <exception>
 #include <limits>
-
-#include "math/Matrix.hpp"
-
-using slicer::render::toGpuMatrix;
 
 bool Renderer::initialize(
     QOpenGLFunctions_3_3_Core& gl,
@@ -32,63 +25,13 @@ bool Renderer::initialize(
     return true;
 }
 
-void Renderer::validateTransformation(
-    const slicer::math::Matrix4& view,
-    const slicer::math::Matrix4& projection
-)
-{
-    using namespace slicer::math;
-
-    // Match the transformation used by renderMesh.
-    // The model remains in its original coordinates.
-    const Matrix4 model = identity();
-
-    const Matrix4 mvp = multiply(
-        projection,
-        multiply(view, model)
-    );
-
-    // Reuse the existing checked conversion function
-    // without allocating resources or uploading uniforms.
-    (void)toGpuMatrix(model);
-    (void)toGpuMatrix(mvp);
-}
-
 void Renderer::renderMesh(
     QOpenGLFunctions_3_3_Core& gl,
-    const slicer::math::Matrix4& view,
-    const slicer::math::Matrix4& projection
+    const slicer::render::MeshUniforms& uniforms
 )
 {
     if (m_vertexCount == 0)
     {
-        return;
-    }
-
-    using namespace slicer::math;
-
-    std::array<GLfloat, 16> gpuModel{};
-    std::array<GLfloat, 16> gpuMvp{};
-
-    try
-    {
-        // Camera interaction changes the view and
-        // projection matrices, not the model geometry.
-        const Matrix4 model = identity();
-
-        const Matrix4 mvp = multiply(
-            projection,
-            multiply(view, model)
-        );
-
-        gpuModel = toGpuMatrix(model);
-        gpuMvp = toGpuMatrix(mvp);
-    }
-    catch (const std::exception& error)
-    {
-        qCritical() << "Matrix preparation failed:"
-                    << error.what();
-
         return;
     }
 
@@ -98,20 +41,21 @@ void Renderer::renderMesh(
         return;
     }
 
-    // Column-major matrix data is uploaded without
-    // transposition. GLSL uses column-vector mathematics.
-    gl.glUniformMatrix4fv(
-        m_modelLocation,
+    // Upload the validated column-major coefficients.
+    // The original VBO remains unchanged during object
+    // transformations and camera navigation.
+    gl.glUniformMatrix3fv(
+        m_normalLocation,
         1,
         GL_FALSE,
-        gpuModel.data()
+        uniforms.normal.data()
     );
 
     gl.glUniformMatrix4fv(
         m_mvpLocation,
         1,
         GL_FALSE,
-        gpuMvp.data()
+        uniforms.mvp.data()
     );
 
     {
@@ -164,13 +108,13 @@ bool Renderer::initializeShaders()
         return false;
     }
 
-    m_modelLocation =
-        m_shaderProgram.uniformLocation("uModel");
+    m_normalLocation =
+        m_shaderProgram.uniformLocation("uNormalMatrix");
 
     m_mvpLocation =
         m_shaderProgram.uniformLocation("uMVP");
 
-    if (m_modelLocation < 0 ||
+    if (m_normalLocation < 0 ||
         m_mvpLocation < 0)
     {
         qCritical() << "Required matrix uniforms are unavailable.";
