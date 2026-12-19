@@ -255,15 +255,18 @@ protected:
     void wheelEvent(QWheelEvent* event) override;
 
     /**
-     * @brief Handles camera-related keyboard commands.
-     *
+     * @brief Frames the scene or steps the selected object.
      * @param event Keyboard press event.
-     *
-     * Pressing F frames the current scene bounds.
      */
     void keyPressEvent(QKeyEvent* event) override;
 
 private:
+    /**
+     * @brief Applies a world-space step of 1 mm or 5 degrees.
+     * @return True if the viewport handled the key.
+     */
+    bool handleObjectKey(const QKeyEvent& event);
+
     /**
      * @brief Releases renderer resources with the context current.
      */

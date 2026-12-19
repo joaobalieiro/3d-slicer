@@ -15,6 +15,7 @@
 #include <QScopeGuard>
 
 #include <exception>
+#include <numbers>
 #include <stdexcept>
 #include <utility>
 
@@ -969,7 +970,7 @@ void Viewport::wheelEvent(
 }
 
 // =============================================================
-// CAMERA KEYBOARD INTERACTION
+// CAMERA AND OBJECT KEYBOARD INTERACTION
 // =============================================================
 
 void Viewport::keyPressEvent(
@@ -993,7 +994,71 @@ void Viewport::keyPressEvent(
         return;
     }
 
+    if (handleObjectKey(*event))
+    {
+        event->accept();
+        return;
+    }
+
     QOpenGLWidget::keyPressEvent(event);
+}
+
+bool Viewport::handleObjectKey(const QKeyEvent& event)
+{
+    if (!hasFocus() || !isObjectSelected())
+    {
+        return false;
+    }
+
+    const auto modifiers = event.modifiers();
+
+    if (modifiers != Qt::NoModifier &&
+        modifiers != Qt::ShiftModifier)
+    {
+        return false;
+    }
+
+    slicer::math::Vector3 axis{};
+
+    switch (event.key())
+    {
+        case Qt::Key_Left:     axis.x = -1.0; break;
+        case Qt::Key_Right:    axis.x =  1.0; break;
+        case Qt::Key_Down:     axis.y = -1.0; break;
+        case Qt::Key_Up:       axis.y =  1.0; break;
+        case Qt::Key_PageDown: axis.z = -1.0; break;
+        case Qt::Key_PageUp:   axis.z =  1.0; break;
+        default: return false;
+    }
+
+    constexpr double stepMm = 1.0;
+    constexpr double stepRad = 5.0 * std::numbers::pi / 180.0;
+
+    try
+    {
+        auto candidate = m_object->transform();
+
+        if (modifiers == Qt::ShiftModifier)
+        {
+            candidate.rotateWorld(
+                slicer::math::Quaternion::fromAxisAngle(axis, stepRad)
+            );
+        }
+        else
+        {
+            candidate.translateWorld(
+                slicer::math::scale(axis, stepMm)
+            );
+        }
+
+        setObjectPose(candidate.pose());
+    }
+    catch (const std::exception& error)
+    {
+        qWarning() << "Object step rejected:" << error.what();
+    }
+
+    return true;
 }
 
 // =============================================================
