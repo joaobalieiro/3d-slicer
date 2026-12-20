@@ -88,6 +88,46 @@ int main()
         mesh.vertexCount() == 4
     );
 
+    {
+        Mesh reserved;
+        reserved.reserveFaces(256);
+        record(
+            "Face reservation leaves an empty mesh empty",
+            reserved.faceCount() == 0 && reserved.vertexCount() == 0 &&
+            reserved.faces().capacity() >= 256
+        );
+
+        reserved.addVertex({0, 0, 0});
+        reserved.addVertex({1, 0, 0});
+        reserved.addVertex({0, 1, 0});
+        reserved.addFace(2, 0, 1);
+        const auto capacity = reserved.faces().capacity();
+        const auto* vertices = reserved.vertices().data();
+        reserved.reserveFaces(1);
+        record(
+            "A smaller reservation retains capacity",
+            reserved.faces().capacity() == capacity
+        );
+
+        reserved.reserveFaces(capacity + 1);
+        record(
+            "Growing face storage preserves vertices and winding",
+            reserved.vertices().data() == vertices &&
+            reserved.faceCount() == 1 &&
+            reserved.faces().front().indices ==
+                std::array<VertexIndex, 3>{2, 0, 1}
+        );
+
+        record(
+            "Unrepresentable reservations preserve the mesh",
+            throwsAs<std::length_error>([&]()
+            {
+                reserved.reserveFaces((std::numeric_limits<std::size_t>::max)());
+            }) &&
+            reserved.faceCount() == 1 && reserved.vertexCount() == 3
+        );
+    }
+
     Mesh coordinateMesh;
 
     const auto pointIndex =

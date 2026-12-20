@@ -613,20 +613,33 @@ namespace slicer::io
                 std::isfinite(vector.z);
         }
 
+        /**
+         * @brief Temporary buffers owned by one import operation.
+         *
+         * Capacity tracks the largest face read so far. Each new face
+         * starts with empty buffers and retains independent validation.
+         */
+        struct FaceScratch
+        {
+            std::vector<geometry::VertexIndex> indices;
+            std::vector<math::Vector3> normalized;
+        };
+
         void validateConvexPolygon(
             const geometry::Mesh& mesh,
-            const std::vector<geometry::VertexIndex>& indices,
+            FaceScratch& scratch,
             std::size_t lineNumber
         )
         {
+            const auto& indices = scratch.indices;
             const auto& vertices =
                 mesh.vertices();
 
             const auto& origin =
                 vertices[indices[0]];
 
-            std::vector<math::Vector3> normalized;
-
+            auto& normalized = scratch.normalized;
+            normalized.clear();
             normalized.reserve(indices.size());
 
             double polygonScale = 0.0;
@@ -796,10 +809,11 @@ namespace slicer::io
 
         void triangulateFace(
             geometry::Mesh& mesh,
-            const std::vector<geometry::VertexIndex>& indices,
+            FaceScratch& scratch,
             std::size_t lineNumber
         )
         {
+            const auto& indices = scratch.indices;
             if (indices.size() < 3)
             {
                 fail(
@@ -825,7 +839,7 @@ namespace slicer::io
             // inserting any generated triangles.
             validateConvexPolygon(
                 mesh,
-                indices,
+                scratch,
                 lineNumber
             );
 
@@ -852,12 +866,14 @@ namespace slicer::io
         void parseFace(
             std::string_view remaining,
             ObjImportResult& result,
+            FaceScratch& scratch,
             std::size_t textureCount,
             std::size_t normalCount,
             std::size_t lineNumber
         )
         {
-            std::vector<geometry::VertexIndex> indices;
+            auto& indices = scratch.indices;
+            indices.clear();
 
             ReferenceForm expectedForm =
                 ReferenceForm::Position;
@@ -900,7 +916,7 @@ namespace slicer::io
 
             triangulateFace(
                 result.mesh,
-                indices,
+                scratch,
                 lineNumber
             );
 
@@ -936,6 +952,7 @@ namespace slicer::io
         }
 
         ObjImportResult result;
+        FaceScratch scratch;
 
         std::size_t textureCount = 0;
         std::size_t normalCount = 0;
@@ -992,6 +1009,7 @@ namespace slicer::io
                 parseFace(
                     remaining,
                     result,
+                    scratch,
                     textureCount,
                     normalCount,
                     lineNumber

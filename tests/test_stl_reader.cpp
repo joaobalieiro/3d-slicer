@@ -1199,6 +1199,57 @@ int main()
                     ? "ASCII"
                     : "Binary";
 
+            run(prefix + " first occurrence survives index growth", [&]()
+            {
+                Mesh source;
+                source.addVertex({-0.0, 0, 0});
+                source.addVertex({0, 1, 0});
+                for (std::size_t i = 0; i < 4096; ++i)
+                {
+                    const auto id = source.addVertex(
+                        {static_cast<double>(i + 1), 0, 0}
+                    );
+                    source.addFace(0, 1, id);
+                }
+                // Reuse a coordinate encountered before any table growth.
+                const auto duplicate = source.addVertex({+0.0, 0, 0});
+                source.addFace(4097, duplicate, 2);
+
+                const auto path = temporary.path() / (prefix + "-growth.stl");
+                writeMeshFixture(path, source, format);
+                const auto result = readStl(path);
+                const auto& mesh = result.mesh;
+                if (mesh.vertexCount() != 4098 || mesh.faceCount() != 4097 ||
+                    !matchesFace(mesh, 4096, {4097, 0, 2}))
+                {
+                    return false;
+                }
+                for (std::size_t i = 0; i < 4096; ++i)
+                {
+                    if (!matchesFace(mesh, i, {0, 1, i + 2}) ||
+                        mesh.vertices()[i + 2].x != static_cast<double>(i + 1))
+                    {
+                        return false;
+                    }
+                }
+                return true;
+            });
+
+            run(prefix + " repeated triangles share only coordinates", [&]()
+            {
+                auto source = makeTriangle();
+                for (int i = 0; i < 512; ++i)
+                {
+                    source.addFace(0, 1, 2);
+                }
+                const auto path = temporary.path() / (prefix + "-repeat.stl");
+                writeMeshFixture(path, source, format);
+                const auto result = readStl(path);
+                return result.mesh.vertexCount() == 3 &&
+                       result.mesh.faceCount() == 513 &&
+                       matchesFace(result.mesh, 512, {0, 1, 2});
+            });
+
             run(
                 prefix + " square geometry and topology",
                 [&]()
@@ -1597,6 +1648,17 @@ int main()
         // =====================================================
         // INVALID BINARY FILES
         // =====================================================
+
+        run("Binary diagnostics preserve the failing record number", [&]()
+        {
+            auto bytes = makeBinaryFixture(makeSquare());
+            overwriteUint32LE(bytes, HEADER_SIZE + RECORD_SIZE + 12, 0x7fc00000U);
+            const auto path = temporary.path() / "bad-second-record.stl";
+            writeBinary(path, bytes);
+            return rejectsStl(
+                path, "Binary STL triangle 2: Non-finite vertex coordinate."
+            );
+        });
 
         const Bytes validBinary =
             makeManualBinaryTriangle();

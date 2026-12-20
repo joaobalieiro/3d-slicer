@@ -5,6 +5,11 @@
 
 namespace slicer::geometry
 {
+    void Mesh::reserveFaces(std::size_t count)
+    {
+        m_faces.reserve(count);
+    }
+
     VertexIndex Mesh::addVertex(
         const math::Vector3& position
     )

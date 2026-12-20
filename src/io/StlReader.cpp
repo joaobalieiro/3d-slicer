@@ -13,7 +13,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
-#include <unordered_map>
+#include <vector>
 
 namespace slicer::io
 {
@@ -48,55 +48,15 @@ namespace slicer::io
         // EXACT VERTEX INDEXING
         // =====================================================
 
-        struct VertexKey
-        {
-            double x;
-            double y;
-            double z;
-
-            bool operator==(const VertexKey&) const = default;
-        };
-
-        double canonicalCoordinate(double value) noexcept
-        {
-            // Make both signed zero representations
-            // produce the same vertex key.
-            return value == 0.0 ? 0.0 : value;
-        }
-
-        struct VertexKeyHash
-        {
-            std::size_t operator()(
-                const VertexKey& key
-            ) const
-            {
-                const std::size_t hx =
-                    std::hash<double>{}(key.x);
-
-                const std::size_t hy =
-                    std::hash<double>{}(key.y);
-
-                const std::size_t hz =
-                    std::hash<double>{}(key.z);
-
-                std::size_t seed = hx;
-
-                // Combine coordinate hashes using unsigned
-                // arithmetic, as in mesh edge hashing.
-                seed ^= hy +
-                    static_cast<std::size_t>(0x9e3779b9U) +
-                    (seed << 6) +
-                    (seed >> 2);
-
-                seed ^= hz +
-                    static_cast<std::size_t>(0x9e3779b9U) +
-                    (seed << 6) +
-                    (seed >> 2);
-
-                return seed;
-            }
-        };
-
+        /**
+         * @brief Indexes finite STL coordinates in first-occurrence order.
+         *
+         * Only vertex indices are stored in the temporary table. Positions
+         * stay in the mesh, so vector relocation cannot invalidate keys.
+         * Hash collisions always require exact component comparisons.
+         * The importer owns the initially empty mesh and inserts all its
+         * vertices through this indexer until parsing is complete.
+         */
         class VertexIndexer
         {
         public:
@@ -142,34 +102,86 @@ namespace slicer::io
                     );
                 }
 
-                const VertexKey key{
-                    canonicalCoordinate(position.x),
-                    canonicalCoordinate(position.y),
-                    canonicalCoordinate(position.z)
-                };
-
-                const auto existing = m_indices.find(key);
-
-                if (existing != m_indices.end())
+                const std::size_t slot = locate(m_slots, position);
+                if (m_slots[slot] != EMPTY)
                 {
-                    return existing->second;
+                    return m_slots[slot];
                 }
 
-                const geometry::VertexIndex index =
-                    m_mesh.addVertex(position);
+                // Grow only for a new coordinate. At most 75 percent of
+                // the slots are occupied, so a probe always terminates.
+                std::size_t destination = slot;
+                if (m_mesh.vertexCount() >= m_slots.size() - m_slots.size() / 4)
+                {
+                    grow();
+                    destination = locate(m_slots, position);
+                }
 
-                m_indices.emplace(key, index);
-
+                const auto index = m_mesh.addVertex(position);
+                m_slots[destination] = index;
                 return index;
             }
 
-            geometry::Mesh& m_mesh;
+            using Index = geometry::VertexIndex;
+            using Slots = std::vector<Index>;
+            static constexpr Index EMPTY = (std::numeric_limits<Index>::max)();
 
-            std::unordered_map<
-                VertexKey,
-                geometry::VertexIndex,
-                VertexKeyHash
-            > m_indices;
+            static std::size_t positionHash(const math::Vector3& point)
+            {
+                // Equal doubles, including signed zeros, hash identically.
+                const std::hash<double> hash;
+                std::size_t seed = hash(point.x);
+                seed ^= hash(point.y) + 0x9e3779b9U + (seed << 6) + (seed >> 2);
+                seed ^= hash(point.z) + 0x9e3779b9U + (seed << 6) + (seed >> 2);
+                return seed;
+            }
+
+            /** @brief Finds an exact match or an empty insertion slot. */
+            std::size_t locate(
+                const Slots& table,
+                const math::Vector3& point
+            ) const
+            {
+                const auto mask = table.size() - 1;
+                auto slot = positionHash(point) & mask;
+                const auto& vertices = m_mesh.vertices();
+
+                // Triangular probing visits every slot for a power-of-two
+                // table. There are no deletions or tombstones.
+                std::size_t step = 1;
+                while (table[slot] != EMPTY)
+                {
+                    const auto& other = vertices[table[slot]];
+                    if (point.x == other.x && point.y == other.y &&
+                        point.z == other.z)
+                    {
+                        break;
+                    }
+                    slot = (slot + step) & mask;
+                    ++step;
+                }
+                return slot;
+            }
+
+            /** @brief Rebuilds the table without modifying mesh storage. */
+            void grow()
+            {
+                if (m_slots.size() > m_slots.max_size() / 2)
+                {
+                    throw std::length_error("STL vertex index capacity exceeded.");
+                }
+
+                Slots larger(m_slots.size() * 2, EMPTY);
+                const auto& vertices = m_mesh.vertices();
+                for (Index index = 0; index < vertices.size(); ++index)
+                {
+                    larger[locate(larger, vertices[index])] = index;
+                }
+                m_slots.swap(larger);
+            }
+
+            geometry::Mesh& m_mesh;
+            Slots m_slots = Slots(16, EMPTY);
         };
 
         // =====================================================
@@ -195,7 +207,8 @@ namespace slicer::io
         void readExact(
             std::istream& stream,
             std::array<std::uint8_t, N>& bytes,
-            std::string_view context
+            std::string_view context,
+            std::uint64_t recordNumber = 0
         )
         {
             stream.read(
@@ -207,7 +220,8 @@ namespace slicer::io
             {
                 throw std::runtime_error(
                     "Incomplete data or read error while reading " +
-                    std::string(context) + "."
+                    std::string(context) +
+                    (recordNumber ? std::to_string(recordNumber) : std::string{}) + "."
                 );
             }
         }
@@ -245,7 +259,7 @@ namespace slicer::io
 
         math::Vector3 readVector32LE(
             const std::uint8_t* bytes,
-            const std::string& context,
+            std::uint64_t recordNumber,
             std::string_view field
         )
         {
@@ -264,7 +278,8 @@ namespace slicer::io
             if (!isFinite(result))
             {
                 throw std::runtime_error(
-                    context + ": Non-finite " +
+                    "Binary STL triangle " + std::to_string(recordNumber) +
+                    ": Non-finite " +
                     std::string(field) + "."
                 );
             }
@@ -831,6 +846,11 @@ namespace slicer::io
 
             result.format = StlFormat::Binary;
 
+            // Only trust the count after verifying the complete file size.
+            // Vertex sharing is unknown, so avoid reserving three positions
+            // per triangle. The temporary index grows with distinct points.
+            result.mesh.reserveFaces(triangleCount);
+
             VertexIndexer indexer(result.mesh);
 
             std::array<
@@ -844,24 +864,14 @@ namespace slicer::io
                 ++i
             )
             {
-                // Human-readable triangle numbers are
-                // one-based in import error messages.
-                const std::string context =
-                    "Binary STL triangle " +
-                    std::to_string(
-                        static_cast<std::uint64_t>(i) + 1
-                    );
-
-                readExact(
-                    stream,
-                    record,
-                    context
-                );
+                // Format diagnostics lazily on the error path only.
+                const auto recordNumber = static_cast<std::uint64_t>(i) + 1;
+                readExact(stream, record, "Binary STL triangle ", recordNumber);
 
                 // Validate the normal without storing it.
                 (void)readVector32LE(
                     record.data(),
-                    context,
+                    recordNumber,
                     "facet normal"
                 );
 
@@ -880,7 +890,7 @@ namespace slicer::io
 
                     positions[corner] = readVector32LE(
                         record.data() + offset,
-                        context,
+                        recordNumber,
                         "vertex coordinate"
                     );
                 }
