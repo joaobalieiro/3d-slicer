@@ -251,10 +251,10 @@ void Viewport::selectObjectAt(const QPointF& position)
 // =============================================================
 
 // =============================================================
-// AXIAL TRANSLATION INITIALIZATION
+// GIZMO INTERACTION INITIALIZATION
 // =============================================================
 
-bool Viewport::beginAxisDrag(const QPointF& position)
+bool Viewport::beginGizmoDrag(const QPointF& position)
 {
     if (
         !m_transformGizmo ||
@@ -274,35 +274,68 @@ bool Viewport::beginAxisDrag(const QPointF& position)
         &m_object->transform()
     );
 
+    // Capture the original transformation before starting
+    // either translation or rotation.
+    const auto pose =
+        m_object->transform().pose();
+
+    ObjectDrag candidate{};
+
+    candidate.press = position;
+
+    candidate.translation = pose.translation;
+
+    candidate.initialRotation = pose.rotation;
+
+    // =========================================================
+    // TRANSLATION ARROW PICKING
+    // =========================================================
+
     const auto axis =
         m_transformGizmo->pickTranslationAxis(
             position
         );
 
-    if (!axis)
+    if (axis)
     {
-        return false;
+        candidate.axis = axis;
+
+        m_drag = candidate;
+
+        m_transformGizmo->setHighlightedAxis(
+            axis->axis,
+            false
+        );
+
+        return true;
     }
 
-    // Capture the original translation once.
-    // Subsequent movement is always evaluated relative
-    // to this initial state.
-    ObjectDrag candidate{};
+    // =========================================================
+    // ROTATION RING PICKING
+    // =========================================================
 
-    candidate.press = position;
+    const auto rotation =
+        m_transformGizmo->pickRotationRing(
+            position
+        );
 
-    candidate.translation =
-        m_object->transform().pose().translation;
+    if (rotation)
+    {
+        candidate.rotation = rotation;
 
-    candidate.axis = axis;
+        m_drag = candidate;
 
-    m_drag = candidate;
+        m_transformGizmo->setHighlightedAxis(
+            rotation->axis,
+            true
+        );
 
-    m_transformGizmo->setHighlightedAxis(
-        axis->axis
-    );
+        return true;
+    }
 
-    return true;
+    // No graphical manipulator was selected.
+    // Allow the existing mesh picking path to proceed.
+    return false;
 }
 
 // =============================================================
@@ -384,6 +417,115 @@ void Viewport::dragAlongAxis(const QPointF& position)
     // Reuse the existing transactional transformation
     // pipeline, including numerical panel synchronization.
     setObjectPose(pose);
+}
+
+// =============================================================
+// CONSTRAINED WORLD-AXIS ROTATION
+// =============================================================
+
+void Viewport::dragAroundAxis(
+    const QPointF& position
+)
+{
+    if (
+        !m_drag ||
+        !m_drag->rotation ||
+        !isObjectSelected()
+    )
+    {
+        return;
+    }
+
+    const auto& drag = *m_drag;
+
+    const auto& rotation = *drag.rotation;
+
+    const auto displacement =
+        rotation.displacementRadians(position);
+
+    if (!displacement)
+    {
+        return;
+    }
+
+    // Avoid redundant transformation validation and
+    // graphical updates when the angle is unchanged.
+    if (
+        *displacement ==
+        rotation.accumulatedAngle
+    )
+    {
+        return;
+    }
+
+    // =========================================================
+    // WORLD ROTATION AXIS
+    // =========================================================
+
+    slicer::math::Vector3 axis{};
+
+    switch (rotation.axis)
+    {
+        case 0:
+            axis.x = 1.0;
+            break;
+
+        case 1:
+            axis.y = 1.0;
+            break;
+
+        case 2:
+            axis.z = 1.0;
+            break;
+
+        default:
+            return;
+    }
+
+    // =========================================================
+    // ABSOLUTE QUATERNION COMPOSITION
+    // =========================================================
+
+    // Reduce the angle before evaluating trigonometric
+    // functions while preserving continuous drag tracking.
+    constexpr double fullTurn =
+        2.0 * std::numbers::pi;
+
+    const double reducedAngle =
+        std::remainder(
+            *displacement,
+            fullTurn
+        );
+
+    const auto deltaRotation =
+        slicer::math::Quaternion::fromAxisAngle(
+            axis,
+            reducedAngle
+        );
+
+    auto pose = m_object->transform().pose();
+
+    // Left multiplication applies the rotation in world
+    // coordinates, independently of the current local axes.
+    //
+    // Reconstruct from the original orientation rather
+    // than repeatedly rotating the previous frame.
+    pose.rotation = deltaRotation.compose(
+        drag.initialRotation
+    );
+
+    // Preserve the original translation, scale and pivot.
+    // The existing transformation pipeline validates the
+    // candidate before replacing the active object state.
+    setObjectPose(pose);
+
+    // Update angular continuity only after a successful
+    // transformation commit.
+    if (m_drag && m_drag->rotation)
+    {
+        m_drag->rotation->accumulatedAngle =
+            *displacement;
+    }
 }
 
 // =============================================================
@@ -471,7 +613,7 @@ void Viewport::mousePressEvent(QMouseEvent* event)
         //
         // A visible arrow may extend beyond the projected
         // silhouette of the selected object.
-        if (beginAxisDrag(event->position()))
+        if (beginGizmoDrag(event->position()))
         {
             event->accept();
 
@@ -1134,6 +1276,17 @@ void Viewport::dragObjectTo(const QPointF& position)
         if (drag.axis)
         {
             dragAlongAxis(position);
+
+            return;
+        }
+
+        // =====================================================
+        // CONSTRAINED AXIAL ROTATION
+        // =====================================================
+
+        if (drag.rotation)
+        {
+            dragAroundAxis(position);
 
             return;
         }

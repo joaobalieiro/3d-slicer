@@ -119,6 +119,143 @@ public:
     };
 
     /**
+     * @brief Projection parameters for a constrained
+     *        world-axis rotation.
+     *
+     * Captures the inverse projected basis at mouse press.
+     * Subsequent angular measurements remain independent
+     * of changes to the selected object's orientation.
+     *
+     * Angular quantities are expressed in radians.
+     */
+    struct RotationDrag
+    {
+        // World rotation axis: X = 0, Y = 1, Z = 2.
+        std::size_t axis = 0;
+
+        // Projected transformation pivot.
+        QPointF origin;
+
+        // Rows of the inverse projected rotation basis.
+        QPointF cosineRow;
+        QPointF sineRow;
+
+        // Initial angular coordinate of the cursor.
+        double initialAngle = 0.0;
+
+        // Continuous angular displacement from mouse press.
+        double accumulatedAngle = 0.0;
+
+        /**
+         * @brief Reconstructs the angular coordinate of
+         *        a cursor position in the rotation plane.
+         *
+         * @param position Cursor position in logical pixels.
+         *
+         * @return Signed angle in radians or std::nullopt
+         *         for invalid or unstable coordinates.
+         *
+         * The common perspective scale cancels during
+         * angular reconstruction.
+         *
+         * Time complexity: O(1).
+         * Auxiliary space complexity: O(1).
+         */
+        [[nodiscard]]
+        std::optional<double> angleAt(
+            const QPointF& position
+        ) const noexcept
+        {
+            const QPointF relative =
+                position - origin;
+
+            const double radius =
+                std::hypot(
+                    relative.x(),
+                    relative.y()
+                );
+
+            if (
+                !std::isfinite(radius) ||
+                radius < MIN_ROTATION_RADIUS
+            )
+            {
+                return std::nullopt;
+            }
+
+            const double x =
+                QPointF::dotProduct(
+                    relative,
+                    cosineRow
+                );
+
+            const double y =
+                QPointF::dotProduct(
+                    relative,
+                    sineRow
+                );
+
+            if (
+                !std::isfinite(x) ||
+                !std::isfinite(y) ||
+                (x == 0.0 && y == 0.0)
+            )
+            {
+                return std::nullopt;
+            }
+
+            return std::atan2(y, x);
+        }
+
+        /**
+         * @brief Computes continuous angular displacement.
+         *
+         * @param position Current cursor position.
+         *
+         * @return Continuous signed displacement in radians.
+         *
+         * Selects the equivalent angular branch closest to
+         * the previously accepted displacement, preventing
+         * discontinuities across the atan2 branch cut.
+         *
+         * Consecutive cursor samples must represent less
+         * than half a revolution.
+         */
+        [[nodiscard]]
+        std::optional<double> displacementRadians(
+            const QPointF& position
+        ) const noexcept
+        {
+            const auto angle = angleAt(position);
+
+            if (!angle)
+            {
+                return std::nullopt;
+            }
+
+            constexpr double fullTurn =
+                2.0 * std::numbers::pi;
+
+            const double raw =
+                *angle - initialAngle;
+
+            const double revolutions = std::round(
+                (accumulatedAngle - raw) / fullTurn
+            );
+
+            const double continuous =
+                raw + revolutions * fullTurn;
+
+            if (!std::isfinite(continuous))
+            {
+                return std::nullopt;
+            }
+
+            return continuous;
+        }
+    };
+
+    /**
      * @brief Constructs a transparent graphical overlay.
      *
      * @param parent Viewport responsible for ownership.
@@ -253,6 +390,31 @@ public:
             {
                 return;
             }
+
+            // Prepare all projected interaction data before
+            // replacing the currently displayed frame.
+            std::array<ProjectedRing, 3> rings;
+
+            for (
+                std::size_t axis = 0;
+                axis < rings.size();
+                ++axis
+            )
+            {
+                rings[axis].points =
+                    projectRotationRing(
+                        candidate,
+                        axis
+                    );
+
+                rings[axis].interaction =
+                    makeRotationBasis(
+                        candidate,
+                        axis
+                    );
+            }
+
+            m_rings.swap(rings);
 
             m_frame = candidate;
 
@@ -436,24 +598,175 @@ public:
         return result;
     }
 
+    // =========================================================
+    // ROTATION RING PICKING
+    // =========================================================
+
     /**
-     * @brief Updates the graphical axis highlight.
+     * @brief Finds the closest interactive rotation ring.
+     *
+     * @param position Cursor position in logical pixels.
+     *
+     * @return Initialized rotation state or std::nullopt.
+     *
+     * Measures the shortest screen-space distance between
+     * the cursor and each projected polygon segment.
+     *
+     * Uses cached ring geometry without rebuilding the
+     * underlying perspective projection.
+     *
+     * Time complexity: O(N).
+     * Auxiliary space complexity: O(1).
+     */
+    [[nodiscard]]
+    std::optional<RotationDrag> pickRotationRing(
+        const QPointF& position
+    ) const
+    {
+        if (!m_frame)
+        {
+            return std::nullopt;
+        }
+
+        const QPointF relative =
+            position - m_frame->origin();
+
+        // Preserve the central pivot for planar dragging.
+        if (
+            std::hypot(
+                relative.x(),
+                relative.y()
+            ) < PIVOT_EXCLUSION_RADIUS
+        )
+        {
+            return std::nullopt;
+        }
+
+        double bestSquaredDistance =
+            RING_PICK_RADIUS * RING_PICK_RADIUS;
+
+        std::optional<RotationDrag> result;
+
+        for (const auto& ring : m_rings)
+        {
+            if (
+                !ring.interaction ||
+                ring.points.size() < 2
+            )
+            {
+                continue;
+            }
+
+            for (
+                qsizetype i = 1;
+                i < ring.points.size();
+                ++i
+            )
+            {
+                const auto& a = ring.points.at(i - 1);
+
+                const auto& b = ring.points.at(i);
+
+                const QPointF segment = b - a;
+
+                const double squaredLength =
+                    QPointF::dotProduct(
+                        segment,
+                        segment
+                    );
+
+                if (
+                    !std::isfinite(squaredLength) ||
+                    squaredLength <= 1.0e-12
+                )
+                {
+                    continue;
+                }
+
+                const double parameter =
+                    std::clamp(
+                        QPointF::dotProduct(
+                            position - a,
+                            segment
+                        ) / squaredLength,
+                        0.0,
+                        1.0
+                    );
+
+                const QPointF closest =
+                    a + segment * parameter;
+
+                const QPointF difference =
+                    position - closest;
+
+                const double squaredDistance =
+                    QPointF::dotProduct(
+                        difference,
+                        difference
+                    );
+
+                if (
+                    !std::isfinite(squaredDistance) ||
+                    squaredDistance >= bestSquaredDistance
+                )
+                {
+                    continue;
+                }
+
+                const auto initialAngle =
+                    ring.interaction->angleAt(
+                        position
+                    );
+
+                if (!initialAngle)
+                {
+                    continue;
+                }
+
+                auto candidate = *ring.interaction;
+
+                candidate.initialAngle = *initialAngle;
+
+                candidate.accumulatedAngle = 0.0;
+
+                result = candidate;
+
+                bestSquaredDistance = squaredDistance;
+            }
+        }
+
+        return result;
+    }
+
+    /**
+     * @brief Updates graphical manipulation feedback.
      *
      * @param axis Highlighted world axis or std::nullopt.
+     * @param rotation True for rotation rings and false
+     *        for translation arrows.
      *
-     * Avoids unnecessary repaint requests when the
-     * highlighted axis remains unchanged.
+     * Translation and rotation highlights are mutually
+     * exclusive, including controls on the same axis.
      */
     void setHighlightedAxis(
-        std::optional<std::size_t> axis
+        std::optional<std::size_t> axis,
+        bool rotation = false
     )
     {
-        if (m_highlightedAxis == axis)
+        const bool ring =
+            axis.has_value() && rotation;
+
+        if (
+            m_highlightedAxis == axis &&
+            m_ringHighlighted == ring
+        )
         {
             return;
         }
 
         m_highlightedAxis = axis;
+
+        m_ringHighlighted = ring;
 
         update();
     }
@@ -465,17 +778,35 @@ public:
      */
     void updateHover(const QPointF& position)
     {
-        const auto hit =
+        // Translation arrows take priority at graphical
+        // intersections with rotation rings.
+        const auto translation =
             pickTranslationAxis(position);
 
-        if (hit)
+        if (translation)
         {
-            setHighlightedAxis(hit->axis);
+            setHighlightedAxis(
+                translation->axis,
+                false
+            );
+
+            return;
         }
-        else
+
+        const auto rotation =
+            pickRotationRing(position);
+
+        if (rotation)
         {
-            setHighlightedAxis(std::nullopt);
+            setHighlightedAxis(
+                rotation->axis,
+                true
+            );
+
+            return;
         }
+
+        setHighlightedAxis(std::nullopt);
     }
 
 protected:
@@ -511,7 +842,6 @@ protected:
         {
             drawRotationRing(
                 painter,
-                frame,
                 axis
             );
         }
@@ -576,6 +906,18 @@ private:
     static constexpr double MIN_DEPTH = 1.0e-9;
 
     static constexpr int RING_SEGMENTS = 96;
+
+    // Maximum distance from the projected rotation ring
+    // for cursor picking, expressed in logical pixels.
+    static constexpr double RING_PICK_RADIUS = 6.0;
+
+    // Reject nearly edge-on ring projections to avoid
+    // poorly conditioned angular reconstruction.
+    static constexpr double MIN_RING_DETERMINANT = 0.10;
+
+    // Angular coordinates become unreliable close to
+    // the projected rotation center.
+    static constexpr double MIN_ROTATION_RADIUS = 3.0;
 
     // =========================================================
     // PROJECTED FRAME
@@ -745,6 +1087,7 @@ private:
         // Highlight the active translation axis without
         // modifying the conventional rotation ring colors.
         const bool highlighted =
+            !m_ringHighlighted &&
             m_highlightedAxis == axis;
 
         const QColor color = highlighted
@@ -828,21 +1171,120 @@ private:
     }
 
     // =========================================================
+    // ROTATION PLANE PROJECTION
+    // =========================================================
+
+    /**
+     * @brief Constructs the inverse screen-space basis
+     *        of a world-aligned rotation plane.
+     *
+     * @param frame Current perspective projection.
+     * @param axis Rotation axis index.
+     *
+     * @return Stable rotation parameters or std::nullopt
+     *         for a nearly singular projection.
+     *
+     * Axis pairs follow the right-hand convention:
+     * X -> YZ, Y -> ZX, Z -> XY.
+     */
+    [[nodiscard]]
+    static std::optional<RotationDrag>
+    makeRotationBasis(
+        const Frame& frame,
+        std::size_t axis
+    )
+    {
+        const std::size_t firstAxis =
+            (axis + 1) % 3;
+
+        const std::size_t secondAxis =
+            (axis + 2) % 3;
+
+        const auto first =
+            slicer::math::transformDirection(
+                frame.view,
+                axisVector(firstAxis, 1.0)
+            );
+
+        const auto second =
+            slicer::math::transformDirection(
+                frame.view,
+                axisVector(secondAxis, 1.0)
+            );
+
+        // Account for perspective variation when the
+        // transformation pivot is away from the screen center.
+        const double offsetX =
+            frame.offset.x() / frame.focal;
+
+        const double offsetY =
+            frame.offset.y() / frame.focal;
+
+        const QPointF u(
+            first.x + offsetX * first.z,
+            -first.y + offsetY * first.z
+        );
+
+        const QPointF v(
+            second.x + offsetX * second.z,
+            -second.y + offsetY * second.z
+        );
+
+        // Determinant of the projected plane basis.
+        const double determinant =
+            u.x() * v.y() -
+            u.y() * v.x();
+
+        if (
+            !std::isfinite(determinant) ||
+            std::abs(determinant) <
+                MIN_RING_DETERMINANT
+        )
+        {
+            return std::nullopt;
+        }
+
+        RotationDrag result;
+
+        result.axis = axis;
+
+        result.origin = frame.origin();
+
+        // Inverse of the 2x2 projected basis matrix.
+        result.cosineRow = QPointF(
+            v.y() / determinant,
+            -v.x() / determinant
+        );
+
+        result.sineRow = QPointF(
+            -u.y() / determinant,
+            u.x() / determinant
+        );
+
+        return result;
+    }
+
+    // =========================================================
     // ROTATION RINGS
     // =========================================================
 
     /**
-     * @brief Draws a rotation ring perpendicular to one axis.
+     * @brief Builds the projected polygon of a rotation ring.
      *
-     * Each ring is sampled in its corresponding world-space
-     * coordinate plane before perspective projection.
+     * @param frame Current camera projection.
+     * @param axis World rotation axis.
      *
-     * X rotation uses the YZ plane.
-     * Y rotation uses the ZX plane.
-     * Z rotation uses the XY plane.
+     * @return Closed polygon in viewport coordinates.
+     *
+     * The resulting geometry is shared by graphical
+     * rendering and cursor hit testing.
+     *
+     * Time complexity: O(N).
+     * Auxiliary space complexity: O(N).
+     * N represents the configured ring segment count.
      */
-    static void drawRotationRing(
-        QPainter& painter,
+    [[nodiscard]]
+    static QPolygonF projectRotationRing(
         const Frame& frame,
         std::size_t axis
     )
@@ -882,9 +1324,50 @@ private:
             ring << frame.project(displacement);
         }
 
-        QColor color = axisColor(axis);
+        return ring;
+    }
 
-        color.setAlpha(190);
+    /**
+     * @brief Draws a cached rotation ring.
+     *
+     * @param painter Active overlay painter.
+     * @param axis World rotation axis.
+     *
+     * Nearly edge-on rings remain visible with reduced
+     * opacity but cannot initiate unstable rotations.
+     */
+    void drawRotationRing(
+        QPainter& painter,
+        std::size_t axis
+    ) const
+    {
+        const auto& ring = m_rings.at(axis);
+
+        if (ring.points.isEmpty())
+        {
+            return;
+        }
+
+        const bool enabled =
+            ring.interaction.has_value();
+
+        const bool highlighted =
+            enabled &&
+            m_ringHighlighted &&
+            m_highlightedAxis == axis;
+
+        QColor color = highlighted
+            ? QColor(255, 220, 45)
+            : axisColor(axis);
+
+        if (!enabled)
+        {
+            color.setAlpha(75);
+        }
+        else if (!highlighted)
+        {
+            color.setAlpha(190);
+        }
 
         painter.save();
 
@@ -892,24 +1375,24 @@ private:
 
         painter.setPen(
             QPen(
-                QColor(20, 20, 20, 110),
-                3.5
+                QColor(20, 20, 20, enabled ? 110 : 45),
+                highlighted ? 6.0 : 3.5
             )
         );
 
-        painter.drawPolyline(ring);
+        painter.drawPolyline(ring.points);
 
         painter.setPen(
             QPen(
                 color,
-                1.8,
+                highlighted ? 4.0 : 1.8,
                 Qt::SolidLine,
                 Qt::RoundCap,
                 Qt::RoundJoin
             )
         );
 
-        painter.drawPolyline(ring);
+        painter.drawPolyline(ring.points);
 
         painter.restore();
     }
@@ -931,12 +1414,44 @@ private:
 
             m_highlightedAxis.reset();
 
+            m_ringHighlighted = false;
+
+            for (auto& ring : m_rings)
+            {
+                ring.points.clear();
+
+                ring.interaction.reset();
+            }
+
             update();
         }
     }
 
+    /**
+     * @brief Cached graphical and interaction data
+     *        for one rotation ring.
+     *
+     * Rendering and picking share the same projected
+     * polygon to prevent geometric inconsistencies.
+     */
+    struct ProjectedRing
+    {
+        QPolygonF points;
+
+        // An empty interaction indicates a nearly
+        // edge-on or otherwise unstable projection.
+        std::optional<RotationDrag> interaction;
+    };
+
     // Cached projection of the selected object's gizmo.
     std::optional<Frame> m_frame;
+
+    // Rebuilt only when the projected frame changes.
+    std::array<ProjectedRing, 3> m_rings;
+
+    // Distinguishes rotation feedback from translation
+    // feedback when both controls share the same axis.
+    bool m_ringHighlighted = false;
 
     // Axis currently hovered or actively manipulated.
     std::optional<std::size_t> m_highlightedAxis;

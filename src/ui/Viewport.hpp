@@ -235,8 +235,9 @@ protected:
     /**
      * @brief Updates object translation or camera navigation.
      *
-     * Left-button dragging translates the selected object
-     * in the world XY plane while preserving its height.
+     * Left-button dragging supports planar translation,
+     * constrained translation and constrained rotation
+     * through the graphical transformation gizmo.
      *
      * @param event Mouse movement event.
      *
@@ -322,7 +323,10 @@ private:
     void selectObjectAt(const QPointF& position);
 
     /**
-     * @brief Temporary state of a planar object drag.
+     * @brief Temporary state of an object manipulation.
+     *
+     * Supports unrestricted XY translation, constrained
+     * world-axis translation and world-axis rotation.
      *
      * Preserves the original contact point and translation
      * throughout the interaction.
@@ -350,6 +354,14 @@ private:
         // world direction. Otherwise, planar XY dragging
         // remains active.
         std::optional<TransformGizmo::AxisDrag> axis{};
+
+        // Rotation and axial translation are mutually
+        // exclusive interaction modes.
+        std::optional<TransformGizmo::RotationDrag> rotation{};
+
+        // Preserve the original orientation throughout
+        // the drag to avoid incremental quaternion drift.
+        slicer::math::Quaternion initialRotation{};
     };
 
     // A disengaged optional represents an idle interaction.
@@ -363,12 +375,15 @@ private:
     TransformGizmo* m_transformGizmo = nullptr;
 
     /**
-     * @brief Updates the selected object's XY translation.
+     * @brief Dispatches the active object manipulation.
+     *
+     * Selects planar translation, axial translation or
+     * axial rotation according to the initial mouse press.
      *
      * @param position Cursor position in logical pixels.
      *
-     * Preserves the original contact height, orientation
-     * and scale throughout the interaction.
+     * Preserves all transformation components that are
+     * unrelated to the active manipulation mode.
      *
      * Invalid intersections preserve the last valid pose.
      * No additional mesh intersection search is required.
@@ -376,14 +391,17 @@ private:
     void dragObjectTo(const QPointF& position);
 
     /**
-     * @brief Attempts to initialize an axial translation.
+     * @brief Attempts to initialize a gizmo interaction.
      *
      * @param position Initial cursor position.
-     * @return True when a visible arrow was selected.
+     * @return True when an interactive control was selected.
      *
-     * Gizmo picking takes priority over mesh picking.
+     * Picking priority:
+     * 1. Translation arrows.
+     * 2. Rotation rings.
+     * 3. Underlying mesh geometry.
      */
-    bool beginAxisDrag(const QPointF& position);
+    bool beginGizmoDrag(const QPointF& position);
 
     /**
      * @brief Applies a world-axis translation.
@@ -394,6 +412,22 @@ private:
      * translation components of the unconstrained axes.
      */
     void dragAlongAxis(const QPointF& position);
+
+    /**
+     * @brief Rotates the selected object around a world axis.
+     *
+     * @param position Current cursor position in logical pixels.
+     *
+     * Reconstructs continuous angular displacement from the
+     * projected rotation ring and applies it to the original
+     * quaternion captured at mouse press.
+     *
+     * Preserves world translation, local scale and pivot.
+     *
+     * Numerical validation failures preserve the previous
+     * successfully committed transformation.
+     */
+    void dragAroundAxis(const QPointF& position);
 
     /**
      * @brief Releases temporary object interaction state.
