@@ -52,9 +52,19 @@ private:
      * @brief Synchronizes all fields with the selected pose.
      *
      * Disables editing when no object is selected.
-     * Clears pending edits after successful state changes.
+     * Preserves drafts across previews and temporary deselection.
+     * Refreshes unmodified fields from the latest validated pose.
      */
     void refresh();
+
+    /** @brief Checks all six editors for uncommitted input. */
+    bool hasPendingEdits() const;
+
+    /** @brief Releases user edits before a full panel refresh. */
+    void clearDraft();
+
+    /** @brief Restores current values without changing the object. */
+    void discardEdits();
 
     /**
      * @brief Applies all modified fields in a single transaction.
@@ -115,6 +125,9 @@ private:
 
     // Guarded, non-owning access to the viewport.
     QPointer<Viewport> m_viewport;
+
+    // Full-precision Euler branch, independent of rounded field text.
+    std::optional<slicer::math::Vector3> m_referenceAngles;
 
     QWidget* m_controls = nullptr;
 

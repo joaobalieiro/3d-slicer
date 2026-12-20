@@ -766,10 +766,23 @@ bool Viewport::event(QEvent* event)
         auto* keyEvent =
             static_cast<QKeyEvent*>(event);
 
-        if (
-            keyEvent->key() == Qt::Key_Escape &&
-            keyEvent->modifiers() == Qt::NoModifier
-        )
+        // Modifiers alone must never finalize a preview. Escape
+        // remains available even while a modifier is held down.
+        switch (keyEvent->key())
+        {
+            case Qt::Key_Shift:
+            case Qt::Key_Control:
+            case Qt::Key_Alt:
+            case Qt::Key_AltGr:
+            case Qt::Key_Meta:
+                keyEvent->accept();
+                return true;
+
+            default:
+                break;
+        }
+
+        if (keyEvent->key() == Qt::Key_Escape)
         {
             if (!keyEvent->isAutoRepeat())
             {
@@ -1040,6 +1053,9 @@ void Viewport::replaceModel(
     m_graphicsError.clear();
 
     emit graphicsStateChanged();
+
+    // Invalidate drafts only after the replacement has committed.
+    emit modelReplaced();
 
     // Refresh transformation controls after model replacement.
     // The new model starts with its original identity pose.

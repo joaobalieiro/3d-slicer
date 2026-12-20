@@ -152,6 +152,9 @@ public:
      */
     Q_SIGNAL void transformStateChanged();
 
+    /** @brief Invalidates per-model drafts after a successful replacement. */
+    Q_SIGNAL void modelReplaced();
+
     /**
      * @brief Applies an absolute pose to the active object.
      *

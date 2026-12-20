@@ -3,7 +3,9 @@
 #include "Transform.hpp"
 
 #include <array>
+#include <cmath>
 #include <cstddef>
+#include <limits>
 
 namespace slicer::scene
 {
@@ -205,12 +207,10 @@ namespace slicer::scene
          * @brief Checks whether two poses represent the
          *        same stored transformation.
          *
-         * Translation and scale are compared directly.
-         * Rotation matrices are compared to account for
-         * equivalent quaternion signs.
-         *
-         * Exact comparison preserves deliberately small
-         * user-entered transformations.
+         * Translation and scale remain exact. Compare dimensionless
+         * matrix entries within a few rounding units so that retyping
+         * an Euler angle cannot erase redo through conversion noise.
+         * Opposite signs of a unit quaternion encode the same rotation.
          */
         static bool samePose(
             const Pose& a,
@@ -226,11 +226,31 @@ namespace slicer::scene
                     u.z == v.z;
             };
 
-            return
-                equal(a.translation, b.translation) &&
-                equal(a.scale, b.scale) &&
-                a.rotation.toMatrix().elements() ==
-                    b.rotation.toMatrix().elements();
+            if (!equal(a.translation, b.translation) ||
+                !equal(a.scale, b.scale))
+            {
+                return false;
+            }
+
+            constexpr double tolerance =
+                16.0 * std::numeric_limits<double>::epsilon();
+
+            const auto left = a.rotation.toMatrix();
+            const auto right = b.rotation.toMatrix();
+
+            for (std::size_t row = 0; row < 3; ++row)
+            {
+                for (std::size_t col = 0; col < 3; ++col)
+                {
+                    if (std::abs(left(row, col) - right(row, col)) >
+                        tolerance)
+                    {
+                        return false;
+                    }
+                }
+            }
+
+            return true;
         }
     };
 }

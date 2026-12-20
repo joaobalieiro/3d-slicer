@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstddef>
 #include <exception>
+#include <initializer_list>
 #include <numbers>
 #include <stdexcept>
 
@@ -28,6 +29,15 @@ namespace
     // Display precision is independent of the precision
     // retained by the mathematical transformation.
     constexpr int DISPLAY_PRECISION = 12;
+
+    // Display-only tolerance in degrees. Never round the stored pose,
+    // unedited field values or linear coordinates.
+    double displayDegrees(double radians) noexcept
+    {
+        constexpr double zeroTolerance = 1.0e-12;
+        const double degrees = radians * RADIANS_TO_DEGREES;
+        return std::abs(degrees) < zeroTolerance ? 0.0 : degrees;
+    }
 }
 
 // =============================================================
@@ -192,6 +202,22 @@ TransformPanel::TransformPanel(
 
     controlsLayout->addLayout(buttons);
 
+    auto* discardButton = new QPushButton(
+        QStringLiteral("Discard edits"),
+        m_controls
+    );
+    discardButton->setObjectName(QStringLiteral("DiscardEditsButton"));
+    discardButton->setToolTip(
+        QStringLiteral("Reload the current pose without moving the object.")
+    );
+    controlsLayout->addWidget(discardButton);
+    connect(
+        discardButton,
+        &QPushButton::clicked,
+        this,
+        &TransformPanel::discardEdits
+    );
+
     // =========================================================
     // GEOMETRIC PLACEMENT CONTROLS
     // =========================================================
@@ -298,28 +324,11 @@ TransformPanel::TransformPanel(
 
         // Prevent pending numerical edits from being
         // silently discarded by a placement operation.
-        const auto hasPendingEdits =
-            [](const auto& fields)
-        {
-            for (const auto* field : fields)
-            {
-                if (field && field->isModified())
-                {
-                    return true;
-                }
-            }
-
-            return false;
-        };
-
-        if (
-            hasPendingEdits(m_translation) ||
-            hasPendingEdits(m_rotation)
-        )
+        if (hasPendingEdits())
         {
             m_status->setText(
                 QStringLiteral(
-                    "Apply pending numerical changes "
+                    "Apply or discard pending edits "
                     "before positioning the object."
                 )
             );
@@ -428,6 +437,17 @@ TransformPanel::TransformPanel(
 
     connect(
         &viewport,
+        &Viewport::modelReplaced,
+        this,
+        [this]()
+        {
+            clearDraft();
+            m_referenceAngles.reset();
+        }
+    );
+
+    connect(
+        &viewport,
         &Viewport::transformStateChanged,
         this,
         &TransformPanel::refresh
@@ -440,6 +460,8 @@ TransformPanel::TransformPanel(
         [this]()
         {
             m_viewport = nullptr;
+            clearDraft();
+            m_referenceAngles.reset();
             refresh();
         }
     );
@@ -528,6 +550,38 @@ void TransformPanel::writeField(
 // VIEWPORT STATE SYNCHRONIZATION
 // =============================================================
 
+bool TransformPanel::hasPendingEdits() const
+{
+    for (std::size_t i = 0; i < m_translation.size(); ++i)
+    {
+        if (m_translation[i]->isModified() || m_rotation[i]->isModified())
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+void TransformPanel::clearDraft()
+{
+    for (auto* field : m_translation)
+    {
+        field->setModified(false);
+    }
+
+    for (auto* field : m_rotation)
+    {
+        field->setModified(false);
+    }
+}
+
+void TransformPanel::discardEdits()
+{
+    clearDraft();
+    refresh();
+}
+
 void TransformPanel::refresh()
 {
     const auto pose = m_viewport
@@ -535,58 +589,61 @@ void TransformPanel::refresh()
         : std::optional<slicer::scene::Transform::Pose>{};
 
     m_controls->setEnabled(pose.has_value());
+    const bool pending = hasPendingEdits();
 
     if (!pose)
     {
-        for (auto* field : m_translation)
+        // The same model may be selected again. A successful import
+        // clears its predecessor's draft through modelReplaced().
+        for (const auto& group : {m_translation, m_rotation})
         {
-            field->clear();
-            field->setModified(false);
-        }
-
-        for (auto* field : m_rotation)
-        {
-            field->clear();
-            field->setModified(false);
+            for (auto* field : group)
+            {
+                if (!field->isModified())
+                {
+                    field->clear();
+                    field->setModified(false);
+                }
+            }
         }
 
         m_status->setText(
-            QStringLiteral(
-                "Select an object to edit its transformation."
-            )
+            pending
+                ? QStringLiteral("Edits retained. Reselect the object to continue.")
+                : QStringLiteral("Select an object to edit its transformation.")
         );
-
         return;
     }
 
     const auto& translation = pose->translation;
-
-    const auto angles =
-        pose->rotation.toEuler();
-
-    writeField(*m_translation[0], translation.x);
-    writeField(*m_translation[1], translation.y);
-    writeField(*m_translation[2], translation.z);
-
-    writeField(
-        *m_rotation[0],
-        angles.x * RADIANS_TO_DEGREES
+    const auto angles = slicer::scene::PoseEdit::anglesForEditing(
+        pose->rotation,
+        m_referenceAngles
     );
+    m_referenceAngles = angles;
 
-    writeField(
-        *m_rotation[1],
-        angles.y * RADIANS_TO_DEGREES
-    );
+    const auto syncField = [](QLineEdit& field, double value)
+    {
+        if (!field.isModified())
+        {
+            writeField(field, value);
+        }
+    };
 
-    writeField(
-        *m_rotation[2],
-        angles.z * RADIANS_TO_DEGREES
-    );
+    syncField(*m_translation[0], translation.x);
+    syncField(*m_translation[1], translation.y);
+    syncField(*m_translation[2], translation.z);
+    syncField(*m_rotation[0], displayDegrees(angles.x));
+    syncField(*m_rotation[1], displayDegrees(angles.y));
+    syncField(*m_rotation[2], displayDegrees(angles.z));
 
     m_status->setText(
-        QStringLiteral(
-            "Edit the values and press Apply or Enter."
-        )
+        pending
+            ? QStringLiteral(
+                "Pending edits retained. Apply replaces the edited values "
+                "in the current pose. Discard edits reloads all fields."
+            )
+            : QStringLiteral("Edit the values and press Apply or Enter.")
     );
 }
 
@@ -641,12 +698,26 @@ void TransformPanel::applyChanges()
             return;
         }
 
-        const auto candidate =
-            edit.applyTo(*current);
+        // Use the same Euler branch for display and partial angle edits.
+        // Keep this hint local until the viewport accepts the new pose.
+        auto reference = m_referenceAngles;
+        if (edit.rotationRadians.hasValue())
+        {
+            reference = edit.rotationRadians.merge(
+                slicer::scene::PoseEdit::anglesForEditing(
+                    current->rotation,
+                    m_referenceAngles
+                )
+            );
+        }
+
+        const auto candidate = edit.applyTo(*current, m_referenceAngles);
 
         // The viewport validates transformation matrices,
         // world bounds, clipping and GPU representation.
         m_viewport->setObjectPose(candidate);
+        m_referenceAngles = reference;
+        discardEdits();
 
         // Restore viewport keyboard navigation after
         // successfully committing numerical changes.
@@ -683,11 +754,22 @@ void TransformPanel::resetPose()
 
     try
     {
+        if (hasPendingEdits())
+        {
+            m_status->setText(
+                QStringLiteral("Apply or discard pending edits before Reset.")
+            );
+            return;
+        }
+
         // Restore identity translation, rotation and scale
         // while preserving the original local pivot.
         m_viewport->setObjectPose(
             slicer::scene::Transform::Pose{}
         );
+
+        m_referenceAngles.reset();
+        refresh();
 
         // Allow immediate reversal of the reset operation.
         m_viewport->setFocus(
