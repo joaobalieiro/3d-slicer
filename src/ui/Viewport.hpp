@@ -12,6 +12,7 @@
 #include "geometry/MeshGeometry.hpp"
 #include "io/ImportedModel.hpp"
 #include "scene/ObjectState.hpp"
+#include "scene/Placement.hpp"
 #include "TransformGizmo.hpp"
 
 class Renderer;
@@ -178,6 +179,34 @@ public:
      */
     void setObjectPose(
         const slicer::scene::Transform::Pose& pose
+    );
+
+    /**
+     * @brief Applies a geometric placement operation
+     *        to the selected object.
+     *
+     * @param action Requested world-space alignment.
+     *
+     * Supported operations include horizontal centering
+     * and vertical placement on the printing plane.
+     *
+     * Preserves the original mesh, rotation, local pivot
+     * and scale factors.
+     *
+     * A successful operation synchronizes the numerical
+     * controls and graphical transformation gizmo.
+     *
+     * @throws std::logic_error If no selected renderable
+     *         object is available.
+     *
+     * Geometric and numerical validation exceptions
+     * propagate without replacing the previous pose.
+     *
+     * Time complexity: O(F).
+     * Auxiliary space complexity: O(1).
+     */
+    void placeSelectedObject(
+        slicer::scene::Placement action
     );
 
     /**

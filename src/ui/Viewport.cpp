@@ -119,6 +119,63 @@ void Viewport::setObjectPose(
 }
 
 // =============================================================
+// GEOMETRIC OBJECT PLACEMENT
+// =============================================================
+
+void Viewport::placeSelectedObject(
+    slicer::scene::Placement action
+)
+{
+    if (
+        !isObjectSelected() ||
+        !m_model ||
+        !m_object ||
+        !m_renderer
+    )
+    {
+        throw std::logic_error(
+            "No selected renderable object is available."
+        );
+    }
+
+    // Finish any previous graphical manipulation before
+    // applying an independent placement operation.
+    endObjectDrag();
+
+    // Compute the complete candidate without modifying
+    // the currently validated object state.
+    const auto candidate =
+        slicer::scene::makePlacementPose(
+            m_model->imported.mesh,
+            m_object->transform(),
+            action
+        );
+
+    const auto current =
+        m_object->transform().pose();
+
+    // Placement operations are idempotent.
+    // Avoid rebuilding matrices and cached bounds when
+    // the requested alignment is already satisfied.
+    if (
+        candidate.translation.x ==
+            current.translation.x &&
+        candidate.translation.y ==
+            current.translation.y &&
+        candidate.translation.z ==
+            current.translation.z
+    )
+    {
+        return;
+    }
+
+    // Reuse the existing transactional transformation
+    // pipeline, including camera validation, world-space
+    // bounds updates and graphical synchronization.
+    setObjectPose(candidate);
+}
+
+// =============================================================
 // OBJECT SELECTION
 // =============================================================
 

@@ -195,6 +195,76 @@ TransformPanel::TransformPanel(
 
     controlsLayout->addLayout(buttons);
 
+    // =========================================================
+    // GEOMETRIC PLACEMENT CONTROLS
+    // =========================================================
+
+    auto* placementGroup = new QGroupBox(
+        QStringLiteral("Placement"),
+        m_controls
+    );
+
+    auto* placementLayout =
+        new QVBoxLayout(placementGroup);
+
+    placementLayout->setContentsMargins(
+        10, 12, 10, 10
+    );
+
+    placementLayout->setSpacing(8);
+
+    // Horizontal centering preserves the current height.
+    auto* centerXYButton = new QPushButton(
+        QStringLiteral("Center XY"),
+        placementGroup
+    );
+
+    centerXYButton->setObjectName(
+        QStringLiteral("CenterXYButton")
+    );
+
+    centerXYButton->setToolTip(
+        QStringLiteral(
+            "Center the transformed object on the XY plane "
+            "while preserving its current height."
+        )
+    );
+
+    centerXYButton->setAccessibleName(
+        QStringLiteral(
+            "Center object horizontally"
+        )
+    );
+
+    // Vertical placement preserves horizontal coordinates.
+    auto* dropToBedButton = new QPushButton(
+        QStringLiteral("Drop to Bed"),
+        placementGroup
+    );
+
+    dropToBedButton->setObjectName(
+        QStringLiteral("DropToBedButton")
+    );
+
+    dropToBedButton->setToolTip(
+        QStringLiteral(
+            "Place the lowest point of the transformed "
+            "object on the printing plane at Z = 0."
+        )
+    );
+
+    dropToBedButton->setAccessibleName(
+        QStringLiteral(
+            "Place object on the printing plane"
+        )
+    );
+
+    placementLayout->addWidget(centerXYButton);
+
+    placementLayout->addWidget(dropToBedButton);
+
+    controlsLayout->addWidget(placementGroup);
+
     layout->addWidget(m_controls);
 
     m_status = new QLabel(content);
@@ -206,6 +276,140 @@ TransformPanel::TransformPanel(
     layout->addStretch();
 
     setWidget(content);
+
+    // =========================================================
+    // GEOMETRIC PLACEMENT ACTIONS
+    // =========================================================
+
+    /**
+     * Execute placement operations through the viewport
+     * without exposing mutable mesh or transformation data
+     * to the numerical control panel.
+     */
+    const auto applyPlacement =
+        [this](slicer::scene::Placement action)
+    {
+        if (
+            !m_viewport ||
+            !m_viewport->isObjectSelected()
+        )
+        {
+            refresh();
+
+            return;
+        }
+
+        // Prevent pending numerical edits from being
+        // silently discarded by a placement operation.
+        const auto hasPendingEdits =
+            [](const auto& fields)
+        {
+            for (const auto* field : fields)
+            {
+                if (field && field->isModified())
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        };
+
+        if (
+            hasPendingEdits(m_translation) ||
+            hasPendingEdits(m_rotation)
+        )
+        {
+            m_status->setText(
+                QStringLiteral(
+                    "Apply pending numerical changes "
+                    "before positioning the object."
+                )
+            );
+
+            return;
+        }
+
+        try
+        {
+            m_viewport->placeSelectedObject(action);
+
+            // A no-op placement may not emit a transformation
+            // signal. Explicitly report successful completion
+            // in both changed and unchanged states.
+            switch (action)
+            {
+                case slicer::scene::Placement::CenterXY:
+                {
+                    m_status->setText(
+                        QStringLiteral(
+                            "Object centered on the XY plane."
+                        )
+                    );
+
+                    break;
+                }
+
+                case slicer::scene::Placement::DropToBed:
+                {
+                    m_status->setText(
+                        QStringLiteral(
+                            "Object placed on the printing plane."
+                        )
+                    );
+
+                    break;
+                }
+
+                default:
+                {
+                    break;
+                }
+            }
+
+            // Restore keyboard manipulation immediately
+            // after completing the placement operation.
+            m_viewport->setFocus(
+                Qt::OtherFocusReason
+            );
+        }
+        catch (const std::exception& error)
+        {
+            // The previous validated transformation remains
+            // active whenever placement validation fails.
+            m_status->setText(
+                QStringLiteral(
+                    "Placement failed: %1"
+                ).arg(
+                    QString::fromUtf8(error.what())
+                )
+            );
+        }
+    };
+
+    connect(
+        centerXYButton,
+        &QPushButton::clicked,
+        this,
+        [applyPlacement]()
+        {
+            applyPlacement(
+                slicer::scene::Placement::CenterXY
+            );
+        }
+    );
+
+    connect(
+        dropToBedButton,
+        &QPushButton::clicked,
+        this,
+        [applyPlacement]()
+        {
+            applyPlacement(
+                slicer::scene::Placement::DropToBed
+            );
+        }
+    );
 
     // =========================================================
     // SIGNAL CONNECTIONS
