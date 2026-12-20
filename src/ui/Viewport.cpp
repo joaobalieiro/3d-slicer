@@ -51,6 +51,10 @@ Viewport::Viewport(QWidget* parent)
     // and through normal keyboard focus navigation.
     setFocusPolicy(Qt::StrongFocus);
 
+    // Receive cursor movement events even when no mouse
+    // button is pressed, enabling gizmo hover feedback.
+    setMouseTracking(true);
+
     // Create the graphical overlay independently of the
     // OpenGL context and imported mesh resources.
     m_transformGizmo = new TransformGizmo(this);
@@ -246,8 +250,183 @@ void Viewport::selectObjectAt(const QPointF& position)
 // MOUSE INPUT DISPATCH
 // =============================================================
 
+// =============================================================
+// AXIAL TRANSLATION INITIALIZATION
+// =============================================================
+
+bool Viewport::beginAxisDrag(const QPointF& position)
+{
+    if (
+        !m_transformGizmo ||
+        !isObjectSelected() ||
+        !m_renderer ||
+        !m_functionsReady
+    )
+    {
+        return false;
+    }
+
+    // Synchronize before picking so the interaction uses
+    // the latest committed transformation even when a
+    // scheduled repaint has not yet occurred.
+    m_transformGizmo->synchronize(
+        m_camera,
+        &m_object->transform()
+    );
+
+    const auto axis =
+        m_transformGizmo->pickTranslationAxis(
+            position
+        );
+
+    if (!axis)
+    {
+        return false;
+    }
+
+    // Capture the original translation once.
+    // Subsequent movement is always evaluated relative
+    // to this initial state.
+    ObjectDrag candidate{};
+
+    candidate.press = position;
+
+    candidate.translation =
+        m_object->transform().pose().translation;
+
+    candidate.axis = axis;
+
+    m_drag = candidate;
+
+    m_transformGizmo->setHighlightedAxis(
+        axis->axis
+    );
+
+    return true;
+}
+
+// =============================================================
+// CONSTRAINED WORLD-AXIS TRANSLATION
+// =============================================================
+
+void Viewport::dragAlongAxis(const QPointF& position)
+{
+    if (
+        !m_drag ||
+        !m_drag->axis ||
+        !isObjectSelected()
+    )
+    {
+        return;
+    }
+
+    const auto& drag = *m_drag;
+
+    const auto& axis = *drag.axis;
+
+    const QPointF delta =
+        position - drag.press;
+
+    const auto displacement =
+        axis.displacementMm(delta);
+
+    if (!displacement)
+    {
+        return;
+    }
+
+    // Start from the original world translation.
+    // Only the selected coordinate may change.
+    auto translation = drag.translation;
+
+    switch (axis.axis)
+    {
+        case 0:
+            translation.x += *displacement;
+            break;
+
+        case 1:
+            translation.y += *displacement;
+            break;
+
+        case 2:
+            translation.z += *displacement;
+            break;
+
+        default:
+            return;
+    }
+
+    if (
+        !std::isfinite(translation.x) ||
+        !std::isfinite(translation.y) ||
+        !std::isfinite(translation.z)
+    )
+    {
+        return;
+    }
+
+    auto pose = m_object->transform().pose();
+
+    // Avoid redundant object bounds calculations,
+    // matrix validation and graphical updates.
+    if (
+        pose.translation.x == translation.x &&
+        pose.translation.y == translation.y &&
+        pose.translation.z == translation.z
+    )
+    {
+        return;
+    }
+
+    pose.translation = translation;
+
+    // Reuse the existing transactional transformation
+    // pipeline, including numerical panel synchronization.
+    setObjectPose(pose);
+}
+
+// =============================================================
+// OBJECT INTERACTION FINALIZATION
+// =============================================================
+
+void Viewport::endObjectDrag()
+{
+    m_drag.reset();
+
+    if (m_transformGizmo)
+    {
+        m_transformGizmo->setHighlightedAxis(
+            std::nullopt
+        );
+    }
+}
+
+// =============================================================
+// INTERACTION EVENT MANAGEMENT
+// =============================================================
+
 bool Viewport::event(QEvent* event)
 {
+    // Clear passive hover feedback when the cursor
+    // leaves the viewport or keyboard focus is lost.
+    //
+    // An active drag keeps its axis highlighted until
+    // the interaction is completed or interrupted.
+    if (
+        !m_drag &&
+        m_transformGizmo &&
+        (
+            event->type() == QEvent::Leave ||
+            event->type() == QEvent::FocusOut
+        )
+    )
+    {
+        m_transformGizmo->setHighlightedAxis(
+            std::nullopt
+        );
+    }
+
     if (m_drag)
     {
         // Invalidate the current drag before processing
@@ -264,7 +443,7 @@ bool Viewport::event(QEvent* event)
             case QEvent::Resize:
             case QEvent::Wheel:
             case QEvent::KeyPress:
-                m_drag.reset();
+                endObjectDrag();
                 break;
 
             default:
@@ -287,6 +466,20 @@ void Viewport::mousePressEvent(QMouseEvent* event)
     {
         setFocus(Qt::MouseFocusReason);
 
+        // Graphical manipulators take priority over
+        // the underlying mesh geometry.
+        //
+        // A visible arrow may extend beyond the projected
+        // silhouette of the selected object.
+        if (beginAxisDrag(event->position()))
+        {
+            event->accept();
+
+            return;
+        }
+
+        // Preserve the existing mesh selection and
+        // unrestricted planar translation behavior.
         selectObjectAt(event->position());
 
         event->accept();
@@ -449,7 +642,7 @@ void Viewport::replaceModel(
     // the candidate mesh and its internal containers.
     // Discard interaction state associated with the
     // previous object before committing its replacement.
-    m_drag.reset();
+    endObjectDrag();
 
     m_object = std::move(candidateObject);
 
@@ -935,6 +1128,17 @@ void Viewport::dragObjectTo(const QPointF& position)
     try
     {
         // =====================================================
+        // CONSTRAINED AXIAL TRANSLATION
+        // =====================================================
+
+        if (drag.axis)
+        {
+            dragAlongAxis(position);
+
+            return;
+        }
+
+        // =====================================================
         // SCREEN-TO-WORLD UNPROJECTION
         // =====================================================
 
@@ -1035,7 +1239,7 @@ void Viewport::dragObjectTo(const QPointF& position)
     {
         // Terminate invalid interactions without replacing
         // the last successfully validated transformation.
-        m_drag.reset();
+        endObjectDrag();
 
         qWarning() << "Object drag rejected:"
                    << error.what();
@@ -1050,6 +1254,43 @@ void Viewport::mouseMoveEvent(
     QMouseEvent* event
 )
 {
+    // =========================================================
+    // PASSIVE TRANSLATION AXIS HOVER
+    // =========================================================
+
+    if (
+        !m_drag &&
+        m_transformGizmo &&
+        event->buttons() == Qt::NoButton
+    )
+    {
+        if (isObjectSelected())
+        {
+            m_transformGizmo->updateHover(
+                event->position()
+            );
+        }
+        else
+        {
+            m_transformGizmo->setHighlightedAxis(
+                std::nullopt
+            );
+        }
+    }
+
+    // Camera navigation must not retain an unrelated
+    // translation-axis hover highlight.
+    if (
+        !m_drag &&
+        m_transformGizmo &&
+        event->buttons() != Qt::NoButton
+    )
+    {
+        m_transformGizmo->setHighlightedAxis(
+            std::nullopt
+        );
+    }
+
     // Reserve isolated left-button dragging for object
     // translation, preserving existing camera controls.
     if (
@@ -1179,7 +1420,7 @@ void Viewport::mouseReleaseEvent(
         {
             dragObjectTo(event->position());
 
-            m_drag.reset();
+            endObjectDrag();
         }
 
         event->accept();

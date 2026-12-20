@@ -12,10 +12,10 @@
 #include "geometry/MeshGeometry.hpp"
 #include "io/ImportedModel.hpp"
 #include "scene/ObjectState.hpp"
+#include "TransformGizmo.hpp"
 
 class Renderer;
 class ReferenceRenderer;
-class TransformGizmo;
 class QMouseEvent;
 class QWheelEvent;
 class QKeyEvent;
@@ -345,6 +345,11 @@ private:
         slicer::math::Matrix4 projection;
 
         bool active = false;
+
+        // An engaged axis constrains translation to one
+        // world direction. Otherwise, planar XY dragging
+        // remains active.
+        std::optional<TransformGizmo::AxisDrag> axis{};
     };
 
     // A disengaged optional represents an idle interaction.
@@ -369,6 +374,34 @@ private:
      * No additional mesh intersection search is required.
      */
     void dragObjectTo(const QPointF& position);
+
+    /**
+     * @brief Attempts to initialize an axial translation.
+     *
+     * @param position Initial cursor position.
+     * @return True when a visible arrow was selected.
+     *
+     * Gizmo picking takes priority over mesh picking.
+     */
+    bool beginAxisDrag(const QPointF& position);
+
+    /**
+     * @brief Applies a world-axis translation.
+     *
+     * @param position Current cursor position.
+     *
+     * Preserves the original orientation, scale and
+     * translation components of the unconstrained axes.
+     */
+    void dragAlongAxis(const QPointF& position);
+
+    /**
+     * @brief Releases temporary object interaction state.
+     *
+     * Preserves the last validated transformation and
+     * clears the highlighted translation axis.
+     */
+    void endObjectDrag();
 
     /**
      * @brief Handles interruptions of an object drag.

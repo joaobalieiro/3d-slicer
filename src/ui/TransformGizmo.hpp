@@ -10,6 +10,7 @@
 #include <QString>
 #include <QWidget>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -37,6 +38,86 @@
 class TransformGizmo final : public QWidget
 {
 public:
+    /**
+     * @brief Immutable projection parameters captured
+     *        at the beginning of an axial translation.
+     *
+     * The drag remains independent of subsequent graphical
+     * updates and changes to the selected object's position.
+     *
+     * No mesh data or persistent object references are stored.
+     */
+    struct AxisDrag
+    {
+        // World axis index: X = 0, Y = 1, Z = 2.
+        std::size_t axis = 0;
+
+        // Normalized projected direction in logical pixels.
+        QPointF direction;
+
+        // Original positive camera-space pivot depth.
+        double depth = 0.0;
+
+        // Camera-space Z component of the world axis.
+        double axisDepth = 0.0;
+
+        // Perspective-adjusted displacement coefficient.
+        double gain = 0.0;
+
+        /**
+         * @brief Converts cursor displacement into a signed
+         *        world-space translation in millimeters.
+         *
+         * @param delta Cursor displacement from mouse press.
+         *
+         * @return Signed translation along the selected axis,
+         *         or std::nullopt for unstable projections.
+         *
+         * The original projection is retained throughout
+         * the drag to avoid cumulative numerical drift.
+         *
+         * Time complexity: O(1).
+         * Auxiliary space complexity: O(1).
+         */
+        [[nodiscard]]
+        std::optional<double> displacementMm(
+            const QPointF& delta
+        ) const noexcept
+        {
+            const double projected =
+                QPointF::dotProduct(
+                    delta,
+                    direction
+                );
+
+            const double denominator =
+                gain + projected * axisDepth;
+
+            // Prevent crossing the projected vanishing
+            // point or approaching a singular solution.
+            if (
+                !std::isfinite(projected) ||
+                !std::isfinite(denominator) ||
+                gain <= 0.0 ||
+                denominator <=
+                    gain * MIN_PROJECTION_RATIO
+            )
+            {
+                return std::nullopt;
+            }
+
+            const double displacement =
+                depth * projected / denominator;
+
+            if (!std::isfinite(displacement))
+            {
+                return std::nullopt;
+            }
+
+            return displacement;
+        }
+    };
+
     /**
      * @brief Constructs a transparent graphical overlay.
      *
@@ -144,6 +225,8 @@ public:
 
             candidate.focal = focal;
 
+            candidate.depth = depth;
+
             candidate.center = QPointF(
                 0.5 * width(),
                 0.5 * height()
@@ -178,6 +261,220 @@ public:
         catch (const std::exception&)
         {
             clearFrame();
+        }
+    }
+
+    // =========================================================
+    // TRANSLATION AXIS PICKING
+    // =========================================================
+
+    /**
+     * @brief Finds the closest visible translation axis.
+     *
+     * @param position Cursor position in logical pixels.
+     *
+     * @return Projection parameters for the selected axis,
+     *         or std::nullopt when no axis is sufficiently
+     *         close to the cursor.
+     *
+     * Uses the same projected endpoints as the graphical
+     * representation, preserving consistency between
+     * rendering and interaction.
+     *
+     * The central pivot region remains available for
+     * unrestricted planar translation.
+     *
+     * Time complexity: O(1).
+     * Auxiliary space complexity: O(1).
+     */
+    [[nodiscard]]
+    std::optional<AxisDrag> pickTranslationAxis(
+        const QPointF& position
+    ) const
+    {
+        if (!m_frame)
+        {
+            return std::nullopt;
+        }
+
+        const auto& frame = *m_frame;
+
+        const QPointF origin = frame.origin();
+
+        const QPointF relative =
+            position - origin;
+
+        const double pivotDistance =
+            std::hypot(
+                relative.x(),
+                relative.y()
+            );
+
+        if (
+            !std::isfinite(pivotDistance) ||
+            pivotDistance < PIVOT_EXCLUSION_RADIUS
+        )
+        {
+            return std::nullopt;
+        }
+
+        std::optional<AxisDrag> result;
+
+        double closestDistance = AXIS_PICK_RADIUS;
+
+        for (std::size_t axis = 0; axis < 3; ++axis)
+        {
+            // Reuse the exact graphical projection.
+            const QPointF endpoint = frame.project(
+                axisVector(axis, AXIS_LENGTH)
+            );
+
+            const QPointF segment =
+                endpoint - origin;
+
+            const double length =
+                std::hypot(
+                    segment.x(),
+                    segment.y()
+                );
+
+            // An invisible axis must not remain selectable.
+            if (
+                !std::isfinite(length) ||
+                length < MIN_AXIS_LENGTH
+            )
+            {
+                continue;
+            }
+
+            const QPointF direction =
+                segment / length;
+
+            const double projection =
+                QPointF::dotProduct(
+                    relative,
+                    direction
+                );
+
+            // Restrict the closest point to the visible
+            // segment instead of its infinite extension.
+            const double along = std::clamp(
+                projection,
+                0.0,
+                length
+            );
+
+            const QPointF closestPoint =
+                origin + direction * along;
+
+            const QPointF difference =
+                position - closestPoint;
+
+            const double distance =
+                std::hypot(
+                    difference.x(),
+                    difference.y()
+                );
+
+            if (
+                !std::isfinite(distance) ||
+                distance > closestDistance
+            )
+            {
+                continue;
+            }
+
+            // =================================================
+            // INVERSE PERSPECTIVE PARAMETERS
+            // =================================================
+
+            const auto cameraAxis =
+                slicer::math::transformDirection(
+                    frame.view,
+                    axisVector(axis, 1.0)
+                );
+
+            const double horizontal =
+                frame.focal * cameraAxis.x +
+                frame.offset.x() * cameraAxis.z;
+
+            const double vertical =
+                -frame.focal * cameraAxis.y +
+                frame.offset.y() * cameraAxis.z;
+
+            const double projectedMagnitude =
+                std::hypot(
+                    horizontal,
+                    vertical
+                );
+
+            // Account for the position at which the arrow
+            // was grabbed, including perspective variation.
+            const double gain =
+                projectedMagnitude +
+                along * cameraAxis.z;
+
+            if (
+                !std::isfinite(gain) ||
+                gain <= 0.0
+            )
+            {
+                continue;
+            }
+
+            closestDistance = distance;
+
+            result = AxisDrag{
+                axis,
+                direction,
+                frame.depth,
+                cameraAxis.z,
+                gain
+            };
+        }
+
+        return result;
+    }
+
+    /**
+     * @brief Updates the graphical axis highlight.
+     *
+     * @param axis Highlighted world axis or std::nullopt.
+     *
+     * Avoids unnecessary repaint requests when the
+     * highlighted axis remains unchanged.
+     */
+    void setHighlightedAxis(
+        std::optional<std::size_t> axis
+    )
+    {
+        if (m_highlightedAxis == axis)
+        {
+            return;
+        }
+
+        m_highlightedAxis = axis;
+
+        update();
+    }
+
+    /**
+     * @brief Updates hover feedback from cursor coordinates.
+     *
+     * @param position Cursor position in logical pixels.
+     */
+    void updateHover(const QPointF& position)
+    {
+        const auto hit =
+            pickTranslationAxis(position);
+
+        if (hit)
+        {
+            setHighlightedAxis(hit->axis);
+        }
+        else
+        {
+            setHighlightedAxis(std::nullopt);
         }
     }
 
@@ -264,6 +561,18 @@ private:
 
     static constexpr double MIN_AXIS_LENGTH = 18.0;
 
+    // Maximum cursor distance from the projected axis
+    // segment, expressed in logical pixels.
+    static constexpr double AXIS_PICK_RADIUS = 7.0;
+
+    // Reserve the central pivot region for unrestricted
+    // planar object manipulation.
+    static constexpr double PIVOT_EXCLUSION_RADIUS = 9.0;
+
+    // Reject unstable inverse perspective calculations
+    // near the vanishing point of a projected axis.
+    static constexpr double MIN_PROJECTION_RATIO = 0.05;
+
     static constexpr double MIN_DEPTH = 1.0e-9;
 
     static constexpr int RING_SEGMENTS = 96;
@@ -288,6 +597,10 @@ private:
 
         double focal = 0.0;
 
+        // Positive camera-space distance to the world pivot.
+        // Required to convert screen displacement into mm.
+        double depth = 0.0;
+
         /**
          * @brief Returns the projected world-space pivot.
          */
@@ -305,6 +618,7 @@ private:
                 center == other.center &&
                 offset == other.offset &&
                 focal == other.focal &&
+                depth == other.depth &&
                 view.elements() == other.view.elements();
         }
 
@@ -391,11 +705,11 @@ private:
      * Nearly collapsed axes are omitted to prevent unstable
      * arrowhead orientation and overlapping labels.
      */
-    static void drawTranslationAxis(
+    void drawTranslationAxis(
         QPainter& painter,
         const Frame& frame,
         std::size_t axis
-    )
+    ) const
     {
         const QPointF start = frame.origin();
 
@@ -428,7 +742,14 @@ private:
         const QPointF base =
             end - direction * ARROW_LENGTH;
 
-        const QColor color = axisColor(axis);
+        // Highlight the active translation axis without
+        // modifying the conventional rotation ring colors.
+        const bool highlighted =
+            m_highlightedAxis == axis;
+
+        const QColor color = highlighted
+            ? QColor(255, 220, 45)
+            : axisColor(axis);
 
         painter.save();
 
@@ -436,7 +757,7 @@ private:
         painter.setPen(
             QPen(
                 QColor(20, 20, 20, 190),
-                5.0,
+                highlighted ? 7.0 : 5.0,
                 Qt::SolidLine,
                 Qt::RoundCap
             )
@@ -447,7 +768,7 @@ private:
         painter.setPen(
             QPen(
                 color,
-                3.0,
+                highlighted ? 5.0 : 3.0,
                 Qt::SolidLine,
                 Qt::RoundCap
             )
@@ -604,13 +925,19 @@ private:
      */
     void clearFrame()
     {
-        if (m_frame)
+        if (m_frame || m_highlightedAxis)
         {
             m_frame.reset();
+
+            m_highlightedAxis.reset();
 
             update();
         }
     }
 
+    // Cached projection of the selected object's gizmo.
     std::optional<Frame> m_frame;
+
+    // Axis currently hovered or actively manipulated.
+    std::optional<std::size_t> m_highlightedAxis;
 };
