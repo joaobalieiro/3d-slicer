@@ -505,6 +505,21 @@ private:
     void endObjectDrag();
 
     /**
+     * @brief Cancels an active object manipulation.
+     *
+     * Restores the last committed transformation without
+     * creating a new history entry or discarding the
+     * currently available redo branch.
+     *
+     * Applies to planar translation, constrained translation
+     * and world-axis rotation.
+     *
+     * If restoration fails numerical validation, the last
+     * valid preview is preserved as an undoable operation.
+     */
+    void cancelObjectDrag();
+
+    /**
      * @brief Handles interruptions of an object drag.
      *
      * @param event Incoming Qt event.

@@ -526,6 +526,26 @@ void Viewport::dragAroundAxis(
 
     const auto& rotation = *drag.rotation;
 
+    // =========================================================
+    // ROTATION TRAJECTORY VALIDATION
+    // =========================================================
+
+    // Angular orientation becomes undefined at the projected
+    // pivot. A trajectory crossing this region could otherwise
+    // generate an unintended rotation close to 180 degrees.
+    //
+    // Finish the interaction at the last valid orientation.
+    if (rotation.crossesPivot(position))
+    {
+        endObjectDrag();
+
+        return;
+    }
+
+    // Preserve the latest valid cursor sample independently
+    // of whether the resulting angle changes.
+    m_drag->rotation->lastPosition = position;
+
     const auto displacement =
         rotation.displacementRadians(position);
 
@@ -583,22 +603,47 @@ void Viewport::dragAroundAxis(
             fullTurn
         );
 
-    const auto deltaRotation =
-        slicer::math::Quaternion::fromAxisAngle(
-            axis,
-            reducedAngle
-        );
-
     auto pose = m_object->transform().pose();
 
-    // Left multiplication applies the rotation in world
-    // coordinates, independently of the current local axes.
+    // =========================================================
+    // EXACT ORIENTATION RESTORATION
+    // =========================================================
+
+    // Mouse-generated angular tolerance in radians.
     //
-    // Reconstruct from the original orientation rather
-    // than repeatedly rotating the previous frame.
-    pose.rotation = deltaRotation.compose(
-        drag.initialRotation
-    );
+    // Restricted to graphical manipulation so deliberately
+    // small numerical edits retain their original precision.
+    constexpr double RETURN_TOLERANCE = 1.0e-12;
+
+    if (
+        std::abs(reducedAngle) <= RETURN_TOLERANCE
+    )
+    {
+        // Preserve the exact original quaternion after
+        // returning to the initial angular position or
+        // completing an integer number of revolutions.
+        //
+        // Avoid unnecessary quaternion normalization and
+        // insignificant floating-point history entries.
+        pose.rotation = drag.initialRotation;
+    }
+    else
+    {
+        const auto deltaRotation =
+            slicer::math::Quaternion::fromAxisAngle(
+                axis,
+                reducedAngle
+            );
+
+        // Left multiplication applies the rotation in
+        // world coordinates independently of local axes.
+        //
+        // Reconstruct from the initial orientation to
+        // prevent cumulative quaternion drift.
+        pose.rotation = deltaRotation.compose(
+            drag.initialRotation
+        );
+    }
 
     // Preserve the original translation, scale and pivot.
     // The existing transformation pipeline validates the
@@ -649,11 +694,94 @@ void Viewport::endObjectDrag()
 }
 
 // =============================================================
+// OBJECT INTERACTION CANCELLATION
+// =============================================================
+
+void Viewport::cancelObjectDrag()
+{
+    if (!m_drag || !m_drag->active)
+    {
+        endObjectDrag();
+
+        return;
+    }
+
+    try
+    {
+        // Restore the last committed transformation through
+        // the existing transactional validation pipeline.
+        //
+        // Direct installation preserves the history cursor
+        // and any currently available redo operations.
+        installPose(
+            m_history.current()
+        );
+    }
+    catch (const std::exception& error)
+    {
+        // If restoration fails, preserve the last validated
+        // preview as a regular undoable transformation.
+        endObjectDrag();
+
+        qWarning()
+            << "Drag cancellation failed:"
+            << error.what();
+
+        return;
+    }
+
+    // Prevent endObjectDrag() from recording the restored
+    // transformation as a new user operation.
+    m_drag->active = false;
+
+    endObjectDrag();
+
+    // Synchronize numerical controls and graphical feedback
+    // after completing the restoration.
+    emit transformStateChanged();
+
+    update();
+}
+
+// =============================================================
 // INTERACTION EVENT MANAGEMENT
 // =============================================================
 
 bool Viewport::event(QEvent* event)
 {
+    // =========================================================
+    // EXPLICIT INTERACTION CANCELLATION
+    // =========================================================
+
+    // Process Escape before ordinary keyboard interruptions.
+    //
+    // The generic interruption handler commits the current
+    // preview, whereas an explicit cancellation must recover
+    // the previously committed transformation.
+    if (
+        m_drag &&
+        event->type() == QEvent::KeyPress
+    )
+    {
+        auto* keyEvent =
+            static_cast<QKeyEvent*>(event);
+
+        if (
+            keyEvent->key() == Qt::Key_Escape &&
+            keyEvent->modifiers() == Qt::NoModifier
+        )
+        {
+            if (!keyEvent->isAutoRepeat())
+            {
+                cancelObjectDrag();
+            }
+
+            keyEvent->accept();
+
+            return true;
+        }
+    }
+
     // Clear passive hover feedback when the cursor
     // leaves the viewport or keyboard focus is lost.
     //
@@ -1382,6 +1510,44 @@ void Viewport::dragObjectTo(const QPointF& position)
 
     try
     {
+        // =====================================================
+        // EXACT TRANSLATION RESTORATION
+        // =====================================================
+
+        // Returning the cursor to the original press position
+        // must restore the original translation exactly.
+        //
+        // Avoid reconstructing the same coordinates through
+        // repeated projection and intersection calculations.
+        //
+        // Rotation retains its independent angular tracking
+        // to support multiple complete revolutions.
+        if (
+            !drag.rotation &&
+            position.x() == drag.press.x() &&
+            position.y() == drag.press.y()
+        )
+        {
+            const auto current =
+                m_object->transform().pose();
+
+            if (
+                current.translation.x != drag.translation.x ||
+                current.translation.y != drag.translation.y ||
+                current.translation.z != drag.translation.z
+            )
+            {
+                auto restored = current;
+
+                restored.translation =
+                    drag.translation;
+
+                setObjectPose(restored);
+            }
+
+            return;
+        }
+
         // =====================================================
         // CONSTRAINED AXIAL TRANSLATION
         // =====================================================

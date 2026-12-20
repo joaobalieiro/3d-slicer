@@ -146,6 +146,79 @@ public:
         // Continuous angular displacement from mouse press.
         double accumulatedAngle = 0.0;
 
+        // Previous cursor sample in logical viewport coordinates.
+        QPointF lastPosition;
+
+        /**
+         * @brief Detects cursor trajectories passing through
+         *        the unstable center of a rotation ring.
+         *
+         * @param next Candidate cursor position.
+         *
+         * @return True when the cursor trajectory intersects
+         *         the protected region around the pivot.
+         *
+         * Evaluates the complete segment between consecutive
+         * cursor samples. This also detects fast movements
+         * that would otherwise skip the central region.
+         *
+         * Rejecting these trajectories prevents abrupt
+         * angular changes close to half a revolution.
+         *
+         * Time complexity: O(1).
+         * Auxiliary space complexity: O(1).
+         */
+        [[nodiscard]]
+        bool crossesPivot(
+            const QPointF& next
+        ) const noexcept
+        {
+            const QPointF step =
+                next - lastPosition;
+
+            const QPointF offset =
+                origin - lastPosition;
+
+            const double length2 =
+                QPointF::dotProduct(
+                    step,
+                    step
+                );
+
+            if (!std::isfinite(length2))
+            {
+                return true;
+            }
+
+            // Project the pivot onto the cursor segment.
+            // Clamp the parameter to the sampled interval.
+            const double t = length2 > 0.0
+                ? std::clamp(
+                    QPointF::dotProduct(
+                        offset,
+                        step
+                    ) / length2,
+                    0.0,
+                    1.0
+                )
+                : 0.0;
+
+            const QPointF nearest =
+                offset - step * t;
+
+            const double distance2 =
+                QPointF::dotProduct(
+                    nearest,
+                    nearest
+                );
+
+            return
+                !std::isfinite(distance2) ||
+                distance2 <=
+                    MIN_ROTATION_RADIUS *
+                    MIN_ROTATION_RADIUS;
+        }
+
         /**
          * @brief Reconstructs the angular coordinate of
          *        a cursor position in the rotation plane.
@@ -728,6 +801,10 @@ public:
                 candidate.initialAngle = *initialAngle;
 
                 candidate.accumulatedAngle = 0.0;
+
+                // Initialize trajectory validation from
+                // the original mouse press position.
+                candidate.lastPosition = position;
 
                 result = candidate;
 

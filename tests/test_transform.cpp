@@ -251,7 +251,29 @@ int main()
             // IDENTICAL TRANSFORMATIONS
             // =================================================
 
-            history.record(pose);
+            // =================================================
+            // INTERACTION PREVIEW ISOLATION
+            // =================================================
+
+            // A temporary graphical transformation must not
+            // alter the committed history state before the
+            // interaction is explicitly completed.
+            const auto snapshot =
+                history.current();
+
+            auto preview = snapshot;
+
+            preview.translation.x += 20.0;
+
+            record(
+                "Preview cannot modify committed history",
+                preview.translation.x == 25.0 &&
+                history.current().translation.x == 5.0
+            );
+
+            // Recommitting an unchanged snapshot must preserve
+            // the existing redo branch.
+            history.record(snapshot);
 
             record(
                 "No-op preserves redo",

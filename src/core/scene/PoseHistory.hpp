@@ -55,6 +55,28 @@ namespace slicer::scene
         }
 
         /**
+         * @brief Returns the last committed transformation.
+         *
+         * @return Independent copy of the current history pose.
+         *
+         * Intermediate graphical drag previews are excluded
+         * until their corresponding interaction is completed.
+         *
+         * Reading the current state does not move the history
+         * cursor or invalidate available redo operations.
+         *
+         * Time complexity: O(1).
+         * Auxiliary space complexity: O(1).
+         */
+        [[nodiscard]]
+        Pose current() const noexcept
+        {
+            return m_states[
+                (m_first + m_cursor) % CAPACITY
+            ];
+        }
+
+        /**
          * @brief Records a successfully validated pose.
          *
          * @param pose Current committed transformation.
