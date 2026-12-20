@@ -18,9 +18,30 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 # without Qt, including future automated testing pipelines.
 option(SLICER_BUILD_GUI "Build the graphical application" ON)
 
+# Expose BUILD_TESTING before selecting optional application services.
+include(CTest)
+
 add_subdirectory(src/core)
 add_subdirectory(src/io)
 add_subdirectory(src/render)
+
+# Import orchestration depends on both IO and CPU rendering data.
+# Keep this dependency out of the mathematical core and file readers.
+if(SLICER_BUILD_GUI OR BUILD_TESTING)
+    find_package(Threads REQUIRED)
+    add_library(slicer_import STATIC
+        src/app/ModelImport.hpp
+        src/app/ModelImport.cpp
+    )
+    target_include_directories(slicer_import PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_link_libraries(slicer_import PUBLIC
+        slicer_io
+        slicer_render_data
+        Threads::Threads
+    )
+endif()
 
 # Qt dependencies are restricted to graphical builds,
 # preserving the independence of the mathematical core.
@@ -40,6 +61,8 @@ if(SLICER_BUILD_GUI)
         src/ui/ModelInformationPanel.cpp
         src/ui/TransformPanel.hpp
         src/ui/TransformPanel.cpp
+        src/ui/GizmoDrag.hpp
+        src/ui/TransformGizmo.hpp
         src/ui/Viewport.hpp
         src/ui/Viewport.cpp
         src/render/Renderer.hpp
@@ -72,16 +95,13 @@ if(SLICER_BUILD_GUI)
         Qt6::Widgets
         Qt6::OpenGL
         Qt6::OpenGLWidgets
+        slicer_import
         slicer_core
         slicer_render_data
         slicer_io
     )
 
 endif()
-
-# CTest provides the BUILD_TESTING option, allowing tests
-# to be enabled independently of the graphical application.
-include(CTest)
 
 if(BUILD_TESTING)
     add_subdirectory(tests)

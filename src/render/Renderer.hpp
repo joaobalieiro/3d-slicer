@@ -5,7 +5,7 @@
 #include <QOpenGLVertexArrayObject>
 #include <QOpenGLFunctions_3_3_Core>
 
-#include "geometry/Mesh.hpp"
+#include "RenderMesh.hpp"
 #include "SceneMatrices.hpp"
 
 /**
@@ -24,21 +24,17 @@ public:
      * @brief Initializes resources for rendering a mesh.
      *
      * @param gl Initialized OpenGL 3.3 Core functions.
-     * @param mesh Source indexed triangular mesh.
+     * @param data Validated CPU attributes ready for immediate upload.
      *
      * @return True if initialization succeeds.
      *
-     * The source mesh is converted to expanded
-     * flat-shaded vertex attributes.
-     *
-     * Must be called only once per Renderer instance.
-     *
-     * Exceptions from CPU-side mesh preparation
-     * may propagate to the caller.
+     * Must be called only once per Renderer instance, with a current
+     * context. The CPU buffer remains owned by the caller and is never
+     * retained by this renderer.
      */
     bool initialize(
         QOpenGLFunctions_3_3_Core& gl,
-        const slicer::geometry::Mesh& mesh
+        const slicer::render::RenderMesh& data
     );
 
     /**
@@ -85,13 +81,13 @@ private:
      * Configures interleaved positions and face normals.
      *
      * @param gl Initialized OpenGL functions.
-     * @param mesh Source indexed triangular mesh.
+     * @param data Validated CPU attributes ready for immediate upload.
      *
      * @return True if the buffer and VAO are valid.
      */
     bool initializeBuffers(
         QOpenGLFunctions_3_3_Core& gl,
-        const slicer::geometry::Mesh& mesh
+        const slicer::render::RenderMesh& data
     );
 
     QOpenGLShaderProgram m_shaderProgram;

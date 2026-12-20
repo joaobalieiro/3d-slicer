@@ -911,13 +911,13 @@ QString Viewport::graphicsError() const
 }
 
 void Viewport::replaceModel(
-    std::unique_ptr<slicer::io::ImportedModel> candidate
+    std::unique_ptr<slicer::app::PreparedModel> candidate
 )
 {
-    if (!candidate)
+    if (!candidate || !candidate->model || !candidate->object)
     {
         throw std::invalid_argument(
-            "Cannot replace the scene with a null model."
+            "Cannot install an incomplete import result."
         );
     }
 
@@ -949,13 +949,9 @@ void Viewport::replaceModel(
     // preparation steps have completed successfully.
     auto candidateCamera = m_camera;
 
-    // Prepare the object state independently of the current
-    // scene, preserving the original imported geometry.
-    auto candidateObject =
-        std::make_unique<slicer::scene::ObjectState>(
-            candidate->imported.mesh,
-            candidate->bounds
-        );
+    // CPU geometry and surface membership were prepared on the worker.
+    // Moving this pointer leaves its borrowed mesh at the same address.
+    auto candidateObject = std::move(candidate->object);
 
     candidateCamera.fitToBounds(
         candidateObject->worldBounds(),
@@ -1002,7 +998,7 @@ void Viewport::replaceModel(
 
     if (!candidateRenderer->initialize(
             *m_gl,
-            candidate->imported.mesh))
+            candidate->upload))
     {
         throw std::runtime_error(
             "Unable to initialize the imported mesh renderer. "
@@ -1033,7 +1029,7 @@ void Viewport::replaceModel(
 
     m_object = std::move(candidateObject);
 
-    m_model = std::move(candidate);
+    m_model = std::move(candidate->model);
 
     // Start a new transformation timeline only after
     // successful replacement of the imported model.
@@ -1237,7 +1233,7 @@ void Viewport::initializeGL()
 
         if (!renderer->initialize(
                 *m_gl,
-                m_model->imported.mesh))
+                slicer::app::prepareUpload(m_model->imported.mesh)))
         {
             m_graphicsError = QStringLiteral(
                 "Unable to restore the active model renderer. "

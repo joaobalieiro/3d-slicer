@@ -8,6 +8,7 @@
 #include <memory>
 #include <optional>
 
+#include "app/ModelImport.hpp"
 #include "camera/OrbitCamera.hpp"
 #include "geometry/MeshGeometry.hpp"
 #include "io/ImportedModel.hpp"
@@ -61,7 +62,7 @@ public:
     /**
      * @brief Replaces the active model transactionally.
      *
-     * @param candidate Independently loaded model whose
+     * @param candidate CPU-prepared model, state and graphics data whose
      *        ownership is transferred to the viewport.
      *
      * Prepares a candidate camera and renderer before
@@ -77,7 +78,7 @@ public:
      *
      * @pre Must be called on the graphical interface
      *      thread, outside an active rendering callback.
-     * @pre Candidate metadata must describe its mesh.
+     * @pre The model, state and buffer come from the same import task.
      *
      * @throws std::invalid_argument if candidate is null.
      * @throws std::runtime_error if graphical resources
@@ -87,7 +88,7 @@ public:
      * exceptions may propagate to the caller.
      */
     void replaceModel(
-        std::unique_ptr<slicer::io::ImportedModel> candidate
+        std::unique_ptr<slicer::app::PreparedModel> candidate
     );
 
     /**

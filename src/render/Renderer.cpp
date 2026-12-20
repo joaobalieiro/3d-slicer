@@ -7,7 +7,7 @@
 
 bool Renderer::initialize(
     QOpenGLFunctions_3_3_Core& gl,
-    const slicer::geometry::Mesh& mesh
+    const slicer::render::RenderMesh& data
 )
 {
     if (!initializeShaders())
@@ -15,7 +15,7 @@ bool Renderer::initialize(
         return false;
     }
 
-    if (!initializeBuffers(gl, mesh))
+    if (!initializeBuffers(gl, data))
     {
         return false;
     }
@@ -143,30 +143,16 @@ bool Renderer::initializeShaders()
 
 bool Renderer::initializeBuffers(
     QOpenGLFunctions_3_3_Core& gl,
-    const slicer::geometry::Mesh& mesh
+    const slicer::render::RenderMesh& data
 )
 {
     using slicer::render::RenderMesh;
-    using slicer::render::buildRenderMesh;
 
-    // Validate the technical limits of the OpenGL
-    // interfaces before allocating expanded attributes.
-    //
-    // QOpenGLBuffer::allocate accepts a signed int byte count.
-    // glDrawArrays accepts a GLsizei vertex count.
-    const RenderMesh data = buildRenderMesh(
-        mesh,
-        static_cast<std::size_t>(
-            std::numeric_limits<int>::max()
-        ),
-        static_cast<std::size_t>(
-            std::numeric_limits<GLsizei>::max()
-        )
-    );
-
-    if (data.vertexCount() == 0)
+    // Validate the layout before using a buffer supplied by another stage.
+    if (data.vertexCount() == 0 ||
+        data.attributes.size() % RenderMesh::componentsPerTriangle != 0)
     {
-        qCritical() << "Mesh has no renderable triangles.";
+        qCritical() << "Expected complete renderable triangles.";
         return false;
     }
 
@@ -284,12 +270,6 @@ bool Renderer::initializeBuffers(
 
     qInfo() << "VBO allocated:"
             << actualVertexBytes << "bytes";
-
-    qInfo() << "Source vertex count:"
-            << mesh.vertexCount();
-
-    qInfo() << "Source face count:"
-            << mesh.faceCount();
 
     qInfo() << "Render vertex count:"
             << m_vertexCount;

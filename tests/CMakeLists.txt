@@ -227,3 +227,18 @@ add_test(
     NAME imported_model_tests
     COMMAND imported_model_tests
 )
+
+# Exercise the worker and screen-space calculations even with GUI disabled.
+add_executable(model_import_tests
+    ImportTestSupport.hpp
+    test_model_import.cpp
+)
+target_link_libraries(model_import_tests PRIVATE slicer_import)
+add_test(NAME model_import_tests COMMAND model_import_tests)
+set_tests_properties(model_import_tests PROPERTIES TIMEOUT 60)
+
+add_executable(gizmo_drag_tests test_gizmo_drag.cpp)
+target_include_directories(gizmo_drag_tests PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src
+)
+add_test(NAME gizmo_drag_tests COMMAND gizmo_drag_tests)
