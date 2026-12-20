@@ -101,7 +101,7 @@ namespace slicer::geometry
     /**
      * @brief Represents an axis-aligned bounding box.
      *
-     * Bounds are expressed in local coordinates (mm).
+     * Both endpoints use the same coordinate frame and millimeters.
      *
      * @pre Both bounds must contain finite coordinates.
      * @pre Each minimum component must be less than
@@ -111,6 +111,24 @@ namespace slicer::geometry
     {
         math::Vector3 minimum;
         math::Vector3 maximum;
+
+        /**
+         * @brief Expands the box to include a point.
+         *
+         * @param point Position expressed in the same
+         *        coordinate frame as the bounding box (mm).
+         *
+         * @pre The existing bounds must be valid.
+         * @pre All point coordinates must be finite.
+         *
+         * Each component is updated independently,
+         * preserving the minimum and maximum coordinates
+         * of all previously included points.
+         *
+         * Time complexity: O(1).
+         * Auxiliary space complexity: O(1).
+         */
+        void include(const math::Vector3& point) noexcept;
 
         /**
          * @brief Computes the center of the bounding box.

@@ -8,6 +8,7 @@
 
 #include "render/RenderMesh.hpp"
 #include "render/GpuMatrix.hpp"
+#include "render/SceneMatrices.hpp"
 #include "geometry/MeshPrimitives.hpp"
 
 using slicer::geometry::Mesh;
@@ -607,6 +608,100 @@ int main()
             toGpuMatrix(matrix);
         })
     );
+
+    // =========================================================
+    // SCENE MATRIX REGRESSION TESTS
+    // =========================================================
+
+    {
+        const slicer::camera::OrbitCamera camera;
+
+        const auto bounds =
+            slicer::geometry::boundingBox(cube).value();
+
+        const auto emptyFrame =
+            slicer::render::prepareSceneMatrices(
+                camera,
+                1.0,
+                bounds,
+                nullptr
+            );
+
+        record(
+            "Empty scene preserves reference projection",
+            !emptyFrame.mesh &&
+            emptyFrame.projection.elements() ==
+                camera.projectionMatrix(1.0, bounds).elements()
+        );
+
+        slicer::scene::ObjectState object(cube, bounds);
+
+        auto pose = object.transform().pose();
+
+        pose.scale = {2, 3, 4};
+        pose.translation = {-450, 600, -400};
+
+        object.setPose(pose);
+
+        const auto frame =
+            slicer::render::prepareSceneMatrices(
+                camera,
+                1.0,
+                bounds,
+                &object
+            );
+
+        const auto expectedMvp = slicer::math::multiply(
+            frame.projection,
+            slicer::math::multiply(
+                frame.view,
+                object.transform().modelMatrix()
+            )
+        );
+
+        record(
+            "Moving the object extends clipping and updates the MVP",
+            frame.mesh &&
+            frame.projection(2, 2) >
+                emptyFrame.projection(2, 2) &&
+            frame.mesh->mvp == toGpuMatrix(expectedMvp)
+        );
+
+        // For diagonal scaling, the normal transformation
+        // divides each corresponding view basis column
+        // by its local scaling factor.
+        bool validNormal = frame.mesh.has_value();
+
+        for (
+            std::size_t row = 0;
+            row < 3 && validNormal;
+            ++row
+        )
+        {
+            for (
+                std::size_t column = 0;
+                column < 3;
+                ++column
+            )
+            {
+                const double expected =
+                    frame.view(row, column) /
+                    static_cast<double>(column + 2);
+
+                const double actual =
+                    frame.mesh->normal[3 * column + row];
+
+                validNormal =
+                    validNormal &&
+                    std::abs(actual - expected) < 1e-6;
+            }
+        }
+
+        record(
+            "View normals use reciprocal local scales",
+            validNormal
+        );
+    }
 
     // =========================================================
     // TEST SUMMARY

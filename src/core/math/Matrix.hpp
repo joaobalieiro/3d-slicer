@@ -102,6 +102,125 @@ namespace slicer::math
     );
 
     /**
+     * @brief Computes the transpose of a 4x4 matrix.
+     *
+     * Exchanges rows and columns while preserving
+     * column-major storage.
+     *
+     * @param matrix Input matrix.
+     * @return Transposed matrix.
+     *
+     * @throws std::invalid_argument if any input
+     *         coefficient is non-finite.
+     *
+     * Time complexity: O(16).
+     * Auxiliary space complexity: O(1).
+     */
+    Matrix4 transpose(const Matrix4& matrix);
+
+    /**
+     * @brief Computes the inverse of a 4x4 matrix.
+     *
+     * Uses Gauss-Jordan elimination with partial
+     * pivoting and double-precision arithmetic.
+     *
+     * Supports affine and projective transformations.
+     * The result is checked using scale-aware residuals
+     * for both matrix multiplication orders.
+     *
+     * @param matrix Input matrix.
+     * @return Numerically validated inverse matrix.
+     *
+     * @throws std::invalid_argument if any input
+     *         coefficient is non-finite.
+     * @throws std::domain_error if a zero pivot is
+     *         encountered or residual validation fails.
+     * @throws std::overflow_error if an intermediate
+     *         result is non-finite.
+     *
+     * No absolute geometric tolerance is imposed on
+     * pivot magnitudes.
+     *
+     * Successful residual validation does not guarantee
+     * accurate inversion of ill-conditioned matrices.
+     * Intermediate numerical limitations may prevent
+     * inversion of otherwise nonsingular matrices.
+     *
+     * General time complexity: O(n^3).
+     * General auxiliary space complexity: O(n^2).
+     * Matrix order is fixed at four.
+     */
+    Matrix4 inverse(const Matrix4& matrix);
+
+    /**
+     * @brief Transforms a three-dimensional point.
+     *
+     * Constructs a homogeneous vector with w = 1,
+     * applies the supplied matrix and performs
+     * homogeneous division.
+     *
+     * @param matrix Affine or projective transformation.
+     * @param point Input Cartesian point.
+     * @return Cartesian coordinates after transformation
+     *         and homogeneous division.
+     *
+     * Coordinate units depend on the transformation.
+     * Affine geometric transformations typically
+     * operate in millimeters. Perspective division
+     * may produce dimensionless NDC coordinates.
+     *
+     * @throws std::invalid_argument if any input
+     *         component or coefficient is non-finite.
+     * @throws std::domain_error if the resulting
+     *         homogeneous w component is zero.
+     * @throws std::overflow_error if an intermediate
+     *         or final result is non-finite.
+     *
+     * Negative nonzero w values are permitted.
+     * Visibility and clipping must be evaluated
+     * separately by the caller.
+     *
+     * Time complexity: O(1).
+     * Auxiliary space complexity: O(1).
+     */
+    Vector3 transformPoint(
+        const Matrix4& matrix,
+        const Vector3& point
+    );
+
+    /**
+     * @brief Transforms a three-dimensional direction.
+     *
+     * Constructs a homogeneous vector with w = 0,
+     * ensuring that translation does not affect
+     * the direction.
+     *
+     * @param matrix Affine transformation with
+     *        bottom row (0, 0, 0, 1).
+     * @param direction Input direction or displacement.
+     * @return Transformed direction without normalization.
+     *
+     * The input vector may have physical units or
+     * be dimensionless, depending on its interpretation.
+     *
+     * @throws std::invalid_argument if the matrix
+     *         is not affine or any input is non-finite.
+     * @throws std::overflow_error if an intermediate
+     *         result is non-finite.
+     *
+     * Zero directions are permitted.
+     * This operation is not a substitute for the
+     * inverse-transpose transformation of normals.
+     *
+     * Time complexity: O(1).
+     * Auxiliary space complexity: O(1).
+     */
+    Vector3 transformDirection(
+        const Matrix4& matrix,
+        const Vector3& direction
+    );
+
+    /**
      * @brief Constructs a translation matrix.
      *
      * @param offset Translation along X, Y and Z in mm.

@@ -1,24 +1,47 @@
 #version 330 core
 
-flat in vec3 vWorldNormal;
+flat in vec3 vViewNormal;
+
+// Selection changes the material color without
+// rebuilding the original vertex attributes.
+uniform bool uSelected;
 
 out vec4 fragColor;
 
 void main()
 {
-    const vec3 baseColor = vec3(0.25, 0.55, 0.95);
+    const vec3 defaultColor = vec3(0.25, 0.55, 0.95);
+    const vec3 selectedColor = vec3(1.0, 0.62, 0.12);
 
-    // Direction from the surface toward the light source.
-    const vec3 lightDirection =
-        vec3(0.4, -0.6, 1.0);
+    vec3 baseColor =
+        uSelected ? selectedColor : defaultColor;
+
+    // Camera-space light above and to the right of the viewer.
+    const vec3 lightDirection = vec3(0.4, 0.6, 1.0);
 
     const float ambientStrength = 0.25;
     const float diffuseStrength = 0.75;
 
-    vec3 normal = normalize(vWorldNormal);
-    vec3 light = normalize(lightDirection);
+    // Rescale before normalization to avoid squaring
+    // unnecessarily large normal components.
+    vec3 magnitude = abs(vViewNormal);
 
-    float diffuse = max(dot(normal, light), 0.0);
+    float largest = max(
+        magnitude.x,
+        max(magnitude.y, magnitude.z)
+    );
+
+    float diffuse = 0.0;
+
+    if (largest > 0.0)
+    {
+        vec3 normal = normalize(vViewNormal / largest);
+
+        diffuse = max(
+            dot(normal, normalize(lightDirection)),
+            0.0
+        );
+    }
 
     float intensity =
         ambientStrength + diffuseStrength * diffuse;

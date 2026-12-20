@@ -5,8 +5,8 @@
 #include <QOpenGLVertexArrayObject>
 #include <QOpenGLFunctions_3_3_Core>
 
-#include "geometry/Mesh.hpp"
-#include "math/Matrix.hpp"
+#include "RenderMesh.hpp"
+#include "SceneMatrices.hpp"
 
 /**
  * @brief Manages OpenGL mesh rendering resources.
@@ -24,74 +24,48 @@ public:
      * @brief Initializes resources for rendering a mesh.
      *
      * @param gl Initialized OpenGL 3.3 Core functions.
-     * @param mesh Source indexed triangular mesh.
+     * @param data Validated CPU attributes ready for immediate upload.
      *
      * @return True if initialization succeeds.
      *
-     * The source mesh is converted to expanded
-     * flat-shaded vertex attributes.
-     *
-     * Must be called only once per Renderer instance.
-     *
-     * Exceptions from CPU-side mesh preparation
-     * may propagate to the caller.
+     * Must be called only once per Renderer instance, with a current
+     * context. The CPU buffer remains owned by the caller and is never
+     * retained by this renderer.
      */
     bool initialize(
         QOpenGLFunctions_3_3_Core& gl,
-        const slicer::geometry::Mesh& mesh
+        const slicer::render::RenderMesh& data
     );
 
     /**
-     * @brief Validates the current mesh transformation
-     *        for GPU single-precision representation.
-     *
-     * @param view World-to-camera transformation matrix.
-     * @param projection Perspective projection matrix.
-     *
-     * Uses the current identity model transformation
-     * and the same numerical conversion policy applied
-     * during mesh rendering.
-     *
-     * Does not allocate GPU resources, modify renderer
-     * state or require a current OpenGL context.
-     *
-     * Successful validation guarantees finite converted
-     * matrix coefficients, not exact single-precision
-     * representation or rasterization accuracy.
-     *
-     * @throws std::overflow_error if matrix calculations
-     *         or coefficient conversion exceed the
-     *         supported numerical range.
-     */
-    static void validateTransformation(
-        const slicer::math::Matrix4& view,
-        const slicer::math::Matrix4& projection
-    );
-
-    /**
-     * @brief Renders the initialized mesh using supplied
-     *        view and projection matrices.
+     * @brief Renders the initialized mesh using validated uniforms.
      *
      * @param gl Initialized OpenGL 3.3 Core functions.
-     * @param view World-to-camera transformation matrix.
-     * @param projection Perspective projection matrix.
+     * @param uniforms Model-view-projection and normal matrices
+     *        prepared by the independent scene matrix module.
+     * @param selected Whether the active object should be
+     *        rendered using the selection highlight color.
      *
-     * The model transformation remains the identity matrix.
-     * Camera interaction is managed externally.
+     * Object manipulation updates transformation uniforms
+     * while preserving the original vertex buffer contents.
      *
-     * Matrix coefficients are converted to single
-     * precision before being uploaded to the GPU.
+     * Positions are transformed from local coordinates
+     * to homogeneous clip coordinates.
      *
-     * Rendering does not modify the source mesh or
-     * rebuild its vertex buffers.
+     * Normals are transformed into camera space using
+     * the inverse-transpose linear transformation.
      *
      * @pre The renderer must be successfully initialized.
      * @pre The corresponding OpenGL context must be current.
+     * @pre Uniforms must contain valid GPU coefficients.
+     *
+     * CPU-side uniform preparation and submission require
+     * O(1) time independently of the mesh vertex count.
      */
     void renderMesh(
         QOpenGLFunctions_3_3_Core& gl,
-        const slicer::math::Matrix4& view,
-        const slicer::math::Matrix4& projection
+        const slicer::render::MeshUniforms& uniforms,
+        bool selected
     );
 
 private:
@@ -107,13 +81,13 @@ private:
      * Configures interleaved positions and face normals.
      *
      * @param gl Initialized OpenGL functions.
-     * @param mesh Source indexed triangular mesh.
+     * @param data Validated CPU attributes ready for immediate upload.
      *
      * @return True if the buffer and VAO are valid.
      */
     bool initializeBuffers(
         QOpenGLFunctions_3_3_Core& gl,
-        const slicer::geometry::Mesh& mesh
+        const slicer::render::RenderMesh& data
     );
 
     QOpenGLShaderProgram m_shaderProgram;
@@ -124,6 +98,7 @@ private:
 
     GLsizei m_vertexCount = 0;
 
-    GLint m_modelLocation = -1;
+    GLint m_normalLocation = -1;
     GLint m_mvpLocation = -1;
+    GLint m_selectedLocation = -1;
 };

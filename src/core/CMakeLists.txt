@@ -5,6 +5,16 @@ add_library(slicer_core STATIC
     math/Vector.cpp
     math/Matrix.hpp
     math/Matrix.cpp
+    math/Quaternion.hpp
+    math/Quaternion.cpp
+    scene/Transform.hpp
+    scene/Transform.cpp
+    scene/PoseEdit.hpp
+    scene/Placement.hpp
+    scene/PrintVolume.hpp
+    scene/PoseHistory.hpp
+    scene/ObjectState.hpp
+    scene/ObjectState.cpp
     geometry/Mesh.hpp
     geometry/Mesh.cpp
     geometry/MeshGeometry.hpp
@@ -13,6 +23,8 @@ add_library(slicer_core STATIC
     geometry/MeshTopology.cpp
     geometry/MeshPrimitives.hpp
     geometry/MeshPrimitives.cpp
+    geometry/Picking.hpp
+    geometry/Picking.cpp
     camera/OrbitCamera.hpp
     camera/OrbitCamera.cpp
 )

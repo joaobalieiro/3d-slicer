@@ -1,9 +1,14 @@
 #include "Viewport.hpp"
+#include "TransformGizmo.hpp"
 #include "render/Renderer.hpp"
 #include "render/ReferenceRenderer.hpp"
 #include "render/ReferenceGrid.hpp"
+#include "render/SceneMatrices.hpp"
+#include "geometry/Picking.hpp"
 
+#include <QApplication>
 #include <QDebug>
+#include <QEvent>
 #include <QOpenGLContext>
 #include <QOpenGLVersionFunctionsFactory>
 #include <QSurfaceFormat>
@@ -12,12 +17,21 @@
 #include <QKeyEvent>
 #include <QScopeGuard>
 
+#include <cmath>
 #include <exception>
+#include <numbers>
 #include <stdexcept>
 #include <utility>
 
 namespace
 {
+    // Minimum absolute Z component of a normalized
+    // world-space ray used for planar dragging.
+    //
+    // Reject nearly horizontal rays to avoid excessively
+    // large translations near the viewing horizon.
+    constexpr double MIN_DRAG_Z = 0.02;
+
     // Angular displacement per logical mouse pixel.
     constexpr double ORBIT_SENSITIVITY = 0.005;
 
@@ -36,6 +50,18 @@ Viewport::Viewport(QWidget* parent)
     // Allow keyboard commands after mouse interaction
     // and through normal keyboard focus navigation.
     setFocusPolicy(Qt::StrongFocus);
+
+    // Receive cursor movement events even when no mouse
+    // button is pressed, enabling gizmo hover feedback.
+    setMouseTracking(true);
+
+    // Create the graphical overlay independently of the
+    // OpenGL context and imported mesh resources.
+    m_transformGizmo = new TransformGizmo(this);
+
+    m_transformGizmo->setGeometry(rect());
+
+    m_transformGizmo->raise();
 }
 
 Viewport::~Viewport()
@@ -51,6 +77,804 @@ const slicer::io::ImportedModel*
 Viewport::activeModel() const noexcept
 {
     return m_model.get();
+}
+
+// =============================================================
+// TRANSACTIONAL POSE INSTALLATION
+// =============================================================
+
+void Viewport::installPose(
+    const slicer::scene::Transform::Pose& pose
+)
+{
+    if (!m_object || !m_model || !m_renderer)
+    {
+        throw std::logic_error(
+            "No active renderable object is available."
+        );
+    }
+
+    // Copy only the spatial state and its non-owning mesh
+    // reference. Vertex and face containers remain shared
+    // with the original immutable imported model.
+    auto candidate =
+        std::make_unique<slicer::scene::ObjectState>(
+            *m_object
+        );
+
+    candidate->setPose(pose);
+
+    // Reject transformations that cannot be represented
+    // by the current camera and GPU matrix configuration.
+    validateCameraForRendering(
+        m_camera,
+        candidate.get()
+    );
+
+    // Commit only after all numerical validation succeeds.
+    // The original renderer and VBO remain unchanged.
+    m_object.swap(candidate);
+}
+
+// =============================================================
+// PUBLIC TRANSFORMATION COMMIT
+// =============================================================
+
+void Viewport::setObjectPose(
+    const slicer::scene::Transform::Pose& pose
+)
+{
+    // Complete all geometric and graphical validation
+    // before modifying transformation history.
+    installPose(pose);
+
+    // Continuous mouse interactions produce multiple
+    // intermediate poses but only one history entry.
+    //
+    // Their final state is recorded by endObjectDrag().
+    if (!m_drag)
+    {
+        m_history.record(
+            m_object->transform().pose()
+        );
+    }
+
+    // Notify dependent controls only after the validated
+    // spatial state has been committed successfully.
+    emit transformStateChanged();
+
+    update();
+}
+
+// =============================================================
+// GEOMETRIC OBJECT PLACEMENT
+// =============================================================
+
+void Viewport::placeSelectedObject(
+    slicer::scene::Placement action
+)
+{
+    if (
+        !isObjectSelected() ||
+        !m_model ||
+        !m_object ||
+        !m_renderer
+    )
+    {
+        throw std::logic_error(
+            "No selected renderable object is available."
+        );
+    }
+
+    // Finish any previous graphical manipulation before
+    // applying an independent placement operation.
+    endObjectDrag();
+
+    // Compute the complete candidate without modifying
+    // the currently validated object state.
+    const auto candidate =
+        slicer::scene::makePlacementPose(
+            m_model->imported.mesh,
+            m_object->transform(),
+            action
+        );
+
+    const auto current =
+        m_object->transform().pose();
+
+    // Placement operations are idempotent.
+    // Avoid rebuilding matrices and cached bounds when
+    // the requested alignment is already satisfied.
+    if (
+        candidate.translation.x ==
+            current.translation.x &&
+        candidate.translation.y ==
+            current.translation.y &&
+        candidate.translation.z ==
+            current.translation.z
+    )
+    {
+        return;
+    }
+
+    // Reuse the existing transactional transformation
+    // pipeline, including camera validation, world-space
+    // bounds updates and graphical synchronization.
+    setObjectPose(candidate);
+}
+
+// =============================================================
+// OBJECT SELECTION
+// =============================================================
+
+void Viewport::selectObjectAt(const QPointF& position)
+{
+    if (
+        !m_model ||
+        !m_object ||
+        !m_renderer ||
+        !m_referenceBounds ||
+        width() <= 0 ||
+        height() <= 0
+    )
+    {
+        return;
+    }
+
+    try
+    {
+        const double viewportWidth =
+            static_cast<double>(width());
+
+        const double viewportHeight =
+            static_cast<double>(height());
+
+        // Ignore coordinates outside the logical viewport.
+        if (
+            position.x() < 0.0 ||
+            position.y() < 0.0 ||
+            position.x() >= viewportWidth ||
+            position.y() >= viewportHeight
+        )
+        {
+            return;
+        }
+
+        // Qt uses a top-left origin with Y increasing downwards.
+        // OpenGL NDC uses positive Y upwards.
+        //
+        // Cursor coordinates and viewport dimensions are both
+        // expressed in logical pixels, preserving high-DPI behavior.
+        const double ndcX =
+            2.0 * position.x() / viewportWidth - 1.0;
+
+        const double ndcY =
+            1.0 - 2.0 * position.y() / viewportHeight;
+
+        const double aspectRatio =
+            viewportWidth / viewportHeight;
+
+        // Reuse the rendering projection, including adaptive
+        // clipping for the object and spatial references.
+        const auto matrices =
+            slicer::render::prepareSceneMatrices(
+                m_camera,
+                aspectRatio,
+                *m_referenceBounds,
+                m_object.get()
+            );
+
+        const auto ray =
+            slicer::geometry::makePickRay(
+                ndcX,
+                ndcY,
+                matrices.view,
+                matrices.projection
+            );
+
+        const auto hit =
+            slicer::geometry::pickFace(
+                m_model->imported.mesh,
+                m_object->transform().inverseMatrix(),
+                ray,
+                &m_model->bounds
+            );
+
+        const bool selected = hit.has_value();
+
+        // =====================================================
+        // PLANAR DRAG INITIALIZATION
+        // =====================================================
+
+        // Reuse the closest visible intersection obtained
+        // during object selection.
+        //
+        // The original contact point remains attached to
+        // the cursor throughout the drag, preventing the
+        // object from jumping to its center or pivot.
+        if (
+            hit &&
+            std::abs(ray.direction.z) >= MIN_DRAG_Z
+        )
+        {
+            const auto anchor = slicer::math::add(
+                ray.origin,
+                slicer::math::scale(
+                    ray.direction,
+                    hit->distance
+                )
+            );
+
+            m_drag = ObjectDrag{
+                position,
+                anchor,
+                m_object->transform().pose().translation,
+                matrices.view,
+                matrices.projection
+            };
+        }
+
+        // Commit only after all geometric operations succeed.
+        // Repaint only when the visible selection changes.
+        if (selected != m_objectSelected)
+        {
+            m_objectSelected = selected;
+
+            emit transformStateChanged();
+
+            update();
+        }
+    }
+    catch (const std::exception& error)
+    {
+        qWarning() << "Object selection failed:"
+                   << error.what();
+    }
+}
+
+// =============================================================
+// MOUSE INPUT DISPATCH
+// =============================================================
+
+// =============================================================
+// GIZMO INTERACTION INITIALIZATION
+// =============================================================
+
+bool Viewport::beginGizmoDrag(const QPointF& position)
+{
+    if (
+        !m_transformGizmo ||
+        !isObjectSelected() ||
+        !m_renderer ||
+        !m_functionsReady
+    )
+    {
+        return false;
+    }
+
+    // Synchronize before picking so the interaction uses
+    // the latest committed transformation even when a
+    // scheduled repaint has not yet occurred.
+    m_transformGizmo->synchronize(
+        m_camera,
+        &m_object->transform()
+    );
+
+    // Capture the original transformation before starting
+    // either translation or rotation.
+    const auto pose =
+        m_object->transform().pose();
+
+    ObjectDrag candidate{};
+
+    candidate.press = position;
+
+    candidate.translation = pose.translation;
+
+    candidate.initialRotation = pose.rotation;
+
+    // =========================================================
+    // TRANSLATION ARROW PICKING
+    // =========================================================
+
+    const auto axis =
+        m_transformGizmo->pickTranslationAxis(
+            position
+        );
+
+    if (axis)
+    {
+        candidate.axis = axis;
+
+        m_drag = candidate;
+
+        m_transformGizmo->setHighlightedAxis(
+            axis->axis,
+            false
+        );
+
+        return true;
+    }
+
+    // =========================================================
+    // ROTATION RING PICKING
+    // =========================================================
+
+    const auto rotation =
+        m_transformGizmo->pickRotationRing(
+            position
+        );
+
+    if (rotation)
+    {
+        candidate.rotation = rotation;
+
+        m_drag = candidate;
+
+        m_transformGizmo->setHighlightedAxis(
+            rotation->axis,
+            true
+        );
+
+        return true;
+    }
+
+    // No graphical manipulator was selected.
+    // Allow the existing mesh picking path to proceed.
+    return false;
+}
+
+// =============================================================
+// CONSTRAINED WORLD-AXIS TRANSLATION
+// =============================================================
+
+void Viewport::dragAlongAxis(const QPointF& position)
+{
+    if (
+        !m_drag ||
+        !m_drag->axis ||
+        !isObjectSelected()
+    )
+    {
+        return;
+    }
+
+    const auto& drag = *m_drag;
+
+    const auto& axis = *drag.axis;
+
+    const QPointF delta =
+        position - drag.press;
+
+    const auto displacement =
+        axis.displacementMm(delta);
+
+    if (!displacement)
+    {
+        return;
+    }
+
+    // Start from the original world translation.
+    // Only the selected coordinate may change.
+    auto translation = drag.translation;
+
+    switch (axis.axis)
+    {
+        case 0:
+            translation.x += *displacement;
+            break;
+
+        case 1:
+            translation.y += *displacement;
+            break;
+
+        case 2:
+            translation.z += *displacement;
+            break;
+
+        default:
+            return;
+    }
+
+    if (
+        !std::isfinite(translation.x) ||
+        !std::isfinite(translation.y) ||
+        !std::isfinite(translation.z)
+    )
+    {
+        return;
+    }
+
+    auto pose = m_object->transform().pose();
+
+    // Avoid redundant object bounds calculations,
+    // matrix validation and graphical updates.
+    if (
+        pose.translation.x == translation.x &&
+        pose.translation.y == translation.y &&
+        pose.translation.z == translation.z
+    )
+    {
+        return;
+    }
+
+    pose.translation = translation;
+
+    // Reuse the existing transactional transformation
+    // pipeline, including numerical panel synchronization.
+    setObjectPose(pose);
+}
+
+// =============================================================
+// CONSTRAINED WORLD-AXIS ROTATION
+// =============================================================
+
+void Viewport::dragAroundAxis(
+    const QPointF& position
+)
+{
+    if (
+        !m_drag ||
+        !m_drag->rotation ||
+        !isObjectSelected()
+    )
+    {
+        return;
+    }
+
+    const auto& drag = *m_drag;
+
+    const auto& rotation = *drag.rotation;
+
+    // =========================================================
+    // ROTATION TRAJECTORY VALIDATION
+    // =========================================================
+
+    // Angular orientation becomes undefined at the projected
+    // pivot. A trajectory crossing this region could otherwise
+    // generate an unintended rotation close to 180 degrees.
+    //
+    // Finish the interaction at the last valid orientation.
+    if (rotation.crossesPivot(position))
+    {
+        endObjectDrag();
+
+        return;
+    }
+
+    // Preserve the latest valid cursor sample independently
+    // of whether the resulting angle changes.
+    m_drag->rotation->lastPosition = position;
+
+    const auto displacement =
+        rotation.displacementRadians(position);
+
+    if (!displacement)
+    {
+        return;
+    }
+
+    // Avoid redundant transformation validation and
+    // graphical updates when the angle is unchanged.
+    if (
+        *displacement ==
+        rotation.accumulatedAngle
+    )
+    {
+        return;
+    }
+
+    // =========================================================
+    // WORLD ROTATION AXIS
+    // =========================================================
+
+    slicer::math::Vector3 axis{};
+
+    switch (rotation.axis)
+    {
+        case 0:
+            axis.x = 1.0;
+            break;
+
+        case 1:
+            axis.y = 1.0;
+            break;
+
+        case 2:
+            axis.z = 1.0;
+            break;
+
+        default:
+            return;
+    }
+
+    // =========================================================
+    // ABSOLUTE QUATERNION COMPOSITION
+    // =========================================================
+
+    // Reduce the angle before evaluating trigonometric
+    // functions while preserving continuous drag tracking.
+    constexpr double fullTurn =
+        2.0 * std::numbers::pi;
+
+    const double reducedAngle =
+        std::remainder(
+            *displacement,
+            fullTurn
+        );
+
+    auto pose = m_object->transform().pose();
+
+    // =========================================================
+    // EXACT ORIENTATION RESTORATION
+    // =========================================================
+
+    // Mouse-generated angular tolerance in radians.
+    //
+    // Restricted to graphical manipulation so deliberately
+    // small numerical edits retain their original precision.
+    constexpr double RETURN_TOLERANCE = 1.0e-12;
+
+    if (
+        std::abs(reducedAngle) <= RETURN_TOLERANCE
+    )
+    {
+        // Preserve the exact original quaternion after
+        // returning to the initial angular position or
+        // completing an integer number of revolutions.
+        //
+        // Avoid unnecessary quaternion normalization and
+        // insignificant floating-point history entries.
+        pose.rotation = drag.initialRotation;
+    }
+    else
+    {
+        const auto deltaRotation =
+            slicer::math::Quaternion::fromAxisAngle(
+                axis,
+                reducedAngle
+            );
+
+        // Left multiplication applies the rotation in
+        // world coordinates independently of local axes.
+        //
+        // Reconstruct from the initial orientation to
+        // prevent cumulative quaternion drift.
+        pose.rotation = deltaRotation.compose(
+            drag.initialRotation
+        );
+    }
+
+    // Preserve the original translation, scale and pivot.
+    // The existing transformation pipeline validates the
+    // candidate before replacing the active object state.
+    setObjectPose(pose);
+
+    // Update angular continuity only after a successful
+    // transformation commit.
+    if (m_drag && m_drag->rotation)
+    {
+        m_drag->rotation->accumulatedAngle =
+            *displacement;
+    }
+}
+
+// =============================================================
+// OBJECT INTERACTION FINALIZATION
+// =============================================================
+
+void Viewport::endObjectDrag()
+{
+    // Commit the final validated transformation exactly
+    // once for each completed mouse interaction.
+    //
+    // Intermediate planar translations, constrained axis
+    // movements and rotations remain part of the same edit.
+    //
+    // A simple selection click never activates a drag.
+    if (
+        m_drag &&
+        m_drag->active &&
+        m_object
+    )
+    {
+        m_history.record(
+            m_object->transform().pose()
+        );
+    }
+
+    m_drag.reset();
+
+    if (m_transformGizmo)
+    {
+        m_transformGizmo->setHighlightedAxis(
+            std::nullopt
+        );
+    }
+}
+
+// =============================================================
+// OBJECT INTERACTION CANCELLATION
+// =============================================================
+
+void Viewport::cancelObjectDrag()
+{
+    if (!m_drag || !m_drag->active)
+    {
+        endObjectDrag();
+
+        return;
+    }
+
+    try
+    {
+        // Restore the last committed transformation through
+        // the existing transactional validation pipeline.
+        //
+        // Direct installation preserves the history cursor
+        // and any currently available redo operations.
+        installPose(
+            m_history.current()
+        );
+    }
+    catch (const std::exception& error)
+    {
+        // If restoration fails, preserve the last validated
+        // preview as a regular undoable transformation.
+        endObjectDrag();
+
+        qWarning()
+            << "Drag cancellation failed:"
+            << error.what();
+
+        return;
+    }
+
+    // Prevent endObjectDrag() from recording the restored
+    // transformation as a new user operation.
+    m_drag->active = false;
+
+    endObjectDrag();
+
+    // Synchronize numerical controls and graphical feedback
+    // after completing the restoration.
+    emit transformStateChanged();
+
+    update();
+}
+
+// =============================================================
+// INTERACTION EVENT MANAGEMENT
+// =============================================================
+
+bool Viewport::event(QEvent* event)
+{
+    // =========================================================
+    // EXPLICIT INTERACTION CANCELLATION
+    // =========================================================
+
+    // Process Escape before ordinary keyboard interruptions.
+    //
+    // The generic interruption handler commits the current
+    // preview, whereas an explicit cancellation must recover
+    // the previously committed transformation.
+    if (
+        m_drag &&
+        event->type() == QEvent::KeyPress
+    )
+    {
+        auto* keyEvent =
+            static_cast<QKeyEvent*>(event);
+
+        // Modifiers alone must never finalize a preview. Escape
+        // remains available even while a modifier is held down.
+        switch (keyEvent->key())
+        {
+            case Qt::Key_Shift:
+            case Qt::Key_Control:
+            case Qt::Key_Alt:
+            case Qt::Key_AltGr:
+            case Qt::Key_Meta:
+                keyEvent->accept();
+                return true;
+
+            default:
+                break;
+        }
+
+        if (keyEvent->key() == Qt::Key_Escape)
+        {
+            if (!keyEvent->isAutoRepeat())
+            {
+                cancelObjectDrag();
+            }
+
+            keyEvent->accept();
+
+            return true;
+        }
+    }
+
+    // Clear passive hover feedback when the cursor
+    // leaves the viewport or keyboard focus is lost.
+    //
+    // An active drag keeps its axis highlighted until
+    // the interaction is completed or interrupted.
+    if (
+        !m_drag &&
+        m_transformGizmo &&
+        (
+            event->type() == QEvent::Leave ||
+            event->type() == QEvent::FocusOut
+        )
+    )
+    {
+        m_transformGizmo->setHighlightedAxis(
+            std::nullopt
+        );
+    }
+
+    if (m_drag)
+    {
+        // Invalidate the current drag before processing
+        // events that may change camera projection,
+        // input ownership or object transformation.
+        //
+        // Preserve the last successfully committed pose.
+        switch (event->type())
+        {
+            case QEvent::MouseButtonPress:
+            case QEvent::MouseButtonDblClick:
+            case QEvent::FocusOut:
+            case QEvent::UngrabMouse:
+            case QEvent::Resize:
+            case QEvent::Wheel:
+            case QEvent::KeyPress:
+                endObjectDrag();
+                break;
+
+            default:
+                break;
+        }
+    }
+
+    // Preserve the standard Qt event dispatch mechanism.
+    return QOpenGLWidget::event(event);
+}
+
+void Viewport::mousePressEvent(QMouseEvent* event)
+{
+    // Reserve an isolated left-button press for object selection.
+    // Existing camera controls remain independent.
+    if (
+        event->button() == Qt::LeftButton &&
+        event->buttons() == Qt::LeftButton
+    )
+    {
+        setFocus(Qt::MouseFocusReason);
+
+        // Graphical manipulators take priority over
+        // the underlying mesh geometry.
+        //
+        // A visible arrow may extend beyond the projected
+        // silhouette of the selected object.
+        if (beginGizmoDrag(event->position()))
+        {
+            event->accept();
+
+            return;
+        }
+
+        // Preserve the existing mesh selection and
+        // unrestricted planar translation behavior.
+        selectObjectAt(event->position());
+
+        event->accept();
+
+        return;
+    }
+
+    handleCameraPress(event);
 }
 
 QString Viewport::graphicsError() const
@@ -87,13 +911,13 @@ QString Viewport::graphicsError() const
 }
 
 void Viewport::replaceModel(
-    std::unique_ptr<slicer::io::ImportedModel> candidate
+    std::unique_ptr<slicer::app::PreparedModel> candidate
 )
 {
-    if (!candidate)
+    if (!candidate || !candidate->model || !candidate->object)
     {
         throw std::invalid_argument(
-            "Cannot replace the scene with a null model."
+            "Cannot install an incomplete import result."
         );
     }
 
@@ -125,14 +949,21 @@ void Viewport::replaceModel(
     // preparation steps have completed successfully.
     auto candidateCamera = m_camera;
 
+    // CPU geometry and surface membership were prepared on the worker.
+    // Moving this pointer leaves its borrowed mesh at the same address.
+    auto candidateObject = std::move(candidate->object);
+
     candidateCamera.fitToBounds(
-        candidate->bounds,
+        candidateObject->worldBounds(),
         aspectRatio
     );
 
-    // Validate the initial combined transformation
-    // before allocating candidate GPU resources.
-    validateCameraForRendering(candidateCamera);
+    // Validate the candidate model independently of
+    // the currently displayed object and its pose.
+    validateCameraForRendering(
+        candidateCamera,
+        candidateObject.get()
+    );
 
     // =========================================================
     // ACTIVATE OPENGL CONTEXT
@@ -167,7 +998,7 @@ void Viewport::replaceModel(
 
     if (!candidateRenderer->initialize(
             *m_gl,
-            candidate->imported.mesh))
+            candidate->upload))
     {
         throw std::runtime_error(
             "Unable to initialize the imported mesh renderer. "
@@ -187,13 +1018,44 @@ void Viewport::replaceModel(
     // resources while the OpenGL context is still current.
     m_renderer = std::move(candidateRenderer);
 
-    m_model = std::move(candidate);
+    // Release the previous object state before replacing
+    // the model that owns its referenced mesh.
+    //
+    // Moving the unique_ptr preserves the address of
+    // the candidate mesh and its internal containers.
+    // Discard interaction state associated with the
+    // previous object before committing its replacement.
+    endObjectDrag();
+
+    m_object = std::move(candidateObject);
+
+    m_model = std::move(candidate->model);
+
+    // Start a new transformation timeline only after
+    // successful replacement of the imported model.
+    //
+    // Failed imports preserve the previous object and
+    // its complete undo/redo history.
+    m_history.reset(
+        m_object->transform().pose()
+    );
+
+    // A successfully imported model starts unselected.
+    // Failed imports preserve the previous selection.
+    m_objectSelected = false;
 
     m_camera = candidateCamera;
 
     m_graphicsError.clear();
 
     emit graphicsStateChanged();
+
+    // Invalidate drafts only after the replacement has committed.
+    emit modelReplaced();
+
+    // Refresh transformation controls after model replacement.
+    // The new model starts with its original identity pose.
+    emit transformStateChanged();
 
     qInfo() << "Active model replaced successfully.";
 
@@ -371,7 +1233,7 @@ void Viewport::initializeGL()
 
         if (!renderer->initialize(
                 *m_gl,
-                m_model->imported.mesh))
+                slicer::app::prepareUpload(m_model->imported.mesh)))
         {
             m_graphicsError = QStringLiteral(
                 "Unable to restore the active model renderer. "
@@ -403,6 +1265,33 @@ void Viewport::initializeGL()
 
 void Viewport::paintGL()
 {
+    // =========================================================
+    // TRANSFORMATION GIZMO SYNCHRONIZATION
+    // =========================================================
+
+    // Keep the projected controls synchronized with camera
+    // navigation, keyboard transformations, numerical edits
+    // and direct mouse manipulation.
+    //
+    // Only selected, renderable objects expose their
+    // transformation controls.
+    if (m_transformGizmo)
+    {
+        const bool gizmoVisible =
+            m_functionsReady &&
+            m_model &&
+            m_object &&
+            m_renderer &&
+            m_objectSelected;
+
+        m_transformGizmo->synchronize(
+            m_camera,
+            gizmoVisible
+                ? &m_object->transform()
+                : nullptr
+        );
+    }
+
     if (!m_functionsReady)
     {
         return;
@@ -454,41 +1343,33 @@ void Viewport::paintGL()
             static_cast<double>(width()) /
             static_cast<double>(height());
 
-        const auto view =
-            m_camera.viewMatrix();
-
-        // Extend the clipping interval to include
-        // the spatial references without modifying
-        // orbital camera state or object framing.
-        const auto projection =
-            m_camera.projectionMatrix(
+        // Prepare the camera and object transformations
+        // using a shared perspective clipping interval.
+        const auto matrices =
+            slicer::render::prepareSceneMatrices(
+                m_camera,
                 aspectRatio,
-                *m_referenceBounds
+                *m_referenceBounds,
+                m_object.get()
             );
 
-        // Render opaque mesh geometry only when an
-        // active graphical mesh representation exists.
-        //
-        // Its visible surfaces populate the depth buffer
-        // before spatial reference rendering.
-        if (m_renderer)
+        // Object transformations affect only mesh uniforms.
+        // The original vertex buffer remains unchanged.
+        if (m_renderer && matrices.mesh)
         {
             m_renderer->renderMesh(
                 *m_gl,
-                view,
-                projection
+                *matrices.mesh,
+                m_objectSelected
             );
         }
 
-        // Render spatial references using the same
-        // camera matrices and existing depth buffer.
-        //
-        // Reference lines behind visible mesh surfaces
-        // are rejected by the depth test.
+        // Spatial references remain fixed in world space.
+        // Both renderers share the existing depth buffer.
         m_referenceRenderer->render(
             *m_gl,
-            view,
-            projection
+            matrices.view,
+            matrices.projection
         );
     }
     catch (const std::exception& error)
@@ -560,7 +1441,7 @@ void Viewport::resizeGL(int width, int height)
 // CAMERA MOUSE INTERACTION
 // =============================================================
 
-void Viewport::mousePressEvent(
+void Viewport::handleCameraPress(
     QMouseEvent* event
 )
 {
@@ -587,10 +1468,287 @@ void Viewport::mousePressEvent(
     QOpenGLWidget::mousePressEvent(event);
 }
 
+// =============================================================
+// PLANAR OBJECT TRANSLATION
+// =============================================================
+
+void Viewport::dragObjectTo(const QPointF& position)
+{
+    if (
+        !m_drag ||
+        !isObjectSelected() ||
+        width() <= 0 ||
+        height() <= 0
+    )
+    {
+        return;
+    }
+
+    auto& drag = *m_drag;
+
+    // =========================================================
+    // DRAG ACTIVATION
+    // =========================================================
+
+    // Respect the platform-specific drag threshold.
+    // Small cursor movements during selection must not
+    // accidentally modify the object transformation.
+    if (!drag.active)
+    {
+        const auto delta = position - drag.press;
+
+        if (
+            delta.manhattanLength() <
+            QApplication::startDragDistance()
+        )
+        {
+            return;
+        }
+
+        drag.active = true;
+    }
+
+    // Ignore positions outside the logical viewport.
+    // Preserve the last successfully validated pose.
+    if (
+        position.x() < 0.0 ||
+        position.y() < 0.0 ||
+        position.x() >= width() ||
+        position.y() >= height()
+    )
+    {
+        return;
+    }
+
+    try
+    {
+        // =====================================================
+        // EXACT TRANSLATION RESTORATION
+        // =====================================================
+
+        // Returning the cursor to the original press position
+        // must restore the original translation exactly.
+        //
+        // Avoid reconstructing the same coordinates through
+        // repeated projection and intersection calculations.
+        //
+        // Rotation retains its independent angular tracking
+        // to support multiple complete revolutions.
+        if (
+            !drag.rotation &&
+            position.x() == drag.press.x() &&
+            position.y() == drag.press.y()
+        )
+        {
+            const auto current =
+                m_object->transform().pose();
+
+            if (
+                current.translation.x != drag.translation.x ||
+                current.translation.y != drag.translation.y ||
+                current.translation.z != drag.translation.z
+            )
+            {
+                auto restored = current;
+
+                restored.translation =
+                    drag.translation;
+
+                setObjectPose(restored);
+            }
+
+            return;
+        }
+
+        // =====================================================
+        // CONSTRAINED AXIAL TRANSLATION
+        // =====================================================
+
+        if (drag.axis)
+        {
+            dragAlongAxis(position);
+
+            return;
+        }
+
+        // =====================================================
+        // CONSTRAINED AXIAL ROTATION
+        // =====================================================
+
+        if (drag.rotation)
+        {
+            dragAroundAxis(position);
+
+            return;
+        }
+
+        // =====================================================
+        // SCREEN-TO-WORLD UNPROJECTION
+        // =====================================================
+
+        const double ndcX =
+            2.0 * position.x() /
+            static_cast<double>(width()) - 1.0;
+
+        const double ndcY =
+            1.0 - 2.0 * position.y() /
+            static_cast<double>(height());
+
+        const auto ray =
+            slicer::geometry::makePickRay(
+                ndcX,
+                ndcY,
+                drag.view,
+                drag.projection
+            );
+
+        // =====================================================
+        // RAY-PLANE INTERSECTION
+        // =====================================================
+
+        // The horizontal interaction plane passes through
+        // the original world-space contact point.
+        //
+        // Ray:
+        //     P(t) = O + tD
+        //
+        // Plane:
+        //     P.z = anchor.z
+        //
+        // Intersection:
+        //     t = (anchor.z - O.z) / D.z
+
+        if (std::abs(ray.direction.z) < MIN_DRAG_Z)
+        {
+            return;
+        }
+
+        const double t =
+            (drag.anchor.z - ray.origin.z) /
+            ray.direction.z;
+
+        // Reject invalid or invisible intersections.
+        if (
+            !std::isfinite(t) ||
+            t < 0.0 ||
+            t >= ray.maxDistance
+        )
+        {
+            return;
+        }
+
+        const auto point = slicer::math::add(
+            ray.origin,
+            slicer::math::scale(
+                ray.direction,
+                t
+            )
+        );
+
+        // =====================================================
+        // ABSOLUTE TRANSLATION UPDATE
+        // =====================================================
+
+        // Compute displacement relative to the original
+        // contact point instead of accumulating successive
+        // mouse movements.
+        //
+        // This avoids cumulative numerical drift.
+
+        auto pose = m_object->transform().pose();
+
+        const auto previous = pose.translation;
+
+        pose.translation.x =
+            drag.translation.x +
+            (point.x - drag.anchor.x);
+
+        pose.translation.y =
+            drag.translation.y +
+            (point.y - drag.anchor.y);
+
+        // Preserve Z translation, orientation and scale.
+        //
+        // Reuse the existing transactional validation path
+        // and avoid redundant updates on mouse release.
+        if (
+            pose.translation.x != previous.x ||
+            pose.translation.y != previous.y
+        )
+        {
+            setObjectPose(pose);
+        }
+    }
+    catch (const std::exception& error)
+    {
+        // Terminate invalid interactions without replacing
+        // the last successfully validated transformation.
+        endObjectDrag();
+
+        qWarning() << "Object drag rejected:"
+                   << error.what();
+    }
+}
+
+// =============================================================
+// MOUSE MOVEMENT DISPATCH
+// =============================================================
+
 void Viewport::mouseMoveEvent(
     QMouseEvent* event
 )
 {
+    // =========================================================
+    // PASSIVE TRANSLATION AXIS HOVER
+    // =========================================================
+
+    if (
+        !m_drag &&
+        m_transformGizmo &&
+        event->buttons() == Qt::NoButton
+    )
+    {
+        if (isObjectSelected())
+        {
+            m_transformGizmo->updateHover(
+                event->position()
+            );
+        }
+        else
+        {
+            m_transformGizmo->setHighlightedAxis(
+                std::nullopt
+            );
+        }
+    }
+
+    // Camera navigation must not retain an unrelated
+    // translation-axis hover highlight.
+    if (
+        !m_drag &&
+        m_transformGizmo &&
+        event->buttons() != Qt::NoButton
+    )
+    {
+        m_transformGizmo->setHighlightedAxis(
+            std::nullopt
+        );
+    }
+
+    // Reserve isolated left-button dragging for object
+    // translation, preserving existing camera controls.
+    if (
+        m_drag &&
+        event->buttons() == Qt::LeftButton
+    )
+    {
+        dragObjectTo(event->position());
+
+        event->accept();
+
+        return;
+    }
+
     const bool orbitActive =
         event->buttons().testFlag(
             Qt::RightButton
@@ -672,7 +1830,10 @@ void Viewport::mouseMoveEvent(
 
         // Commit the candidate only after validating
         // its extended projection and GPU representation.
-        validateCameraForRendering(candidateCamera);
+        validateCameraForRendering(
+            candidateCamera,
+            m_object.get()
+        );
 
         m_camera = candidateCamera;
 
@@ -693,6 +1854,24 @@ void Viewport::mouseReleaseEvent(
     QMouseEvent* event
 )
 {
+    // Commit the final cursor position before releasing
+    // the temporary interaction state.
+    //
+    // The object remains selected after dragging.
+    if (event->button() == Qt::LeftButton)
+    {
+        if (m_drag)
+        {
+            dragObjectTo(event->position());
+
+            endObjectDrag();
+        }
+
+        event->accept();
+
+        return;
+    }
+
     if (
         m_functionsReady &&
         m_referenceRenderer &&
@@ -767,7 +1946,10 @@ void Viewport::wheelEvent(
 
         candidateCamera.zoom(wheelSteps);
 
-        validateCameraForRendering(candidateCamera);
+        validateCameraForRendering(
+            candidateCamera,
+            m_object.get()
+        );
 
         m_camera = candidateCamera;
 
@@ -783,13 +1965,117 @@ void Viewport::wheelEvent(
 }
 
 // =============================================================
-// CAMERA KEYBOARD INTERACTION
+// CAMERA AND OBJECT KEYBOARD INTERACTION
+// =============================================================
+
+bool Viewport::handleHistoryKey(
+    const QKeyEvent& event
+)
+{
+    if (
+        !hasFocus() ||
+        !isObjectSelected()
+    )
+    {
+        return false;
+    }
+
+    // =========================================================
+    // HISTORY SHORTCUT RECOGNITION
+    // =========================================================
+
+    const auto modifiers = event.modifiers();
+
+    const bool ctrl =
+        modifiers == Qt::ControlModifier;
+
+    const bool ctrlShift =
+        modifiers ==
+        (Qt::ControlModifier | Qt::ShiftModifier);
+
+    const bool undo =
+        ctrl && event.key() == Qt::Key_Z;
+
+    const bool redo =
+        (ctrl && event.key() == Qt::Key_Y) ||
+        (ctrlShift && event.key() == Qt::Key_Z);
+
+    if (!undo && !redo)
+    {
+        return false;
+    }
+
+    // Prevent a held shortcut from unexpectedly consuming
+    // several transformation history entries.
+    if (event.isAutoRepeat())
+    {
+        return true;
+    }
+
+    // =========================================================
+    // TRANSACTIONAL HISTORY RESTORATION
+    // =========================================================
+
+    using Direction =
+        slicer::scene::PoseHistory::Direction;
+
+    try
+    {
+        const bool restored = m_history.restore(
+            undo
+                ? Direction::Undo
+                : Direction::Redo,
+
+            [this](
+                const slicer::scene::Transform::Pose& pose
+            )
+            {
+                // Restore the candidate through the same
+                // geometric and graphical validation path
+                // used by ordinary transformations.
+                installPose(pose);
+            }
+        );
+
+        if (restored)
+        {
+            // Notify observers only after both the object
+            // transformation and history cursor have been
+            // committed successfully.
+            emit transformStateChanged();
+
+            update();
+        }
+    }
+    catch (const std::exception& error)
+    {
+        // Preserve the existing pose and history cursor
+        // whenever restoration validation fails.
+        qWarning()
+            << "History restore rejected:"
+            << error.what();
+    }
+
+    return true;
+}
+
+// =============================================================
+// KEYBOARD EVENT DISPATCH
 // =============================================================
 
 void Viewport::keyPressEvent(
     QKeyEvent* event
 )
 {
+    // History commands take priority over ordinary object
+    // manipulation and camera keyboard controls.
+    if (handleHistoryKey(*event))
+    {
+        event->accept();
+
+        return;
+    }
+
     if (
         event->key() == Qt::Key_F &&
         event->modifiers() == Qt::NoModifier
@@ -807,7 +2093,71 @@ void Viewport::keyPressEvent(
         return;
     }
 
+    if (handleObjectKey(*event))
+    {
+        event->accept();
+        return;
+    }
+
     QOpenGLWidget::keyPressEvent(event);
+}
+
+bool Viewport::handleObjectKey(const QKeyEvent& event)
+{
+    if (!hasFocus() || !isObjectSelected())
+    {
+        return false;
+    }
+
+    const auto modifiers = event.modifiers();
+
+    if (modifiers != Qt::NoModifier &&
+        modifiers != Qt::ShiftModifier)
+    {
+        return false;
+    }
+
+    slicer::math::Vector3 axis{};
+
+    switch (event.key())
+    {
+        case Qt::Key_Left:     axis.x = -1.0; break;
+        case Qt::Key_Right:    axis.x =  1.0; break;
+        case Qt::Key_Down:     axis.y = -1.0; break;
+        case Qt::Key_Up:       axis.y =  1.0; break;
+        case Qt::Key_PageDown: axis.z = -1.0; break;
+        case Qt::Key_PageUp:   axis.z =  1.0; break;
+        default: return false;
+    }
+
+    constexpr double stepMm = 1.0;
+    constexpr double stepRad = 5.0 * std::numbers::pi / 180.0;
+
+    try
+    {
+        auto candidate = m_object->transform();
+
+        if (modifiers == Qt::ShiftModifier)
+        {
+            candidate.rotateWorld(
+                slicer::math::Quaternion::fromAxisAngle(axis, stepRad)
+            );
+        }
+        else
+        {
+            candidate.translateWorld(
+                slicer::math::scale(axis, stepMm)
+            );
+        }
+
+        setObjectPose(candidate.pose());
+    }
+    catch (const std::exception& error)
+    {
+        qWarning() << "Object step rejected:" << error.what();
+    }
+
+    return true;
 }
 
 // =============================================================
@@ -815,7 +2165,8 @@ void Viewport::keyPressEvent(
 // =============================================================
 
 void Viewport::validateCameraForRendering(
-    const slicer::camera::OrbitCamera& camera
+    const slicer::camera::OrbitCamera& camera,
+    const slicer::scene::ObjectState* object
 ) const
 {
     if (
@@ -833,18 +2184,13 @@ void Viewport::validateCameraForRendering(
         static_cast<double>(width()) /
         static_cast<double>(height());
 
-    // Validate the same extended projection used by
-    // both renderers without changing the current state.
-    const auto view = camera.viewMatrix();
-
-    const auto projection = camera.projectionMatrix(
+    // Reuse the complete rendering preparation path.
+    // No OpenGL context or GPU allocation is required.
+    (void)slicer::render::prepareSceneMatrices(
+        camera,
         aspectRatio,
-        *m_referenceBounds
-    );
-
-    Renderer::validateTransformation(
-        view,
-        projection
+        *m_referenceBounds,
+        object
     );
 }
 
@@ -852,7 +2198,7 @@ void Viewport::fitScene()
 {
     if (
         !m_functionsReady ||
-        !m_model ||
+        !m_object ||
         !m_renderer ||
         !m_referenceBounds ||
         width() <= 0 ||
@@ -874,11 +2220,14 @@ void Viewport::fitScene()
         auto candidateCamera = m_camera;
 
         candidateCamera.fitToBounds(
-            m_model->bounds,
+            m_object->worldBounds(),
             aspectRatio
         );
 
-        validateCameraForRendering(candidateCamera);
+        validateCameraForRendering(
+            candidateCamera,
+            m_object.get()
+        );
 
         // Commit only the successfully validated camera.
         m_camera = candidateCamera;

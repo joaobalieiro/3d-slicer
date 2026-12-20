@@ -1,6 +1,6 @@
 #pragma once
 
-#include <QDockWidget>
+#include <QScrollArea>
 #include <QString>
 
 class QLabel;
@@ -25,7 +25,7 @@ namespace slicer::io
  *
  * All interface operations must occur on the GUI thread.
  */
-class ModelInformationPanel : public QDockWidget
+class ModelInformationPanel : public QScrollArea
 {
 public:
     /**

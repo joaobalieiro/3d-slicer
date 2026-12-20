@@ -46,6 +46,19 @@ namespace slicer::geometry
     {
     public:
         /**
+         * @brief Reserves room for at least the specified total face count.
+         *
+         * The mesh size, winding, indices and vertex storage are preserved.
+         * A growing allocation invalidates references to stored triangles.
+         * A smaller request never shrinks the existing capacity.
+         *
+         * @param count Validated total number of triangles.
+         * @throws std::length_error if count exceeds the storage limit.
+         * @throws std::bad_alloc if allocation fails.
+         */
+        void reserveFaces(std::size_t count);
+
+        /**
          * @brief Inserts a vertex into the mesh.
          *
          * @param position Vertex position in local coordinates (mm).

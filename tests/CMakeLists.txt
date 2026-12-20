@@ -66,6 +66,58 @@ add_test(
     COMMAND matrix_tests
 )
 
+add_executable(quaternion_tests
+    test_quaternion.cpp
+)
+
+target_link_libraries(quaternion_tests PRIVATE
+    slicer_core
+)
+
+add_test(
+    NAME quaternion_tests
+    COMMAND quaternion_tests
+)
+
+add_executable(transform_tests
+    test_transform.cpp
+)
+
+target_link_libraries(transform_tests PRIVATE
+    slicer_core
+)
+
+add_test(
+    NAME transform_tests
+    COMMAND transform_tests
+)
+
+add_executable(object_state_tests
+    test_object_state.cpp
+)
+
+target_link_libraries(object_state_tests PRIVATE
+    slicer_core
+)
+
+add_test(
+    NAME object_state_tests
+    COMMAND object_state_tests
+)
+
+add_executable(picking_tests
+    test_picking.cpp
+)
+
+target_link_libraries(picking_tests PRIVATE
+    slicer_core
+)
+
+add_test(
+    NAME picking_tests
+    COMMAND picking_tests
+)
+
 add_executable(mesh_primitives_tests
     test_mesh_primitives.cpp
 )
@@ -175,3 +227,18 @@ add_test(
     NAME imported_model_tests
     COMMAND imported_model_tests
 )
+
+# Exercise the worker and screen-space calculations even with GUI disabled.
+add_executable(model_import_tests
+    ImportTestSupport.hpp
+    test_model_import.cpp
+)
+target_link_libraries(model_import_tests PRIVATE slicer_import)
+add_test(NAME model_import_tests COMMAND model_import_tests)
+set_tests_properties(model_import_tests PROPERTIES TIMEOUT 60)
+
+add_executable(gizmo_drag_tests test_gizmo_drag.cpp)
+target_include_directories(gizmo_drag_tests PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src
+)
+add_test(NAME gizmo_drag_tests COMMAND gizmo_drag_tests)

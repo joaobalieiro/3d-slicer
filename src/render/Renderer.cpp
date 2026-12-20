@@ -1,20 +1,13 @@
 #include "Renderer.hpp"
 #include "RenderMesh.hpp"
-#include "GpuMatrix.hpp"
 
 #include <QDebug>
 
-#include <array>
-#include <exception>
 #include <limits>
-
-#include "math/Matrix.hpp"
-
-using slicer::render::toGpuMatrix;
 
 bool Renderer::initialize(
     QOpenGLFunctions_3_3_Core& gl,
-    const slicer::geometry::Mesh& mesh
+    const slicer::render::RenderMesh& data
 )
 {
     if (!initializeShaders())
@@ -22,7 +15,7 @@ bool Renderer::initialize(
         return false;
     }
 
-    if (!initializeBuffers(gl, mesh))
+    if (!initializeBuffers(gl, data))
     {
         return false;
     }
@@ -32,63 +25,14 @@ bool Renderer::initialize(
     return true;
 }
 
-void Renderer::validateTransformation(
-    const slicer::math::Matrix4& view,
-    const slicer::math::Matrix4& projection
-)
-{
-    using namespace slicer::math;
-
-    // Match the transformation used by renderMesh.
-    // The model remains in its original coordinates.
-    const Matrix4 model = identity();
-
-    const Matrix4 mvp = multiply(
-        projection,
-        multiply(view, model)
-    );
-
-    // Reuse the existing checked conversion function
-    // without allocating resources or uploading uniforms.
-    (void)toGpuMatrix(model);
-    (void)toGpuMatrix(mvp);
-}
-
 void Renderer::renderMesh(
     QOpenGLFunctions_3_3_Core& gl,
-    const slicer::math::Matrix4& view,
-    const slicer::math::Matrix4& projection
+    const slicer::render::MeshUniforms& uniforms,
+    bool selected
 )
 {
     if (m_vertexCount == 0)
     {
-        return;
-    }
-
-    using namespace slicer::math;
-
-    std::array<GLfloat, 16> gpuModel{};
-    std::array<GLfloat, 16> gpuMvp{};
-
-    try
-    {
-        // Camera interaction changes the view and
-        // projection matrices, not the model geometry.
-        const Matrix4 model = identity();
-
-        const Matrix4 mvp = multiply(
-            projection,
-            multiply(view, model)
-        );
-
-        gpuModel = toGpuMatrix(model);
-        gpuMvp = toGpuMatrix(mvp);
-    }
-    catch (const std::exception& error)
-    {
-        qCritical() << "Matrix preparation failed:"
-                    << error.what();
-
         return;
     }
 
@@ -98,20 +42,28 @@ void Renderer::renderMesh(
         return;
     }
 
-    // Column-major matrix data is uploaded without
-    // transposition. GLSL uses column-vector mathematics.
-    gl.glUniformMatrix4fv(
-        m_modelLocation,
+    // Upload the validated column-major coefficients.
+    // The original VBO remains unchanged during object
+    // transformations and camera navigation.
+    gl.glUniformMatrix3fv(
+        m_normalLocation,
         1,
         GL_FALSE,
-        gpuModel.data()
+        uniforms.normal.data()
     );
 
     gl.glUniformMatrix4fv(
         m_mvpLocation,
         1,
         GL_FALSE,
-        gpuMvp.data()
+        uniforms.mvp.data()
+    );
+
+    // Selection is independent of mesh geometry,
+    // object transformations and camera navigation.
+    gl.glUniform1i(
+        m_selectedLocation,
+        selected ? 1 : 0
     );
 
     {
@@ -164,16 +116,20 @@ bool Renderer::initializeShaders()
         return false;
     }
 
-    m_modelLocation =
-        m_shaderProgram.uniformLocation("uModel");
+    m_normalLocation =
+        m_shaderProgram.uniformLocation("uNormalMatrix");
 
     m_mvpLocation =
         m_shaderProgram.uniformLocation("uMVP");
 
-    if (m_modelLocation < 0 ||
-        m_mvpLocation < 0)
+    m_selectedLocation =
+        m_shaderProgram.uniformLocation("uSelected");
+
+    if (m_normalLocation < 0 ||
+        m_mvpLocation < 0 ||
+        m_selectedLocation < 0)
     {
-        qCritical() << "Required matrix uniforms are unavailable.";
+        qCritical() << "Required mesh uniforms are unavailable.";
 
         return false;
     }
@@ -187,30 +143,16 @@ bool Renderer::initializeShaders()
 
 bool Renderer::initializeBuffers(
     QOpenGLFunctions_3_3_Core& gl,
-    const slicer::geometry::Mesh& mesh
+    const slicer::render::RenderMesh& data
 )
 {
     using slicer::render::RenderMesh;
-    using slicer::render::buildRenderMesh;
 
-    // Validate the technical limits of the OpenGL
-    // interfaces before allocating expanded attributes.
-    //
-    // QOpenGLBuffer::allocate accepts a signed int byte count.
-    // glDrawArrays accepts a GLsizei vertex count.
-    const RenderMesh data = buildRenderMesh(
-        mesh,
-        static_cast<std::size_t>(
-            std::numeric_limits<int>::max()
-        ),
-        static_cast<std::size_t>(
-            std::numeric_limits<GLsizei>::max()
-        )
-    );
-
-    if (data.vertexCount() == 0)
+    // Validate the layout before using a buffer supplied by another stage.
+    if (data.vertexCount() == 0 ||
+        data.attributes.size() % RenderMesh::componentsPerTriangle != 0)
     {
-        qCritical() << "Mesh has no renderable triangles.";
+        qCritical() << "Expected complete renderable triangles.";
         return false;
     }
 
@@ -328,12 +270,6 @@ bool Renderer::initializeBuffers(
 
     qInfo() << "VBO allocated:"
             << actualVertexBytes << "bytes";
-
-    qInfo() << "Source vertex count:"
-            << mesh.vertexCount();
-
-    qInfo() << "Source face count:"
-            << mesh.faceCount();
 
     qInfo() << "Render vertex count:"
             << m_vertexCount;

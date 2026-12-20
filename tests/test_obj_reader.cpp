@@ -744,6 +744,40 @@ int main()
             );
         });
 
+        tests.run("OBJ face buffers reset between polygons and triangles", [&]()
+        {
+            const auto result = import(
+                SQUARE_VERTICES +
+                "f 1 2 3 4\n"
+                "f -1 -2 -3\n"
+                "f 1 4 3 2\n"
+                "f 3 2 1\n"
+            );
+            const auto& mesh = result.mesh;
+            return result.sourceFaceCount == 4 &&
+                   result.triangulatedPolygonCount == 2 &&
+                   mesh.faceCount() == 6 &&
+                   matchesFace(mesh, 0, {0, 1, 2}) &&
+                   matchesFace(mesh, 1, {0, 2, 3}) &&
+                   matchesFace(mesh, 2, {3, 2, 1}) &&
+                   matchesFace(mesh, 3, {0, 3, 2}) &&
+                   matchesFace(mesh, 4, {0, 2, 1}) &&
+                   matchesFace(mesh, 5, {2, 1, 0});
+        });
+
+        tests.run("OBJ short face cannot reuse previous indices", [&]()
+        {
+            try
+            {
+                (void)import(SQUARE_VERTICES + "f 1 2 3 4\nf 1 2\n");
+            }
+            catch (const std::runtime_error&)
+            {
+                return true;
+            }
+            return false;
+        });
+
         tests.run("OBJ clockwise polygon preserves winding", [&]()
         {
             const auto result = import(

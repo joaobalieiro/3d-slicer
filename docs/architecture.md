@@ -2,24 +2,22 @@
 
 ## 1. Overview
 
-The project is a modular 3D printing slicer developed
-in C++20, with an emphasis on computational geometry,
-mathematical optimization and topology optimization.
+This document covers the Phase 2 implementation in [v0.3.0](../README.md#download-for-windows), built from [`663df89`](https://github.com/joaobalieiro/3d-slicer/commit/663df8944e54d7d3017a0eb2baf8ddc2f6555a53). The C++20 core keeps geometry and object state independent of Qt and OpenGL. The graphical application edits one model at a time. The [Phase 1 audit](#13-phase-1-technical-audit) records the original viewer, and the [Phase 2 audit](#15-phase-2-technical-audit) covers object manipulation.
 
-The graphical interface and mathematical core are
-designed as independent components.
+See the [usage guide](../README.md#using-the-application) for interactive controls and the [testing strategy](#11-testing-strategy) for the current regression inventory.
 
 ## 2. Current Modules
 
 | Module | Responsibility |
 |---|---|
-| app | Application initialization and lifecycle |
+| app | Startup, background import and CPU preparation of replacement candidates |
 | core | Independent domain logic |
-| core/math | Vector and matrix operations |
-| core/geometry | Indexed meshes, primitives, geometric analysis and topology |
+| core/math | Vector operations, homogeneous matrices, matrix inversion and unit quaternion rotations |
+| core/scene | Object state, pose edits, history, world and surface bounds, placement and volume checks |
+| core/geometry | Indexed meshes, primitives, geometric analysis, topology and ray picking |
 | core/camera | Orbital camera, scene framing and adaptive perspective clipping |
 | io | STL and OBJ mesh import, polygon triangulation and imported model metadata |
-| ui | File selection, active model management, information panel and OpenGL viewport |
+| ui | Main window, fixed sidebar, camera input, selection, gizmo and scene transactions |
 | render | Mesh and spatial reference attribute preparation and OpenGL rendering |
 | tests | Automated tests |
 | docs | Technical documentation |
@@ -73,8 +71,7 @@ presents the rendered scene.
 The vertex shader applies the model-view-projection
 transformation.
 
-The fragment shader implements ambient and diffuse
-Lambert lighting in world coordinates.
+The fragment shader combines ambient and Lambert diffuse terms in view space. The light points toward the upper right of the view. The `uSelected` uniform changes the material from blue to orange without rebuilding vertex attributes.
 
 Depth testing resolves surface visibility.
 Back-face culling is enabled for imported triangular
@@ -84,33 +81,19 @@ The original face winding is preserved during import.
 Open surfaces and incorrectly oriented faces may
 therefore disappear when viewed from the back.
 
-The current model transformation is the identity matrix.
+The object starts with an identity pose. `prepareSceneMatrices` in `src/render/SceneMatrices.hpp` prepares camera matrices and, when an object is present, its `MeshUniforms`. For a rigid view matrix V, model matrix M and projection P, the uploaded position and normal transforms are
 
-The Renderer exposes validateTransformation to check
-the numerical representability of the initial model,
-view and projection transformation before replacement.
+    uMVP          = P * V * M
+    uNormalMatrix = V_linear * transpose(inverse(M_linear))
 
-Both renderers share the toGpuMatrix function
-defined in GpuMatrix.hpp.
+The normal transform reuses the cached model inverse. Translation drops out and non-uniform positive scale is accounted for. Before normalization, the fragment shader divides a nonzero normal by its largest absolute component to reduce overflow risk.
 
-This function converts double-precision matrices
-to sixteen single-precision coefficients while
-preserving column-major storage.
-
-Non-finite coefficients and values outside the
-float range are rejected before conversion.
-
-The conversion function is independent of Qt,
-OpenGL and GPU resources.
-
-Renderer::validateTransformation uses the same
-conversion policy as graphical rendering.
+`toGpuMatrix` checks finite range before converting column-major coefficients to single precision. Candidate validation, picking and painting use the same scene preparation routine. When the scene is empty, the view and projection still drive the references.
 
 Successful conversion does not guarantee exact
 single-precision geometry or rasterization accuracy.
 
-The Viewport owns an interactive orbital camera and
-provides view and projection matrices to the Renderer.
+The viewport owns the orbital camera and supplies the prepared mesh uniforms to the renderer.
 
 The Renderer does not manage camera state or process
 mouse and keyboard events.
@@ -122,11 +105,7 @@ the original mesh geometry.
 Perspective projection uses a viewport-dependent
 aspect ratio and adaptive clipping planes.
 
-Lighting remains fixed in world coordinates and
-does not follow the camera orientation.
-
-Non-uniform model scaling will require an appropriate
-inverse-transpose normal transformation.
+Changing pose or selection updates uniforms. Geometry remains in local coordinates in the existing mesh VBO.
 
 ### Spatial Reference Rendering
 
@@ -377,19 +356,25 @@ OpenGL lifecycle callbacks.
 The active ImportedModel stores the original
 mesh bounding box and Cartesian dimensions.
 
-The Viewport stores spatial reference bounds
-separately, without duplicating the model AABB.
+The ObjectState module maintains the current
+world-space bounding box independently of the
+original imported geometry.
 
-Model bounds determine automatic framing after
-successful import and explicit framing through
-the F key.
+The Viewport stores spatial reference bounds
+separately from object bounds.
+
+World-space object bounds determine automatic
+framing after successful import and explicit
+framing through the F key.
+
+The original local bounding box remains available
+for metadata inspection, pivot definition and
+restoration of the initial object pose.
 
 Reference bounds are used only to extend the
 perspective clipping interval.
 
-The shared projection is obtained through the
-OrbitCamera projectionMatrix overload accepting
-additional world-space bounds.
+The viewport evaluates `clippingPlanes` separately for the references and transformed object. It uses the smaller near distance and larger far distance to construct one projection. This avoids the artificial corners of a single enclosing box spanning both sets.
 
 The reference geometry does not change orbital
 distance constraints, the camera target or
@@ -419,9 +404,7 @@ is required during normal camera interaction.
 The reference grid has fixed dimensions,
 spacing and colors.
 
-Configurable build plate dimensions, adaptive
-grid spacing, numerical coordinate labels and
-infinite grid rendering are deferred.
+Print-volume settings do not resize this grid. The configurable visual plate and extended grid belong to Phase 3.
 
 The grid and axes remain stationary in world
 space and are not selectable objects.
@@ -435,8 +418,7 @@ and may extend outside or below the reference grid.
 Coplanar reference lines and mesh surfaces may
 produce depth-buffer artifacts.
 
-Automatic placement on the build plate will be
-introduced during object manipulation.
+Import preserves the file coordinates. Centering and bed alignment are explicit, reversible placement commands.
 
 ### Interactive Orbital Camera
 
@@ -955,7 +937,7 @@ additional empty space around elongated geometry.
 Adaptive clipping improves the useful depth range
 but does not eliminate depth-buffer precision limits.
 
-Lighting remains independent of camera orientation.
+The mesh light is defined in view space and follows the camera.
 
 ### STL Import
 
@@ -1127,12 +1109,9 @@ because vertex indexing uses a hash table.
 
 Total space complexity is O(V + F + L).
 
-Binary record decoding requires constant
-additional buffer space.
+Binary input reserves the declared face count after size validation. An open-addressed table stores indices into the mesh instead of a second copy of each coordinate triple. Table growth follows the number of distinct points. Index lookup remains valid when the mesh vertex vector reallocates.
 
-Configurable import size limits, performance
-benchmarks and broader exporter compatibility
-will be evaluated when required.
+Binary record decoding uses constant additional buffer space per record.
 
 ### OBJ Import
 
@@ -1415,8 +1394,7 @@ Total space complexity is:
 
     O(V + T + K + L)
 
-No coordinate hash table is required
-for OBJ vertex indexing.
+No coordinate hash table is required for OBJ vertex indexing. The OBJ reader reuses temporary index and normalized-coordinate vectors within one import. Each face starts with cleared working data. Separate import operations have independent storage.
 
 ### Common Mesh Loading Interface
 
@@ -1587,11 +1565,30 @@ if the underlying mesh geometry changes.
 The application currently supports one active
 imported model.
 
-The MainWindow organizes the file menu, central
-viewport, status bar and model information panel.
+`MainWindow` manages the file menu, central viewport, fixed sidebar and status bar.
 
 The Viewport owns the active ImportedModel
-through a unique ownership pointer.
+through a unique ownership pointer to an
+immutable model.
+
+A separate ObjectState instance maintains
+the editable spatial state of the object.
+
+ObjectState borrows the original indexed mesh
+through a constant reference.
+
+The imported model must remain alive at a stable
+memory address throughout the lifetime of the
+corresponding object state.
+
+Member declaration order ensures that ObjectState
+is destroyed before the imported geometry owner.
+
+Model replacement releases the previous object
+state before releasing its referenced mesh.
+
+This ownership strategy avoids duplicating vertex
+and face containers during object manipulation.
 
 The original indexed mesh is retained in CPU
 memory independently of its graphical attributes.
@@ -1625,33 +1622,42 @@ remain the responsibility of slicer_io.
 File selection cancellation does not modify
 the active model or camera state.
 
-Import operations are currently synchronous
-and execute on the graphical interface thread.
+#### Background import and cancellation
+
+`MainWindow` converts the chosen path before starting `slicer::app::ModelImport`. The coordinator accepts one request at a time. A completed result still occupies the slot until `take()` consumes it.
+
+| Stage | Owner | Work |
+|---|---|---|
+| Selection | GUI thread | Resolve the path, disable Open and show indeterminate progress with **Cancel import** |
+| Import | Worker | Load the indexed mesh, source bounds and metadata using `slicer_io` |
+| Spatial state | Worker | Construct `ObjectState` against the immutable, heap-owned model and identify vertices used by faces |
+| Graphics preparation | Worker | Build CPU attributes with `prepareUpload` and reject an empty renderable result |
+| Collection | GUI thread | Poll the future with a 33 ms timer, collect an exception, cancellation or a complete `PreparedModel` |
+| Installation | GUI thread | Validate the current camera and viewport, create GPU resources, commit and update the sidebar |
+
+`std::async` uses `std::launch::async`. The worker receives the path and stop token by value and never accesses Qt widgets, the live scene or the OpenGL context. The GUI timer checks readiness without blocking. The indicator represents activity, with no estimate of percentage complete.
+
+Cancellation is cooperative. Checks surround the major CPU stages. A read or conversion already in progress can finish first. Cancellation also takes precedence over an uncollected success or exception. A close request during import is deferred until the worker result has been discarded. The destructor requests cancellation and the future can wait for outstanding work.
 
 #### Transactional Model Replacement
 
-The Viewport replaceModel function receives
-exclusive ownership of an independently
-prepared candidate model.
+`Viewport::replaceModel` receives exclusive ownership of a prepared candidate. The old scene remains available during CPU preparation.
 
-The current model remains active during
-candidate preparation.
+1. Check the candidate, viewport and graphical resources. Frame the candidate world bounds using a copy of the current camera.
+2. Validate the shared projection and mesh uniforms for the current viewport dimensions.
+3. Make the OpenGL context current and initialize a temporary renderer with the prepared CPU attributes.
+4. Commit the renderer, object state, immutable model and camera. Reset the pose history, clear selection and invalidate old numeric drafts.
+5. Notify observers and request a repaint. Refresh the title and source metadata after the scene transaction succeeds.
 
-The replacement procedure is:
+A successful import starts unselected. A failed or canceled import leaves the previous object and its history available. A later OpenGL context recreation rebuilds upload data from the retained mesh on the GUI thread.
 
-1. Validate the graphical viewport state.
-2. Copy the current orbital camera.
-3. Frame the candidate model bounding box.
-4. Calculate the candidate view matrix.
-5. Calculate the extended perspective projection.
-6. Validate GPU transformation coefficients.
-7. Activate the viewport OpenGL context.
-8. Initialize a candidate mesh renderer.
-9. Commit the model, renderer and camera.
-10. Request a new graphical frame.
+A failed preparation operation preserves the
+previously active model, object state, renderer
+and camera.
 
-A failed preparation operation does not replace
-the previously active model, renderer or camera.
+Ownership transfers preserve the memory address
+of the imported mesh, maintaining the validity
+of the reference stored by ObjectState.
 
 A candidate renderer is destroyed before its
 OpenGL context is released during exception
@@ -1721,15 +1727,11 @@ pointer across model replacement operations.
 The original model and camera are independent
 of the OpenGL resource lifecycle.
 
-#### Model Information Panel
+#### Fixed sidebar and source metadata
 
-ModelInformationPanel is implemented as an
-independent QDockWidget.
+A horizontal `QSplitter` permits width adjustment while keeping the viewport and sidebar visible. The `QTabWidget` contains **Information** and **Transformations** in a fixed order. Tabs cannot be detached, closed or rearranged. Switching tabs preserves the scene and camera.
 
-The panel is initially positioned on the
-right side of the central viewport.
-
-It displays the following information:
+`ModelInformationPanel` displays the imported data. Its dimensions stay in local coordinates even after a rotation changes the world bounds.
 
 | Field | Data source |
 |---|---|
@@ -1804,18 +1806,9 @@ failures occurring before initializeGL is invoked.
 
 #### Current Limitations
 
-The current application is a single-model
-mesh viewer.
+The active scene holds one editable model. The grid remains fixed even when session limits are active. Support generation and slicing remain future work.
 
-Multiple simultaneous objects, object selection,
-object transformations, configurable build plates,
-support generation and slicing are deferred.
-
-Synchronous imports may temporarily block
-the graphical interface for large models.
-
-The application does not yet provide import
-progress reporting or cancellation during parsing.
+The worker cannot interrupt an individual parser call. GPU upload, scene installation and context restoration still use the GUI thread. A large transfer can delay event processing.
 
 Large models may exceed CPU or GPU memory
 capacity during transactional replacement.
@@ -1844,54 +1837,41 @@ scalability improvement.
 Model information updates are not atomic if
 an exception interrupts presentation.
 
-The current dock panel is an initial interface
-component rather than the final application
-navigation system.
+Future workspaces should reuse the sidebar and keep the viewport alive.
 
 ## 3. Future Modules
 
 | Module | Responsibility |
 |---|---|
-| input | Object selection and manipulation controls |
+| scene collection | Stable object identities, independent poses and joint preparation of multiple models |
 | supports | Support generation and validation |
 | slicing | Geometric slicing and layer generation |
 | optimization | Automatic support optimization |
 | export | Printer-specific file generation |
 
-Future modules will be introduced incrementally.
+The current **Information** and **Transformations** tabs share one persistent viewport. Future tools for support placement, optimization and export should follow that arrangement. Navigation must preserve the selection and camera.
 
-The existing io module supports STL and OBJ
-import through a common mesh loading interface.
+### Multiple models by Phase 5
 
-Graphical file selection, transactional scene
-replacement and model information display
-are available in the current application.
+The delivery target is a shared plate containing a mix of STL and OBJ parts by Phase 5. The following dependencies still assume a single active model.
 
-The final graphical interface will provide
-a modular lateral navigation system with
-dedicated workspaces for:
+| Area | Current dependency | Required change |
+|---|---|---|
+| Import and lifetime | `openModel` prepares a replacement and `replaceModel` replaces the active owner | Distinguish Add from Replace. Keep each immutable mesh alive for its own object state. A failed addition must leave existing parts intact. |
+| Selection | One selection flag and a hit on one mesh | Compare world-space hit distances across objects and return a stable object identifier with the face index. |
+| Transformation and metadata | One pose, pivot, gizmo and set of numeric drafts | Bind the sidebar and edits to the selected identifier. Never transfer pending edits to another part. |
+| Rendering and framing | One mesh renderer, one set of mesh uniforms and one object box | Draw all instances with independent poses and shared references. Distinguish framing the selection from framing the scene. |
+| History | Replacement resets one pose timeline | Associate edits with stable identities and define undo semantics for addition and removal. Avoid stale mesh references. |
+| Plate and preparation | One transformed surface is checked against session limits | Evaluate every part against the same volume and preserve the complete scene through joint preparation. |
 
-- Model information.
-- Automatic support generation and optimization.
-- Manual support placement and editing.
-- Export configuration.
-
-Workspace navigation must preserve the active
-model and camera state.
-
-Each workspace will expose the controls and
-settings required by its corresponding module.
-
-The central three-dimensional viewport remains
-independent of the selected workspace.
-
-The current information dock will evolve
-into this modular interface incrementally.
+For acceptance, add two STL files and one OBJ file to the same plate. Select, translate and rotate each part independently. Adding or editing any one part must preserve the other two meshes and poses. Prepare all three together for one print.
 
 ## 4. Dependency Rules
 
 - The graphical interface may depend on the core.
-- Tests may depend on the core, mesh import and CPU-side rendering data.
+- Tests may depend on the core, readers, CPU rendering data, the import coordinator and widget-independent gizmo calculations.
+- `slicer_import` combines `slicer_io` and `slicer_render_data`. Neither library depends on the import coordinator.
+- `GizmoDrag.hpp` defines screen-space calculations without Qt. `TransformGizmo.hpp` supplies the widget and `QPointF` adapter.
 - The core must not depend on Qt or OpenGL.
 - The camera module may depend on core mathematics
   and geometric bounding boxes.
@@ -1939,56 +1919,371 @@ into this modular interface incrementally.
 
 ## 6. Build Plate
 
-The build plate lies on the plane Z = 0 and is
-centered at the origin of the XY plane.
+### Session limits
 
-For width W, depth D and optional maximum height H:
+The bed is the plane Z = 0. **Transformations → Print volume (mm)** accepts three finite positive dimensions. X and Y are full spans centered at the origin. Height is measured from the bed. For inputs W, D and H the closed volume is
 
-- X ranges from -W/2 to W/2.
-- Y ranges from -D/2 to D/2.
-- Z ranges from 0 to H, when H is defined.
+    −W/2 ≤ x ≤ W/2
+    −D/2 ≤ y ≤ D/2
+       0 ≤ z ≤ H
 
-The build plate is a geometric reference and must
-not be included in the sliced mesh.
+The session starts without dimensions. **Apply limits** commits all three values together. Pending or invalid input preserves the last accepted volume. **Clear limits** disables checking. Opening another model keeps the session limits. No printer profile is inferred from the grid.
 
-The current application displays a fixed 100 x 100 mm
-Cartesian reference grid on the XY plane.
+`PrintVolume::check` compares the cached face-referenced bounds with all six planes in constant time. It reports X, Y, below-bed and above-top violations independently. Exact contact is allowed. The excess must exceed `64 × epsilon(double) × max(1, |limit|, axis extent)` to count as a violation. This numerical allowance provides no physical clearance.
 
-This visual reference is not yet a configurable
-physical build plate and does not enforce printer
-volume constraints.
+A warning remains visible across tabs until the surface returns inside or the limits are cleared. The user can still manipulate the object. Containment alone says nothing about watertightness, support, collision or successful printing.
 
-Configurable build plate dimensions and object
-placement will be implemented in subsequent stages.
+### Visual plate in Phase 3
 
-STL and OBJ models are initially interpreted in
-millimeters. Explicit unit conversion will be
-supported in future versions.
+The current 100 × 100 mm XY grid is a fixed reference. Phase 3 should draw a light-gray plate only within the configured footprint, extend a dark-gray grid across the visible XY plane during pan and zoom, and extend the axes while preserving their colors. These references must stay outside the printable mesh. Imported STL and OBJ coordinates are interpreted in millimeters.
 
 ## 7. Object Transformations
 
 Original mesh vertices must remain unchanged during
 object manipulation.
 
-The planned transformation convention is:
+The core/scene module implements object
+transformations independently of mesh storage,
+camera navigation and graphical resources.
+
+### Transform Representation
+
+The Transform class stores an absolute object
+pose and a fixed local pivot.
+
+The nested Pose structure contains:
+
+| Property | Representation | Units |
+|---|---|---|
+| translation | Vector3 | Millimeters |
+| rotation | Unit Quaternion | Dimensionless |
+| scale | Vector3 | Dimensionless |
+
+The initial pose uses zero translation, identity
+rotation and unit scaling along all three axes.
+
+The initial model matrix is therefore the identity
+matrix, independently of the pivot position.
+
+Importing a model preserves its original coordinates.
+
+### Transformation Composition
+
+The implementation uses homogeneous coordinates
+and column vectors.
 
     p_world = M * p_local
 
-    M = T * R * S
+The complete model transformation is:
+
+    M = T(t) * T(c) * R(q) * S * T(-c)
 
 Where:
 
-- T is the translation matrix.
-- R is the rotation matrix.
-- S is the scaling matrix.
-- M is the resulting transformation matrix.
+- t is the world-space translation.
+- c is the fixed local pivot.
+- q is the orientation quaternion.
+- R(q) is the corresponding rotation matrix.
+- S contains the local scaling factors.
 
-These transformations use homogeneous coordinates.
+The transformation applies the following operations:
+
+1. Translate the local pivot to the origin.
+2. Apply local-axis scaling.
+3. Apply the object rotation.
+4. Restore the original pivot position.
+5. Apply world-space translation.
+
+The pivot is mapped to:
+
+    c_world = c + t
+
+Rotation and scaling therefore preserve the
+translated pivot position.
+
+### Affine Matrix Construction
+
+The linear component is computed as:
+
+    A = R(q) * S
+
+The complete affine transformation can then
+be expressed as:
+
+    p_world = A * p_local + b
+
+Where:
+
+    b = t + (c - A * c)
+
+This equivalent formulation reduces the number
+of complete 4x4 matrix multiplications.
+
+Grouping the pivot correction before adding the
+world translation reduces avoidable precision
+loss when the linear component is the identity.
+
+### Pivot Definition
+
+The initial pivot is the center of the original
+local axis-aligned bounding box.
+
+Each component is calculated using std::midpoint
+through the existing AABB::center implementation.
+
+The bounding box center is a geometric reference
+independent of mesh density and face connectivity.
+
+It may differ from the vertex centroid, surface
+centroid or physical center of mass.
+
+The pivot remains fixed in local coordinates
+throughout the lifetime of the object state.
+
+### Scaling Policy
+
+Scaling factors must be finite and strictly positive.
+
+Non-uniform scaling is supported by the mathematical
+representation.
+
+Zero scaling is rejected because it produces a
+singular transformation.
+
+Negative scaling and reflection are excluded from
+the current object transformation policy.
+
+Scaling controls are outside the initial graphical
+manipulation scope.
+
+### Incremental Transformations
+
+Translation increments are expressed along fixed
+world axes.
+
+Rotation increments are composed through left
+multiplication using unit quaternions.
+
+    q_new = delta * q_current
+
+Quaternion normalization limits accumulated
+orientation drift during successive rotations.
+
+The absolute pose remains independent of the
+original vertex coordinates.
+
+### Matrix Caching
+
+Transform stores two validated matrices:
+
+- The local-to-world model matrix.
+- The world-to-local inverse matrix.
+
+Both matrices are calculated during pose updates.
+
+Read-only matrix access requires constant time
+without additional matrix reconstruction.
+
+The inverse maps picking rays into local coordinates and supplies the inverse linear coefficients for normal transformation.
+
+### Transactional Transform Updates
+
+The setPose operation validates the complete
+candidate pose before replacing the current state.
+
+Validation includes:
+
+- Finite translation components.
+- Finite and strictly positive scaling factors.
+- Representable affine matrix coefficients.
+- Successful model matrix inversion.
+- Inverse residual validation.
+
+The candidate matrices are constructed before
+the stored pose and matrices are replaced.
+
+A failed operation preserves the previously
+validated transformation.
+
+### ObjectState
+
+ObjectState associates the original indexed
+geometry with its editable spatial representation.
+
+It maintains:
+
+- A non-owning reference to the original mesh.
+- The original local bounding box.
+- The current Transform instance.
+- Cached bounds of the linear transformation.
+- The world-space bounding box over all stored vertices.
+- Face-referenced bounds for volume checks. If every vertex is used, the full box already provides these bounds. If no face exists, `surfaceBounds()` returns an empty optional.
+
+During construction, a byte mask records which vertices are referenced by faces. The object retains an immutable shared mask only when some vertices are unused and at least one face exists. Candidate poses share this mask and the original mesh. All face indices participate, even for degenerate triangles that the renderer may skip.
+
+The mesh must remain alive and geometrically
+unchanged while referenced by ObjectState.
+
+ObjectState does not allocate a second vertex
+container or duplicate face connectivity.
+
+### World-Space Bounding Boxes
+
+The world-space axis-aligned bounding box is
+calculated from transformed mesh vertices.
+
+For every stored vertex p_i:
+
+    p_i_world = A * p_i + b
+
+The minimum and maximum coordinates are determined
+independently along each Cartesian axis.
+
+All stored vertices participate in the calculation,
+including vertices that are not referenced by faces.
+
+This preserves consistency with the original
+mesh bounding box and import metadata.
+
+The calculation uses actual transformed vertices
+to obtain tight axis-aligned bounds up to
+floating-point precision.
+
+Transforming only the eight corners of the original
+bounding box could introduce unnecessary empty
+space around asymmetric or rotated geometry.
+
+### Bounding Box Cache
+
+The cached linear bounding box contains the
+component-wise extrema of:
+
+    p_i_linear = A * p_i
+
+For a fixed linear transformation, a change in
+the affine translation component shifts every
+vertex by the same displacement.
+
+Consequently:
+
+    minimum_world = minimum_linear + b
+    maximum_world = maximum_linear + b
+
+Pure translations reuse the cached linear bounds.
+
+Rotation and scaling changes require a new traversal
+of the original vertices.
+
+The linear matrix coefficients are compared exactly.
+A tolerance-based comparison could incorrectly reuse
+stale bounds after small rotations of large geometry.
+
+World-space bounds are reconstructed from the absolute
+affine offset to avoid accumulated translation drift.
+
+### Transactional Object State Updates
+
+ObjectState prepares an independent candidate
+transformation before updating its cached geometry.
+
+The candidate operation:
+
+1. Validates the requested pose.
+2. Constructs the candidate transformation.
+3. Determines whether the linear cache is reusable.
+4. Recalculates linear bounds when required.
+5. Calculates the final world-space bounds.
+6. Validates the representability of all dimensions.
+7. Commits the transformation and bounding boxes.
+
+Finite bounding box endpoints alone do not guarantee
+that their Cartesian differences are representable.
+
+The dimensions are therefore validated before
+the candidate state is committed.
+
+A failed operation preserves the original pose,
+transformation matrices and cached bounding boxes.
+
+### State Restoration
+
+Resetting the object restores zero translation,
+identity rotation and unit scaling.
+
+The original local pivot is preserved.
+
+`ObjectState::reset` restores both sets of caches from their local bounds in constant time. The graphical **Reset** command goes through the validated pose-edit path so it can be undone. Restoring a different linear transformation through that path may require a vertex traversal.
+
+### Computational Complexity
+
+Let V be the number of stored vertices and F the number of triangular faces.
+
+| Operation | Time | Auxiliary space |
+|---|---|---|
+| Transform construction | O(1) | O(1) |
+| Pose validation | O(1) | O(1) |
+| Model matrix construction | O(1) | O(1) |
+| Inverse matrix construction | O(1) | O(1) |
+| ObjectState construction including face membership | O(V + F) | O(V) |
+| Pure translation | O(1) | O(1) |
+| Rotation with updated world bounds | O(V) | O(1) |
+| Scaling with updated world bounds | O(V) | O(1) |
+| Bounding box query | O(1) | O(1) |
+| Direct `ObjectState::reset` | O(1) | O(1) |
+| Picking after a local box hit | O(F) | O(1) |
+| Placement from face vertices | O(F) | O(1) |
+| Volume check using cached surface bounds | O(1) | O(1) |
+| History bookkeeping excluding pose installation | O(1) | O(1) |
+
+The original mesh storage is excluded from
+auxiliary space complexity because it is owned
+by the imported model and remains unchanged.
+
+### Picking and direct manipulation
+
+An isolated left press tests the selected object's gizmo before testing the mesh. For viewport dimensions W and H in logical pixels, the cursor maps to OpenGL coordinates as `x_ndc = 2x/W − 1` and `y_ndc = 1 − 2y/H`. `makePickRay` unprojects the cursor with the current view and projection. The ray begins at the near plane and excludes the far endpoint.
+
+The inverse model matrix maps the origin as a point and the unit world direction as a vector. Keeping the transformed direction unnormalized preserves the ray parameter in world millimeters under non-uniform scale. A local bounding-box miss avoids the triangle traversal. After a box hit, the nearest front-facing Möller–Trumbore intersection determines selection. The source face index belongs to the original indexed mesh. An empty click clears the selection.
+
+| Gesture | Computation | Guard |
+|---|---|---|
+| Drag surface | Intersect successive cursor rays with the horizontal plane through the initial hit and change X and Y from the original pose | Skip unstable near-horizontal intersections |
+| Drag arrow | Recover signed displacement on a projected world axis with perspective correction | Reject unstable inversion near the vanishing point |
+| Drag ring | Recover an angle from the projected ring, unwrap successive changes and compose a world-axis rotation from the initial orientation | Guard the pivot and segments crossing it |
+
+The platform drag threshold separates a click from a preview. Returning to the initial cursor point restores the initial translation. A completed drag contributes at most one undo entry. Escape during the preview restores the committed pose. The overlay uses logical pixels. `GizmoDrag.hpp` isolates the projection calculations for tests without a window.
+
+### Absolute fields and incremental rotations
+
+`TransformPanel` accepts absolute translations in millimeters and Euler angles in degrees. The core works in radians. For column vectors, the rotation is `Rz(z) Ry(y) Rx(x)`. The quaternion is authoritative. `PoseEdit` merges only modified components into the current pose and uses the same Euler branch for display and partial edits.
+
+Away from a singularity, the editor compares two equivalent Euler triples using wrapped angular differences from the previous display. At a pitch of ±90° it preserves the prior X angle and adjusts Z to represent the same orientation. A world-axis increment left-multiplies the current quaternion. Re-expressing that result can change more than one field.
+
+While the viewport has focus, Left/Right, Down/Up and Page Down/Page Up change X, Y and Z respectively by one millimeter. Shift applies a five-degree world rotation with the same sign. Unsubmitted numeric fields survive a refresh. Apply or discard them before placement or reset. Successful model replacement clears the draft and its angle reference.
+
+### Placement and history
+
+`makePlacementPose` measures transformed face vertices with a temporary zero translation. It preserves the local pivot, orientation and scale. **Center XY** sets X and Y translation to the negative midpoints of the corresponding extrema, preserving Z. **Drop to Bed** sets Z translation to the negative minimum Z and preserves X and Y. Unreferenced OBJ positions affect the original bounds but do not directly enter surface extrema.
+
+`Viewport::installPose` validates a candidate state against the current camera, clipping and GPU coefficient ranges before swapping it into the viewport. The renderer and the source VBO stay in place. A failed installation leaves the active pose unchanged.
+
+`PoseHistory` uses a circular buffer of 101 poses for up to 100 reversible changes. It stores no mesh or GPU data. A changed pose after undo discards redo. A no-op keeps redo available. Translation and scale compare exactly. Rotation matrix entries may differ by up to 16 times double-precision machine epsilon. The restore callback must succeed before the history cursor moves.
+
+With the model selected and the viewport focused, use Ctrl+Z to undo and Ctrl+Y or Ctrl+Shift+Z to redo. History covers poses only. Camera navigation, selection and volume settings are separate. A successful replacement begins a new timeline.
 
 ## 8. Mathematical Core
 
 The mathematical core implements three-dimensional
-Euclidean vector operations using double precision.
+Euclidean vector operations, homogeneous matrix
+transformations and unit quaternion rotations
+using double precision.
+
+All mathematical modules remain independent of
+Qt, OpenGL and external mathematics libraries.
+
+The core provides reusable operations for geometry
+processing, camera navigation, object transformations
+and future computational geometry algorithms.
 
 ### Vector Operations
 
@@ -2047,6 +2342,10 @@ row and column indices.
 | identity | Identity matrix construction |
 | multiply | Matrix-matrix multiplication |
 | transform | Matrix-vector multiplication |
+| transpose | Matrix transposition |
+| inverse | General 4x4 matrix inversion |
+| transformPoint | Homogeneous point transformation and perspective division |
+| transformDirection | Affine direction transformation without translation |
 | translation | Translation matrix |
 | scaling | Scaling matrix |
 | rotationX | Right-handed X-axis rotation |
@@ -2082,9 +2381,299 @@ The rendering transformation is:
 Matrix coefficients are converted to single precision
 at the rendering boundary.
 
-Determinants, inverse matrices, orthographic
-projection and additional transformation operations
-will be introduced when required by later algorithms.
+#### Matrix Transposition
+
+The transpose function exchanges matrix rows
+and columns while preserving the original matrix.
+
+Transposition operates on mathematical indices
+independently of the underlying column-major
+storage representation.
+
+#### Matrix Inversion
+
+The inverse function implements Gauss-Jordan
+elimination with partial pivoting.
+
+The algorithm operates on an augmented 4x8 matrix
+containing the input matrix and the identity matrix.
+
+For each pivot column, the algorithm:
+
+1. Selects the remaining row with the largest
+   absolute pivot coefficient.
+2. Exchanges rows when necessary.
+3. Normalizes the pivot row.
+4. Eliminates the pivot coefficient from every
+   other row.
+
+Fused multiply-add operations reduce intermediate
+rounding during elimination.
+
+A zero pivot after partial pivoting indicates
+that elimination cannot continue.
+
+The implementation avoids a fixed absolute pivot
+threshold because valid transformations may contain
+coefficients with substantially different magnitudes.
+
+The resulting inverse is validated in both
+multiplication orders:
+
+    A * inverse(A) ≈ I
+    inverse(A) * A ≈ I
+
+Residual validation uses scaled products and
+a combined absolute and relative tolerance based
+on double-precision machine epsilon.
+
+The absolute component accommodates rounding errors
+in entries whose expected value is zero.
+
+The relative component accounts for the magnitude
+of the terms involved in each matrix product.
+
+The validation detects unacceptable residuals.
+It does not provide a condition number estimate
+or guarantee a small forward error for arbitrarily
+ill-conditioned matrices.
+
+Invalid inputs, singular matrices, unacceptable
+residuals and non-representable intermediate results
+are reported through exceptions.
+
+The implementation has constant time and auxiliary
+space complexity for the fixed 4x4 matrix dimension.
+
+#### Point and Direction Transformations
+
+The transformPoint function extends a three-dimensional
+point using homogeneous coordinate w = 1.
+
+After matrix multiplication, the resulting Cartesian
+coordinates are recovered through perspective division:
+
+    x = x' / w'
+    y = y' / w'
+    z = z' / w'
+
+A zero homogeneous denominator is rejected.
+
+Negative homogeneous denominators remain valid
+for the mathematical transformation. Visibility
+and clipping decisions belong to the corresponding
+projection or rendering algorithms.
+
+The transformDirection function extends a direction
+using homogeneous coordinate w = 0.
+
+Affine translation therefore has no effect on
+the resulting direction.
+
+The function requires an affine transformation
+with the final mathematical row:
+
+    [0, 0, 0, 1]
+
+Direction transformations preserve the effect
+of scaling and do not normalize their results.
+
+Surface normals under non-uniform scaling require
+the inverse-transpose transformation of the linear
+component of the model matrix.
+
+Determinants and orthographic projection remain
+available for future implementation when required
+by the corresponding algorithms.
+
+### Quaternion Operations
+
+The Quaternion module represents three-dimensional
+rotations using double-precision unit quaternions.
+
+The representation follows a right-handed Cartesian
+coordinate system and stores components in
+scalar-first order:
+
+    q = (w, x, y, z)
+
+The default quaternion represents the identity
+rotation:
+
+    q = (1, 0, 0, 0)
+
+All components are dimensionless.
+
+The quaternions q and -q represent the same
+physical orientation.
+
+| Operation | Responsibility |
+|---|---|
+| Quaternion | Identity construction and component normalization |
+| fromAxisAngle | Rotation around an arbitrary nonzero axis |
+| fromEuler | Construction from fixed-axis Euler angles |
+| compose | Hamilton product and rotation composition |
+| conjugate | Quaternion conjugation |
+| inverse | Inverse unit quaternion rotation |
+| toMatrix | Homogeneous rotation matrix construction |
+| toEuler | Euler angle extraction |
+
+#### Unit-Length Invariant
+
+Quaternion components are private to preserve
+the unit-length invariant.
+
+Construction rejects non-finite components
+and the zero quaternion.
+
+Normalization first divides all components
+by their largest absolute magnitude.
+
+This rescaling avoids unnecessary overflow and
+underflow when calculating the Euclidean norm
+of finite components with extreme magnitudes.
+
+The scaled quaternion has a norm between 1 and 2
+before final normalization.
+
+Rotation composition automatically normalizes
+the resulting quaternion to limit accumulated
+floating-point drift.
+
+#### Axis-Angle Representation
+
+An axis-angle rotation uses a normalized direction
+u and a signed angle theta expressed in radians.
+
+The resulting quaternion is:
+
+    q = (cos(theta / 2), u * sin(theta / 2))
+
+The input axis is normalized internally using
+the existing Vector module.
+
+Zero axes and non-finite inputs are rejected.
+
+#### Rotation Composition
+
+Quaternion composition uses the Hamilton product.
+
+Given two quaternions:
+
+    q1 = (w1, u)
+    q2 = (w2, v)
+
+Their product is:
+
+    w = w1 * w2 - dot(u, v)
+
+    xyz = w1 * v + w2 * u + cross(u, v)
+
+The composition order follows the column-vector
+convention used by the Matrix module.
+
+The expression:
+
+    q1.compose(q2)
+
+applies q2 first and q1 second.
+
+For an existing orientation q and an incremental
+rotation delta, world-axis composition uses:
+
+    q_new = delta.compose(q)
+
+Local-axis composition uses:
+
+    q_new = q.compose(delta)
+
+Rotation composition is generally noncommutative.
+
+#### Conjugation and Inversion
+
+Quaternion conjugation preserves the scalar
+component and negates the vector components.
+
+    conjugate(q) = (w, -x, -y, -z)
+
+Because Quaternion maintains unit length,
+the inverse rotation is obtained directly
+through conjugation.
+
+    inverse(q) = conjugate(q)
+
+This avoids general matrix inversion when
+only an inverse rotation is required.
+
+#### Homogeneous Rotation Matrices
+
+The toMatrix function constructs a 4x4 homogeneous
+rotation matrix compatible with Matrix4.
+
+The upper-left 3x3 block contains the rotation.
+
+The translation column is zero and the final
+mathematical row is:
+
+    [0, 0, 0, 1]
+
+The resulting transformation preserves Euclidean
+lengths and angles up to floating-point rounding.
+
+#### Euler Angle Convention
+
+Euler angles are expressed in radians within
+the mathematical core.
+
+The adopted convention uses rotations about
+fixed world axes in the following composition:
+
+    R = Rz(gamma) * Ry(beta) * Rx(alpha)
+
+The X rotation is applied first, followed by
+the Y rotation and finally the Z rotation.
+
+The corresponding quaternion composition is:
+
+    q = qz * qy * qx
+
+Euler extraction returns angles in the ranges:
+
+- X: [-pi, pi].
+- Y: [-pi/2, pi/2].
+- Z: [-pi, pi].
+
+The extraction algorithm uses coupled half-angle
+expressions and atan2 to recover the orientation
+while reducing sensitivity near Euler singularities.
+
+At positive or negative gimbal lock, the X angle
+is set to zero and the Z angle absorbs the
+remaining coupled rotation.
+
+Different Euler angle combinations may represent
+the same orientation.
+
+The quaternion remains the authoritative
+representation of the rotation.
+
+Euler angles are suitable for numerical input
+and display. Repeated conversion through Euler
+angles should be avoided during incremental
+rotation updates.
+
+#### Computational Complexity
+
+All quaternion operations use a fixed number
+of scalar and vector operations.
+
+Time complexity: O(1).
+
+Auxiliary space complexity: O(1).
+
+No dynamic memory allocation is required for
+the quaternion representation or successful
+rotation calculations.
 
 ### Indexed Mesh Representation
 
@@ -2336,7 +2925,7 @@ spaced coordinates.
 
 ## 10. Build System
 
-The project uses CMake and Ninja.
+The project requires CMake 3.28 or later and C++20. Local examples use Ninja. Windows CI uses the Visual Studio generator.
 
 Available build options:
 
@@ -2375,23 +2964,16 @@ It contains the specialized STL and OBJ readers,
 the common MeshLoader interface and ImportedModel
 construction.
 
-The graphical application links slicer_core,
-slicer_io and slicer_render_data.
+When `SLICER_BUILD_GUI` or `BUILD_TESTING` is enabled, CMake also builds `slicer_import` and links it publicly to `slicer_io`, `slicer_render_data` and `Threads::Threads`. This keeps the CPU import coordinator available in headless tests without introducing a Qt dependency in the readers.
 
-MainWindow, Viewport and ModelInformationPanel
-belong to the graphical application target.
+| GUI | Tests | Targets in addition to `slicer_core`, `slicer_io` and `slicer_render_data` |
+|---|---|---|
+| OFF | OFF | None |
+| OFF | ON | `slicer_import` and the CTest executables |
+| ON | OFF | `slicer_import` and the `slicer` application |
+| ON | ON | `slicer_import`, `slicer` and the CTest executables |
 
-Qt AUTOMOC is enabled for the application target
-to generate the meta-object implementation
-required by Viewport graphical state signals.
-
-All three static libraries are available when
-SLICER_BUILD_GUI is disabled.
-
-Qt and OpenGL dependencies remain restricted to
-the graphical application target.
-
-Shader sources are embedded as Qt resources.
+The graphical target owns `MainWindow`, `Viewport`, both sidebar pages, the gizmo widget and both OpenGL renderers. Qt AUTOMOC supplies the required meta-object code. Qt Widgets, OpenGL and OpenGLWidgets are required only for GUI builds. See [Windows build instructions](../README.md#build-from-source-on-windows) and the [headless build](../README.md#headless-build-without-qt).
 
 ## 11. Testing Strategy
 
@@ -2405,19 +2987,25 @@ The current test executables are:
 | Executable | Responsibility | Test cases |
 |---|---|---|
 | vector_tests | Fundamental vector operations | 69 |
-| mesh_tests | Indexed mesh structural integrity | 21 |
+| mesh_tests | Indexed mesh structural integrity | 25 |
 | mesh_geometry_tests | Geometric calculations | 63 |
 | mesh_topology_tests | Edge incidence and connectivity | 35 |
-| matrix_tests | Homogeneous matrix transformations | 50 |
+| matrix_tests | Homogeneous transformations, transposition and matrix inversion | 86 |
+| quaternion_tests | Unit quaternion rotations, composition and Euler conversions | 8 |
+| transform_tests | Poses, pivoted transformations, Euler edits and history | 22 |
+| object_state_tests | Bounds, placement, volume checks and transactional updates | 29 |
+| picking_tests | Ray clipping, local bounds and transformed triangle selection | 12 |
 | mesh_primitives_tests | Primitive mesh construction | 28 |
-| render_mesh_tests | CPU-side rendering attributes, graphics capacity and GPU matrix conversion | 28 |
-| stl_reader_tests | ASCII and binary STL import | 59 |
-| obj_reader_tests | OBJ import and polygon triangulation | 91 |
+| render_mesh_tests | CPU attributes, capacity, scene matrices and GPU conversion | 31 |
+| stl_reader_tests | ASCII and binary STL import | 64 |
+| obj_reader_tests | OBJ import and polygon triangulation | 93 |
 | mesh_loader_tests | Common mesh loading interface and default metadata initialization | 28 |
 | orbit_camera_tests | Orbital camera mathematics and additional reference clipping | 83 |
 | reference_grid_tests | Spatial reference geometry and attribute validation | 21 |
 | imported_model_tests | Imported model metadata and module integration | 28 |
-| Total | | 604 |
+| model_import_tests | Single-request import, cancellation, failure, reuse and shutdown | 7 |
+| gizmo_drag_tests | Axis displacement, pivot stability and rotation tracking | 10 |
+| Total | 19 executables | 742 |
 
 Each executable reports individual test results
 and returns a nonzero exit code if any test fails.
@@ -2432,6 +3020,49 @@ rendering attribute preparation.
 
 The matrix tests validate the complete
 model-view-projection transformation.
+
+Additional matrix regression cases cover:
+
+- Matrix transposition and double transposition.
+- Identity and affine matrix inversion.
+- Rotation and scaling inversion.
+- Perspective projection inversion.
+- Combined transformation inversion.
+- Partial pivoting and row permutations.
+- Singular and nearly dependent matrices.
+- Extreme numerical magnitudes.
+- Homogeneous point transformations.
+- Perspective division and invalid denominators.
+- Affine direction transformations.
+- Translation independence for directions.
+- Invalid inputs and numerical overflow.
+
+Quaternion regression cases cover:
+
+- Identity orientation.
+- Normalization across extreme component magnitudes.
+- Equivalent quaternion signs.
+- Axis-angle construction.
+- World-axis rotation composition.
+- Euler angle composition and reconstruction.
+- Inverse rotations and Euclidean length preservation.
+- Positive and negative Euler singularities.
+- Invalid quaternion components, axes and angles.
+
+Rotation equivalence is evaluated through
+the corresponding transformation matrices.
+
+This comparison accommodates equivalent quaternion
+signs and non-unique Euler angle representations.
+
+The quaternion tests use an absolute tolerance
+of 1e-12 for dimensionless rotation matrix
+coefficients and the selected small-scale
+length preservation case.
+
+This tolerance is specific to these regression
+cases and does not define a global geometric
+acceptance policy.
 
 CPU-side rendering attribute tests do not require
 a graphical context.
@@ -2762,9 +3393,40 @@ introduced during the Phase 1 audit validate:
 Temporary diagnostic modifications used during
 manual validation are removed from production code.
 
-The 604 automated cases have passed in the
-local GUI-enabled and independent headless builds,
-as reported during development.
+The Phase 1 baseline comprised 604 cases in 13 executables. Phase 2 brings the inventory to 742 cases in 19 executables, a net increase of 138 cases. CTest reports executable totals. Run `ctest --test-dir build -V` to see each program's own counts.
+
+Transform regression coverage includes:
+
+- Initial identity transformations.
+- Non-origin pivot preservation.
+- Local scaling and world translation.
+- World-axis rotation composition.
+- Inverse coordinate transformations.
+- Reversal of incremental movements.
+- Rejection of invalid scaling factors.
+- Preservation of cached matrices after failure.
+- Restoration of the original pose.
+
+ObjectState regression coverage includes:
+
+- Transformed cube bounds.
+- Non-uniform scaling.
+- Asymmetric geometry under rotation.
+- Inclusion of unreferenced vertices.
+- Repeated absolute translations.
+- Bounding box dimension overflow.
+- Transactional failure recovery.
+- Preservation of original vertex coordinates.
+- Restoration of original local bounds.
+
+These tests operate independently of the
+graphical interface and OpenGL context.
+
+Local regression testing was reported successful
+during development.
+
+Graphical builds and independent headless builds
+share the same mathematical implementation.
 
 Automated GPU integration tests, physical context
 loss tests and formal performance benchmarks
@@ -2772,38 +3434,17 @@ remain future validation activities.
 
 ### Continuous Integration
 
-The workflow .github/workflows/ci.yml runs on
-pushes and pull requests targeting main or develop,
-and supports manual execution.
+`.github/workflows/ci.yml` runs on pushes and pull requests targeting `main` or `develop` and supports manual execution. The [v0.3.0 validation run](https://github.com/joaobalieiro/3d-slicer/actions/runs/50674650525) checked out `663df8944e54d7d3017a0eb2baf8ddc2f6555a53`. Each job set `SLICER_BUILD_GUI=OFF` and `BUILD_TESTING=ON`.
 
-Each job builds all headless modules with C++20
-and executes the thirteen registered CTest targets.
+| Environment | CTest result |
+|---|---|
+| Windows with MSVC | 19/19 passed |
+| Linux with GCC | 19/19 passed |
+| Linux with Clang 18, AddressSanitizer and UndefinedBehaviorSanitizer | 19/19 passed |
 
-The first successful CI run (49144525373) validates
-commit ade362c401622065963af48f5c432d703921951c
-on 2026-12-13.
+The instrumented job reported no sanitizer failures in this run. All three jobs include `model_import_tests` and `gizmo_drag_tests`. The table describes three runs of the same suite. Qt event delivery, context handling and GPU uploads require separate graphical checks.
 
-| Environment | Compiler | CTest result |
-|---|---|---|
-| Windows Server 2022 | MSVC 19.44.35230.0 | 13/13 passed |
-| Ubuntu 24.04 | GCC 13.3.0 | 13/13 passed |
-| Ubuntu 24.04 | Clang 18.1.3 with ASan and UBSan | 13/13 passed |
-
-The instrumented build enables address, leak and
-undefined behavior detection with fail-fast settings.
-No sanitizer failures were reported by this run.
-
-The suite comprises 604 individual test cases.
-CTest reports executable-level results; each
-executable returns failure if any case fails.
-
-The graphical and headless clean local builds
-were also validated during development.
-
-CI results do not establish the absence of all
-memory errors or undefined behavior. Qt event
-handling and OpenGL resource management remain
-outside the headless sanitizer coverage.
+The [initial CI run](https://github.com/joaobalieiro/3d-slicer/actions/runs/49144525373) remains the historical Phase 1 baseline.
 
 ## 12. Development Principles
 - Incremental implementation.
@@ -2844,14 +3485,7 @@ The audit identified seventeen technical items.
 
 ### Deferred Technical Improvements
 
-AUD-10 will be considered during build plate
-and object placement development.
-
-AUD-11 will be considered during subsequent
-rendering and object manipulation development.
-
-AUD-12 will be addressed through the incremental
-implementation of modular application workspaces.
+The table above records the Phase 1 outcome. AUD-10 remains relevant for coplanar surfaces during Phase 3. Phase 2 moved the mesh light to view space (AUD-11) and replaced the information dock with a fixed tabbed sidebar (AUD-12).
 
 AUD-02 represents an explicit project decision:
 geometry complexity must not be restricted by
@@ -2905,3 +3539,42 @@ future development phases:
 - Structural optimization models.
 - Printer export formats.
 - Third-party dependency licensing and redistribution.
+
+## 15. Phase 2 Technical Audit
+
+The functional audit covered [`f25ba11`](https://github.com/joaobalieiro/3d-slicer/commit/f25ba119b0a8d517bf7eda7d5da19588862a0c10). The Windows x64 package was built from [`663df89`](https://github.com/joaobalieiro/3d-slicer/commit/663df8944e54d7d3017a0eb2baf8ddc2f6555a53) after the documentation and version updates. The [v0.2.0 archive](https://github.com/joaobalieiro/3d-slicer/releases/tag/v0.2.0) preserves the earlier viewer.
+
+| Scope | Evidence and boundaries |
+|---|---|
+| Pose editing and history | Regression cases cover partial Euler edits across ±90°, rejected updates, undo capacity, no-op edits and redo invalidation. |
+| Placement and limits | Tests cover contact, rotated bounds, positions outside the configured volume and unused vertices. Limits provide warnings only. |
+| Import storage | STL indexing retains vertex indices and OBJ parsing reuses per-import scratch space. A large candidate can still coexist with the previous scene. |
+| Background preparation | Tests cover overlapping requests, result ownership, cancellation before collection, worker reuse, invalid files and shutdown. |
+| Gizmo and build structure | Standalone tests exercise projection math without Qt. GUI behavior remains a separate check. |
+| Graphical validation | Clean Windows Debug and Release builds and the Release interaction checks passed during local validation. The [headless CI results](#continuous-integration) are tracked separately. |
+
+### Repeatable graphical checks
+
+1. Import a model and select a visible surface. Verify independent camera orbit, pan and zoom. Move the object with a key, an XY drag and a gizmo arrow. Cancel a preview with Escape. Undo and redo a completed drag as one operation.
+2. Start each absolute angle check from Reset. Test XY, XZ and YZ pairs separately. For X = 30°, Y = 45° and Z = 0°, confirm Z stays at zero on the initial branch. Compare the orientation with `Ry(45°) Rx(30°)`. For incremental gizmo rotations, compare the composed orientation before interpreting a change in the third displayed angle.
+3. Set dimensions appropriate for the test mesh. Center and drop it. Translate or rotate through each boundary, verify that editing remains available, then return fully inside. Check that the warning clears. An invalid dimension must preserve the prior limits.
+4. Keep a selected, moved model active and request an invalid replacement. Check the original scene, metadata and history. Try a large valid file and request cancellation while the status control is visible. Repeat with a close request during import.
+5. Open a valid replacement. Check that the previous selection, numeric draft and undo history are cleared. Confirm that the session volume still applies.
+
+### Windows x64 package validation
+
+The Release build passed all 19 registered CTest executables before packaging. The packager checked the contents of the ZIP and launched its extracted copy with the Qt SDK removed from the process search path. The local operator approved the graphical check and confirmed that **Cancel import** preserved the previous object. A separate close-during-import check also canceled the request.
+
+The cancellation fixture contains a small pyramid and extra OBJ comment lines to keep the parser busy. It exercises cancellation during a long read without the memory cost of a dense surface. It is excluded from the distribution. Neither this test nor the headless CI run verifies a clean installation on a second Windows machine.
+
+| Artifact | Value |
+|---|---|
+| [Portable package](../README.md#download-for-windows) | `3d-slicer-v0.3.0-windows-x64.zip` |
+| Build revision recorded in `BUILD.txt` | `663df8944e54d7d3017a0eb2baf8ddc2f6555a53` |
+| SHA-256 of the distributed ZIP | `f3370f7c54bf3f9a45db23ac96c419c013eb2b81aa303a5e057abc1ff348236b` |
+
+The external `.zip.sha256` file covers the complete ZIP. The hash in `BUILD.txt` covers only `slicer.exe`.
+
+### Remaining scope
+
+The next visual milestone is the [Phase 3 plate and grid](#visual-plate-in-phase-3). The [multi-model acceptance scenario](#multiple-models-by-phase-5) is due by Phase 5. Both are planned work.

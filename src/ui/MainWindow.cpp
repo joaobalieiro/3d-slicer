@@ -1,11 +1,15 @@
 #include "MainWindow.hpp"
 #include "Viewport.hpp"
 #include "ModelInformationPanel.hpp"
+#include "TransformPanel.hpp"
 
 #include "io/ImportedModel.hpp"
 
 #include <QAction>
+#include <QCloseEvent>
 #include <QDebug>
+#include <QProgressBar>
+#include <QPushButton>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QKeySequence>
@@ -13,8 +17,10 @@
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QSplitter>
 #include <QStatusBar>
 #include <QString>
+#include <QTabWidget>
 #include <QTimer>
 
 #include <exception>
@@ -35,26 +41,179 @@ MainWindow::MainWindow(QWidget* parent)
 
     setMinimumSize(800, 600);
 
-    // Qt manages the viewport lifetime through its
-    // parent-child ownership hierarchy.
-    m_viewport = new Viewport(this);
+    // =========================================================
+    // CENTRAL WORKSPACE
+    // =========================================================
 
-    setCentralWidget(m_viewport);
+    // The horizontal splitter provides a permanent viewport
+    // and sidebar arrangement while allowing users to adjust
+    // their relative widths.
+    //
+    // Neither component can be detached, repositioned
+    // or collapsed through ordinary interface interaction.
+    auto* workspace = new QSplitter(
+        Qt::Horizontal,
+        this
+    );
 
-    // Keep model information in an independent dock
-    // without changing the central viewport hierarchy.
+    workspace->setObjectName(
+        QStringLiteral("WorkspaceSplitter")
+    );
+
+    workspace->setChildrenCollapsible(false);
+
+    workspace->setHandleWidth(5);
+
+    // =========================================================
+    // OPENGL VIEWPORT
+    // =========================================================
+
+    // Establish the final widget ownership hierarchy before
+    // OpenGL initialization to avoid unnecessary reparenting
+    // of an initialized graphical viewport.
+    m_viewport = new Viewport(workspace);
+
+    // Preserve a usable rendering area independently of
+    // the sidebar width selected by the user.
+    m_viewport->setMinimumWidth(320);
+
+    // =========================================================
+    // FIXED TOOL SIDEBAR
+    // =========================================================
+
+    auto* tabs = new QTabWidget(workspace);
+
+    tabs->setObjectName(
+        QStringLiteral("ObjectSidebar")
+    );
+
+    // Reserve sufficient space for numerical editors,
+    // measurement units and placement controls.
+    tabs->setMinimumWidth(270);
+
+    // Tool pages have a stable order and cannot be
+    // individually removed by the user.
+    tabs->setMovable(false);
+
+    tabs->setTabsClosable(false);
+
+    // Preserve access to additional tool pages when
+    // their combined labels exceed the sidebar width.
+    tabs->setUsesScrollButtons(true);
+
+    // =========================================================
+    // MODEL INFORMATION TAB
+    // =========================================================
+
     m_modelInformationPanel =
-        new ModelInformationPanel(this);
+        new ModelInformationPanel(tabs);
 
-    addDockWidget(
-        Qt::RightDockWidgetArea,
+    tabs->addTab(
+        m_modelInformationPanel,
+        QStringLiteral("Information")
+    );
+
+    // =========================================================
+    // OBJECT TRANSFORMATION TAB
+    // =========================================================
+
+    auto* transformPanel = new TransformPanel(
+        *m_viewport,
+        tabs
+    );
+
+    tabs->addTab(
+        transformPanel,
+        QStringLiteral("Transformations")
+    );
+
+    // =========================================================
+    // INITIAL TAB SELECTION
+    // =========================================================
+
+    // Create each tool page exactly once.
+    //
+    // Switching between tabs preserves numerical editor
+    // state, signal connections and object references.
+    tabs->setCurrentWidget(
         m_modelInformationPanel
     );
 
+    // =========================================================
+    // WORKSPACE LAYOUT
+    // =========================================================
+
+    workspace->addWidget(m_viewport);
+
+    workspace->addWidget(tabs);
+
+    // Allocate additional horizontal space to the viewport
+    // when the application window is enlarged.
+    //
+    // Preserve the sidebar width selected by the user
+    // whenever the available space permits it.
+    workspace->setStretchFactor(0, 1);
+
+    workspace->setStretchFactor(1, 0);
+
+    // Initial window dimensions:
+    //
+    // Viewport:       955 logical pixels.
+    // Splitter:         5 logical pixels.
+    // Sidebar:        320 logical pixels.
+    // Total width:   1280 logical pixels.
+    workspace->setSizes({
+        955,
+        320
+    });
+
+    // Transfer workspace ownership to the main window.
+    // The Qt parent-child hierarchy manages all tool pages.
+    setCentralWidget(workspace);
+
     initializeMenus();
+
+    // A busy indicator avoids inventing percentages for files of unknown cost.
+    m_importProgress = new QProgressBar(statusBar());
+    m_importProgress->setObjectName(QStringLiteral("ImportProgress"));
+    m_importProgress->setRange(0, 0);
+    m_importProgress->setMaximumWidth(96);
+    m_importProgress->setAccessibleName(QStringLiteral("Loading model"));
+    m_importProgress->setTextVisible(false);
+    m_cancelImport = new QPushButton(QStringLiteral("Cancel import"), statusBar());
+    m_cancelImport->setObjectName(QStringLiteral("CancelImportButton"));
+    statusBar()->addPermanentWidget(m_importProgress);
+    statusBar()->addPermanentWidget(m_cancelImport);
+    connect(m_cancelImport, &QPushButton::clicked, this, &MainWindow::cancelImport);
+
+    m_importTimer = new QTimer(this);
+    m_importTimer->setInterval(33);
+    connect(m_importTimer, &QTimer::timeout, this, &MainWindow::pollImport);
+    setImportBusy(false);
 
     statusBar()->showMessage(
         QStringLiteral("Ready")
+    );
+
+    // Keep the advisory visible across tabs and transient status messages.
+    auto* volumeWarning = new QLabel(statusBar());
+    volumeWarning->setObjectName(QStringLiteral("PrintVolumeWarning"));
+    volumeWarning->setTextFormat(Qt::PlainText);
+    volumeWarning->setStyleSheet(QStringLiteral(
+        "QLabel { color: #422500; background-color: #ffda85; "
+        "padding: 3px 7px; font-weight: bold; }"
+    ));
+    statusBar()->addPermanentWidget(volumeWarning);
+    volumeWarning->hide();
+    connect(
+        transformPanel,
+        &TransformPanel::printWarningChanged,
+        volumeWarning,
+        [volumeWarning](const QString& text)
+        {
+            volumeWarning->setText(text);
+            volumeWarning->setVisible(!text.isEmpty());
+        }
     );
 
     // Keep graphical failures visible independently of
@@ -136,25 +295,25 @@ void MainWindow::initializeMenus()
             QStringLiteral("&File")
         );
 
-    QAction* openAction =
+    m_openAction =
         fileMenu->addAction(
             QStringLiteral("&Open Model...")
         );
 
     // Use the standard platform-specific shortcut
     // for opening files, typically Ctrl+O.
-    openAction->setShortcut(
+    m_openAction->setShortcut(
         QKeySequence(QKeySequence::Open)
     );
 
-    openAction->setStatusTip(
+    m_openAction->setStatusTip(
         QStringLiteral(
             "Open an STL or OBJ mesh file."
         )
     );
 
     connect(
-        openAction,
+        m_openAction,
         &QAction::triggered,
         this,
         &MainWindow::openModel
@@ -193,6 +352,11 @@ void MainWindow::initializeMenus()
 
 void MainWindow::openModel()
 {
+    if (m_import.busy() || m_closePending)
+    {
+        return;
+    }
+
     const QString selectedPath =
         QFileDialog::getOpenFileName(
             this,
@@ -215,51 +379,120 @@ void MainWindow::openModel()
 
     try
     {
-        // Preserve Unicode filenames through UTF-16
-        // filesystem path construction.
-        const std::filesystem::path path{
-            selectedPath.toStdU16String()
-        };
-
-        // Parse and analyze the new model before
-        // accessing or modifying graphical resources.
-        auto candidate =
-            std::make_unique<slicer::io::ImportedModel>(
-                slicer::io::loadImportedModel(path)
-            );
-
-        // Transfer ownership to the viewport.
-        // The previous scene remains unchanged if
-        // graphical candidate preparation fails.
-        m_viewport->replaceModel(
-            std::move(candidate)
-        );
+        // Convert before launch. No Qt objects cross the thread boundary.
+        m_importPath = selectedPath;
+        if (!m_import.start(std::filesystem::path(selectedPath.toStdU16String())))
+        {
+            return;
+        }
     }
     catch (const std::exception& error)
     {
-        // Only loading and replacement failures belong
-        // to the import transaction.
-        qWarning().noquote()
-            << "Model import failed:"
-            << QString::fromUtf8(error.what());
-
-        statusBar()->showMessage(
-            QStringLiteral("Model import failed.")
-        );
-
-        QMessageBox::critical(
-            this,
-            QStringLiteral("Import Error"),
-            QStringLiteral(
-                "Unable to load the selected model.\n\n%1"
-            ).arg(
-                QString::fromUtf8(error.what())
-            )
-        );
-
+        reportImportError(QString::fromUtf8(error.what()));
         return;
     }
 
+    setImportBusy(true);
+    statusBar()->showMessage(
+        QStringLiteral("Loading %1...").arg(QFileInfo(selectedPath).fileName())
+    );
+}
+
+void MainWindow::setImportBusy(bool busy)
+{
+    m_openAction->setEnabled(!busy && !m_closePending);
+    m_importProgress->setVisible(busy);
+    m_cancelImport->setVisible(busy);
+    m_cancelImport->setEnabled(busy);
+    if (busy)
+    {
+        m_importTimer->start();
+    }
+    else
+    {
+        m_importTimer->stop();
+    }
+}
+
+void MainWindow::cancelImport()
+{
+    if (m_import.busy())
+    {
+        m_import.cancel();
+        m_cancelImport->setEnabled(false);
+        statusBar()->showMessage(QStringLiteral("Canceling import..."));
+    }
+}
+
+void MainWindow::closeEvent(QCloseEvent* event)
+{
+    if (m_import.busy())
+    {
+        m_closePending = true;
+        event->ignore();
+        cancelImport();
+        return;
+    }
+    QMainWindow::closeEvent(event);
+}
+
+void MainWindow::pollImport()
+{
+    if (!m_import.ready())
+    {
+        return;
+    }
+
+    // Stop polling before any possible nested event loop (e.g. a dialog).
+    m_importTimer->stop();
+    try
+    {
+        auto candidate = m_import.take();
+        if (!candidate)
+        {
+            setImportBusy(false);
+            statusBar()->showMessage(QStringLiteral("Import canceled."));
+            if (m_closePending)
+            {
+                close();
+            }
+            return;
+        }
+
+        // The current viewport dimensions, camera and OpenGL context are
+        // consulted here, never by the worker. Upload happens exactly once.
+        m_viewport->replaceModel(std::move(candidate));
+    }
+    catch (const std::exception& error)
+    {
+        setImportBusy(false);
+        reportImportError(QString::fromUtf8(error.what()));
+        return;
+    }
+    catch (...)
+    {
+        setImportBusy(false);
+        reportImportError(QStringLiteral("Unknown import failure."));
+        return;
+    }
+
+    setImportBusy(false);
+    presentModel(m_importPath);
+}
+
+void MainWindow::reportImportError(const QString& message)
+{
+    qWarning().noquote() << "Model import failed:" << message;
+    statusBar()->showMessage(QStringLiteral("Model import failed."));
+    QMessageBox::critical(
+        this,
+        QStringLiteral("Import Error"),
+        QStringLiteral("Unable to load the selected model.\n\n%1").arg(message)
+    );
+}
+
+void MainWindow::presentModel(const QString& selectedPath)
+{
     try
     {
         // The replacement has already committed.

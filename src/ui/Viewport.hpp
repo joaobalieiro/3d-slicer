@@ -8,9 +8,14 @@
 #include <memory>
 #include <optional>
 
+#include "app/ModelImport.hpp"
 #include "camera/OrbitCamera.hpp"
 #include "geometry/MeshGeometry.hpp"
 #include "io/ImportedModel.hpp"
+#include "scene/ObjectState.hpp"
+#include "scene/Placement.hpp"
+#include "scene/PoseHistory.hpp"
+#include "TransformGizmo.hpp"
 
 class Renderer;
 class ReferenceRenderer;
@@ -57,7 +62,7 @@ public:
     /**
      * @brief Replaces the active model transactionally.
      *
-     * @param candidate Independently loaded model whose
+     * @param candidate CPU-prepared model, state and graphics data whose
      *        ownership is transferred to the viewport.
      *
      * Prepares a candidate camera and renderer before
@@ -73,7 +78,7 @@ public:
      *
      * @pre Must be called on the graphical interface
      *      thread, outside an active rendering callback.
-     * @pre Candidate metadata must describe its mesh.
+     * @pre The model, state and buffer come from the same import task.
      *
      * @throws std::invalid_argument if candidate is null.
      * @throws std::runtime_error if graphical resources
@@ -83,7 +88,7 @@ public:
      * exceptions may propagate to the caller.
      */
     void replaceModel(
-        std::unique_ptr<slicer::io::ImportedModel> candidate
+        std::unique_ptr<slicer::app::PreparedModel> candidate
     );
 
     /**
@@ -98,6 +103,122 @@ public:
      * model replacement or viewport destruction.
      */
     const slicer::io::ImportedModel* activeModel() const noexcept;
+
+    /**
+     * @brief Checks whether the active object is selected.
+     *
+     * @return True when an imported object exists and
+     *         is currently selected.
+     *
+     * Independent of camera navigation and GPU resources.
+     *
+     * Time complexity: O(1).
+     */
+    bool isObjectSelected() const noexcept
+    {
+        return m_object && m_objectSelected;
+    }
+
+    /**
+     * @brief Returns the current pose of the selected object.
+     *
+     * @return Independent copy of the validated pose,
+     *         or std::nullopt when no object is selected.
+     *
+     * The returned pose contains no mesh buffers or
+     * references to graphical resources.
+     *
+     * Time complexity: O(1).
+     * Auxiliary space complexity: O(1).
+     */
+    std::optional<slicer::scene::Transform::Pose>
+    selectedPose() const noexcept
+    {
+        if (!isObjectSelected())
+        {
+            return std::nullopt;
+        }
+
+        return m_object->transform().pose();
+    }
+
+    /** @brief Returns the active surface bounds even when deselected. */
+    [[nodiscard]] std::optional<slicer::geometry::AABB> surfaceBounds() const noexcept
+    {
+        return m_object ? m_object->surfaceBounds() : std::nullopt;
+    }
+
+    /**
+     * @brief Notifies graphical controls of spatial state changes.
+     *
+     * Emitted after successful pose updates, selection changes
+     * and transactional model replacement.
+     *
+     * Receivers must retrieve the current validated state
+     * through the public viewport interface.
+     */
+    Q_SIGNAL void transformStateChanged();
+
+    /** @brief Invalidates per-model drafts after a successful replacement. */
+    Q_SIGNAL void modelReplaced();
+
+    /**
+     * @brief Applies an absolute pose to the active object.
+     *
+     * @param pose Candidate translation, rotation and scaling.
+     *
+     * Validates the candidate transformation, world bounds,
+     * camera clipping interval and GPU matrix representation
+     * before replacing the active spatial state.
+     *
+     * The original mesh and existing GPU buffers are preserved.
+     *
+     * Requests a repaint after successful validation.
+     *
+     * @throws std::logic_error if no active object exists.
+     * @throws std::runtime_error if projection is unavailable.
+     *
+     * Numerical and allocation exceptions may propagate.
+     *
+     * A rejected pose preserves the previous object state.
+     *
+     * Time complexity:
+     * - O(1) for pure translations.
+     * - O(V) for changes to rotation or scale.
+     *
+     * Auxiliary space complexity: O(1).
+     */
+    void setObjectPose(
+        const slicer::scene::Transform::Pose& pose
+    );
+
+    /**
+     * @brief Applies a geometric placement operation
+     *        to the selected object.
+     *
+     * @param action Requested world-space alignment.
+     *
+     * Supported operations include horizontal centering
+     * and vertical placement on the printing plane.
+     *
+     * Preserves the original mesh, rotation, local pivot
+     * and scale factors.
+     *
+     * A successful operation synchronizes the numerical
+     * controls and graphical transformation gizmo.
+     *
+     * @throws std::logic_error If no selected renderable
+     *         object is available.
+     *
+     * Geometric and numerical validation exceptions
+     * propagate without replacing the previous pose.
+     *
+     * Time complexity: O(F).
+     * Auxiliary space complexity: O(1).
+     */
+    void placeSelectedObject(
+        slicer::scene::Placement action
+    );
 
     /**
      * @brief Reports the current graphical initialization error.
@@ -139,7 +260,10 @@ protected:
     void resizeGL(int width, int height) override;
 
     /**
-     * @brief Records the initial position of a camera drag.
+     * @brief Initializes object selection or camera interaction.
+     *
+     * An isolated left-button press performs mesh picking
+     * and prepares a possible planar object translation.
      *
      * @param event Mouse button press event.
      *
@@ -149,7 +273,11 @@ protected:
     void mousePressEvent(QMouseEvent* event) override;
 
     /**
-     * @brief Updates the camera from mouse displacement.
+     * @brief Updates object translation or camera navigation.
+     *
+     * Left-button dragging supports planar translation,
+     * constrained translation and constrained rotation
+     * through the graphical transformation gizmo.
      *
      * @param event Mouse movement event.
      *
@@ -160,7 +288,10 @@ protected:
     void mouseMoveEvent(QMouseEvent* event) override;
 
     /**
-     * @brief Completes a camera drag interaction.
+     * @brief Completes an object or camera drag interaction.
+     *
+     * Releases temporary interaction state while preserving
+     * the last successfully validated object transformation.
      * @param event Mouse button release event.
      */
     void mouseReleaseEvent(QMouseEvent* event) override;
@@ -175,15 +306,55 @@ protected:
     void wheelEvent(QWheelEvent* event) override;
 
     /**
-     * @brief Handles camera-related keyboard commands.
-     *
+     * @brief Frames the scene or steps the selected object.
      * @param event Keyboard press event.
-     *
-     * Pressing F frames the current scene bounds.
      */
     void keyPressEvent(QKeyEvent* event) override;
 
 private:
+    /**
+     * @brief Applies a world-space step of 1 mm or 5 degrees.
+     * @return True if the viewport handled the key.
+     */
+    bool handleObjectKey(const QKeyEvent& event);
+
+    // =========================================================
+    // TRANSFORMATION HISTORY
+    // =========================================================
+
+    // Stores validated transformation states independently
+    // of mesh geometry and OpenGL resources.
+    slicer::scene::PoseHistory m_history;
+
+    /**
+     * @brief Validates and installs a candidate pose.
+     *
+     * @param pose Candidate spatial transformation.
+     *
+     * Performs transactional object and camera validation
+     * without recording history or notifying observers.
+     *
+     * Shared by normal editing and history restoration.
+     *
+     * Validation failures preserve the active object state.
+     */
+    void installPose(
+        const slicer::scene::Transform::Pose& pose
+    );
+
+    /**
+     * @brief Processes object transformation history shortcuts.
+     *
+     * @param event Keyboard event received by the viewport.
+     * @return True when a history command was recognized.
+     *
+     * Supports Ctrl+Z, Ctrl+Y and Ctrl+Shift+Z.
+     *
+     * Text editors retain their native keyboard behavior
+     * while owning keyboard focus.
+     */
+    bool handleHistoryKey(const QKeyEvent& event);
+
     /**
      * @brief Releases renderer resources with the context current.
      */
@@ -201,15 +372,185 @@ private:
     void fitScene();
 
     /**
-     * @brief Validates a candidate camera for graphical rendering.
+     * @brief Processes the existing camera mouse controls.
      *
-     * @param camera Candidate orbital camera state.
+     * @param event Original mouse press event.
      *
-     * Checks the shared perspective projection with
-     * extended reference clipping and validates the
-     * resulting GPU matrix coefficients.
+     * Preserves the established orbital navigation
+     * and camera panning behavior.
+     */
+    void handleCameraPress(QMouseEvent* event);
+
+    /**
+     * @brief Updates object selection from viewport coordinates.
      *
-     * Does not modify the current camera or GPU resources.
+     * @param position Cursor position in Qt logical pixels.
+     *
+     * Converts the cursor to normalized device coordinates,
+     * constructs a world-space ray and tests the original
+     * indexed geometry in local coordinates.
+     *
+     * Empty-space clicks clear the selection.
+     *
+     * Numerical failures preserve the previous selection.
+     *
+     * Time complexity: O(F).
+     * Auxiliary space complexity: O(1).
+     */
+    void selectObjectAt(const QPointF& position);
+
+    /**
+     * @brief Temporary state of an object manipulation.
+     *
+     * Supports unrestricted XY translation, constrained
+     * world-axis translation and world-axis rotation.
+     *
+     * Preserves the original contact point and translation
+     * throughout the interaction.
+     *
+     * Camera matrices are captured at mouse press to keep
+     * the screen-to-world mapping consistent.
+     *
+     * No mesh geometry or GPU resources are copied.
+     */
+    struct ObjectDrag
+    {
+        QPointF press;
+
+        slicer::math::Vector3 anchor;
+
+        slicer::math::Vector3 translation;
+
+        slicer::math::Matrix4 view;
+
+        slicer::math::Matrix4 projection;
+
+        bool active = false;
+
+        // An engaged axis constrains translation to one
+        // world direction. Otherwise, planar XY dragging
+        // remains active.
+        std::optional<TransformGizmo::AxisDrag> axis{};
+
+        // Rotation and axial translation are mutually
+        // exclusive interaction modes.
+        std::optional<TransformGizmo::RotationDrag> rotation{};
+
+        // Preserve the original orientation throughout
+        // the drag to avoid incremental quaternion drift.
+        slicer::math::Quaternion initialRotation{};
+    };
+
+    // A disengaged optional represents an idle interaction.
+    std::optional<ObjectDrag> m_drag;
+
+    // Transparent transformation overlay.
+    //
+    // Ownership belongs to the Qt parent-child hierarchy.
+    // The overlay stores no persistent mesh references and
+    // remains independent of OpenGL resource recreation.
+    TransformGizmo* m_transformGizmo = nullptr;
+
+    /**
+     * @brief Dispatches the active object manipulation.
+     *
+     * Selects planar translation, axial translation or
+     * axial rotation according to the initial mouse press.
+     *
+     * @param position Cursor position in logical pixels.
+     *
+     * Preserves all transformation components that are
+     * unrelated to the active manipulation mode.
+     *
+     * Invalid intersections preserve the last valid pose.
+     * No additional mesh intersection search is required.
+     */
+    void dragObjectTo(const QPointF& position);
+
+    /**
+     * @brief Attempts to initialize a gizmo interaction.
+     *
+     * @param position Initial cursor position.
+     * @return True when an interactive control was selected.
+     *
+     * Picking priority:
+     * 1. Translation arrows.
+     * 2. Rotation rings.
+     * 3. Underlying mesh geometry.
+     */
+    bool beginGizmoDrag(const QPointF& position);
+
+    /**
+     * @brief Applies a world-axis translation.
+     *
+     * @param position Current cursor position.
+     *
+     * Preserves the original orientation, scale and
+     * translation components of the unconstrained axes.
+     */
+    void dragAlongAxis(const QPointF& position);
+
+    /**
+     * @brief Rotates the selected object around a world axis.
+     *
+     * @param position Current cursor position in logical pixels.
+     *
+     * Reconstructs continuous angular displacement from the
+     * projected rotation ring and applies it to the original
+     * quaternion captured at mouse press.
+     *
+     * Preserves world translation, local scale and pivot.
+     *
+     * Numerical validation failures preserve the previous
+     * successfully committed transformation.
+     */
+    void dragAroundAxis(const QPointF& position);
+
+    /**
+     * @brief Releases temporary object interaction state.
+     *
+     * Preserves the last validated transformation and
+     * clears the highlighted translation axis.
+     */
+    void endObjectDrag();
+
+    /**
+     * @brief Cancels an active object manipulation.
+     *
+     * Restores the last committed transformation without
+     * creating a new history entry or discarding the
+     * currently available redo branch.
+     *
+     * Applies to planar translation, constrained translation
+     * and world-axis rotation.
+     *
+     * If restoration fails numerical validation, the last
+     * valid preview is preserved as an undoable operation.
+     */
+    void cancelObjectDrag();
+
+    /**
+     * @brief Handles interruptions of an object drag.
+     *
+     * @param event Incoming Qt event.
+     * @return Result of the underlying widget event handler.
+     *
+     * Invalidates temporary interaction state whenever
+     * the original interaction context becomes unreliable.
+     */
+    bool event(QEvent* event) override;
+
+    /**
+     * @brief Validates a candidate camera and object state.
+     *
+     * @param camera Candidate orbital camera.
+     * @param object Active or candidate spatial state,
+     *        or nullptr for an empty scene.
+     *
+     * Uses the same matrix preparation and clipping
+     * calculations as the rendering path.
+     *
+     * Does not modify scene state or GPU resources.
      *
      * @throws std::runtime_error if viewport dimensions
      *         or reference bounds are unavailable.
@@ -217,12 +558,23 @@ private:
      * Numerical validation exceptions may propagate.
      */
     void validateCameraForRendering(
-        const slicer::camera::OrbitCamera& camera
+        const slicer::camera::OrbitCamera& camera,
+        const slicer::scene::ObjectState* object
     ) const;
 
     // The original indexed mesh remains available
     // independently of the OpenGL context lifecycle.
-    std::unique_ptr<slicer::io::ImportedModel> m_model;
+    std::unique_ptr<const slicer::io::ImportedModel> m_model;
+
+    // The object state borrows the original mesh.
+    // Declaration order ensures that the borrowing state
+    // is destroyed before its mesh owner.
+    std::unique_ptr<slicer::scene::ObjectState> m_object;
+
+    // Selection belongs to the graphical interaction state.
+    // Camera navigation and OpenGL context recreation
+    // preserve the current selection.
+    bool m_objectSelected = false;
 
     std::unique_ptr<Renderer> m_renderer;
 
