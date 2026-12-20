@@ -59,29 +59,24 @@ namespace
 ModelInformationPanel::ModelInformationPanel(
     QWidget* parent
 )
-    : QDockWidget(
-        QStringLiteral("Model Information"),
-        parent
-    )
+    : QScrollArea(parent)
 {
-    // Provide a stable identifier for future window
-    // layout persistence and graphical integration tests.
+    // Preserve a stable identifier for graphical integration
+    // tests and future interface state persistence.
     setObjectName(
         QStringLiteral("ModelInformationPanel")
     );
 
-    // Keep the information panel docked on either
-    // side of the central rendering viewport.
-    setAllowedAreas(
-        Qt::LeftDockWidgetArea |
-        Qt::RightDockWidgetArea
-    );
+    // Adapt the content to the available sidebar dimensions.
+    //
+    // Scrollbars remain available when long filenames,
+    // geometric properties or display scaling require
+    // additional space.
+    setWidgetResizable(true);
 
-    // Allow repositioning without closing the panel
-    // or detaching it into a separate window.
-    setFeatures(
-        QDockWidget::DockWidgetMovable
-    );
+    // The surrounding tab widget provides the visual frame.
+    // Avoid redundant borders inside the sidebar.
+    setFrameShape(QFrame::NoFrame);
 
     auto* content = new QWidget(this);
 

@@ -1,6 +1,6 @@
 #pragma once
 
-#include <QDockWidget>
+#include <QScrollArea>
 #include <QPointer>
 
 #include <array>
@@ -30,7 +30,7 @@ class Viewport;
  *
  * The selected pose remains authoritative in the viewport.
  */
-class TransformPanel final : public QDockWidget
+class TransformPanel final : public QScrollArea
 {
     Q_OBJECT
 

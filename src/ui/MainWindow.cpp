@@ -14,8 +14,10 @@
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QSplitter>
 #include <QStatusBar>
 #include <QString>
+#include <QTabWidget>
 #include <QTimer>
 
 #include <exception>
@@ -36,34 +38,135 @@ MainWindow::MainWindow(QWidget* parent)
 
     setMinimumSize(800, 600);
 
-    // Qt manages the viewport lifetime through its
-    // parent-child ownership hierarchy.
-    m_viewport = new Viewport(this);
+    // =========================================================
+    // CENTRAL WORKSPACE
+    // =========================================================
 
-    setCentralWidget(m_viewport);
-
-    // Keep model information in an independent dock
-    // without changing the central viewport hierarchy.
-    m_modelInformationPanel =
-        new ModelInformationPanel(this);
-
-    // Keep numerical transformation controls independent
-    // of the original imported model information panel.
+    // The horizontal splitter provides a permanent viewport
+    // and sidebar arrangement while allowing users to adjust
+    // their relative widths.
     //
-    // The main window owns the dock widget through Qt's
-    // parent-child ownership mechanism.
-    auto* transformPanel =
-        new TransformPanel(*m_viewport, this);
-
-    addDockWidget(
-        Qt::LeftDockWidgetArea,
-        transformPanel
+    // Neither component can be detached, repositioned
+    // or collapsed through ordinary interface interaction.
+    auto* workspace = new QSplitter(
+        Qt::Horizontal,
+        this
     );
 
-    addDockWidget(
-        Qt::RightDockWidgetArea,
+    workspace->setObjectName(
+        QStringLiteral("WorkspaceSplitter")
+    );
+
+    workspace->setChildrenCollapsible(false);
+
+    workspace->setHandleWidth(5);
+
+    // =========================================================
+    // OPENGL VIEWPORT
+    // =========================================================
+
+    // Establish the final widget ownership hierarchy before
+    // OpenGL initialization to avoid unnecessary reparenting
+    // of an initialized graphical viewport.
+    m_viewport = new Viewport(workspace);
+
+    // Preserve a usable rendering area independently of
+    // the sidebar width selected by the user.
+    m_viewport->setMinimumWidth(320);
+
+    // =========================================================
+    // FIXED TOOL SIDEBAR
+    // =========================================================
+
+    auto* tabs = new QTabWidget(workspace);
+
+    tabs->setObjectName(
+        QStringLiteral("ObjectSidebar")
+    );
+
+    // Reserve sufficient space for numerical editors,
+    // measurement units and placement controls.
+    tabs->setMinimumWidth(270);
+
+    // Tool pages have a stable order and cannot be
+    // individually removed by the user.
+    tabs->setMovable(false);
+
+    tabs->setTabsClosable(false);
+
+    // Preserve access to additional tool pages when
+    // their combined labels exceed the sidebar width.
+    tabs->setUsesScrollButtons(true);
+
+    // =========================================================
+    // MODEL INFORMATION TAB
+    // =========================================================
+
+    m_modelInformationPanel =
+        new ModelInformationPanel(tabs);
+
+    tabs->addTab(
+        m_modelInformationPanel,
+        QStringLiteral("Information")
+    );
+
+    // =========================================================
+    // OBJECT TRANSFORMATION TAB
+    // =========================================================
+
+    auto* transformPanel = new TransformPanel(
+        *m_viewport,
+        tabs
+    );
+
+    tabs->addTab(
+        transformPanel,
+        QStringLiteral("Transformations")
+    );
+
+    // =========================================================
+    // INITIAL TAB SELECTION
+    // =========================================================
+
+    // Create each tool page exactly once.
+    //
+    // Switching between tabs preserves numerical editor
+    // state, signal connections and object references.
+    tabs->setCurrentWidget(
         m_modelInformationPanel
     );
+
+    // =========================================================
+    // WORKSPACE LAYOUT
+    // =========================================================
+
+    workspace->addWidget(m_viewport);
+
+    workspace->addWidget(tabs);
+
+    // Allocate additional horizontal space to the viewport
+    // when the application window is enlarged.
+    //
+    // Preserve the sidebar width selected by the user
+    // whenever the available space permits it.
+    workspace->setStretchFactor(0, 1);
+
+    workspace->setStretchFactor(1, 0);
+
+    // Initial window dimensions:
+    //
+    // Viewport:       955 logical pixels.
+    // Splitter:         5 logical pixels.
+    // Sidebar:        320 logical pixels.
+    // Total width:   1280 logical pixels.
+    workspace->setSizes({
+        955,
+        320
+    });
+
+    // Transfer workspace ownership to the main window.
+    // The Qt parent-child hierarchy manages all tool pages.
+    setCentralWidget(workspace);
 
     initializeMenus();
 

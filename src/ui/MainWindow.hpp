@@ -9,7 +9,13 @@ class ModelInformationPanel;
  * @brief Main graphical window of the slicer application.
  *
  * Organizes the viewport, application menus, file selection
- * commands and model information panel.
+ * commands and the fixed tabbed sidebar.
+ *
+ * The central workspace separates the OpenGL viewport
+ * from persistent tool pages through a horizontal splitter.
+ *
+ * Tool pages retain their individual responsibilities
+ * and remain available throughout the window lifetime.
  *
  * Updates displayed model information only after
  * successful graphical model replacement.
@@ -59,7 +65,7 @@ private:
     // the Qt parent-child ownership hierarchy.
     Viewport* m_viewport = nullptr;
 
-    // Non-owning pointer to the docked information panel.
+    // Non-owning pointer to the persistent information tab.
     // Its lifetime is managed by the Qt widget hierarchy.
     ModelInformationPanel* m_modelInformationPanel = nullptr;
 };

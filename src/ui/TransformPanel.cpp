@@ -38,25 +38,22 @@ TransformPanel::TransformPanel(
     Viewport& viewport,
     QWidget* parent
 )
-    : QDockWidget(
-          QStringLiteral("Object Transform"),
-          parent
-      ),
+    : QScrollArea(parent),
       m_viewport(&viewport)
 {
+    // Preserve the panel identity independently of its
+    // position within the sidebar tab collection.
     setObjectName(
         QStringLiteral("TransformPanel")
     );
 
-    setAllowedAreas(
-        Qt::LeftDockWidgetArea |
-        Qt::RightDockWidgetArea
-    );
+    // Allow the numerical controls and placement actions
+    // to remain accessible on smaller displays and under
+    // high-DPI scaling.
+    setWidgetResizable(true);
 
-    setFeatures(
-        QDockWidget::DockWidgetMovable |
-        QDockWidget::DockWidgetFloatable
-    );
+    // The tab container provides the surrounding frame.
+    setFrameShape(QFrame::NoFrame);
 
     auto* content = new QWidget(this);
 
