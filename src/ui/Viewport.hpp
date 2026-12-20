@@ -15,6 +15,7 @@
 
 class Renderer;
 class ReferenceRenderer;
+class TransformGizmo;
 class QMouseEvent;
 class QWheelEvent;
 class QKeyEvent;
@@ -348,6 +349,13 @@ private:
 
     // A disengaged optional represents an idle interaction.
     std::optional<ObjectDrag> m_drag;
+
+    // Transparent transformation overlay.
+    //
+    // Ownership belongs to the Qt parent-child hierarchy.
+    // The overlay stores no persistent mesh references and
+    // remains independent of OpenGL resource recreation.
+    TransformGizmo* m_transformGizmo = nullptr;
 
     /**
      * @brief Updates the selected object's XY translation.

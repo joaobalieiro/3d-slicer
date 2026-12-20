@@ -1,4 +1,5 @@
 #include "Viewport.hpp"
+#include "TransformGizmo.hpp"
 #include "render/Renderer.hpp"
 #include "render/ReferenceRenderer.hpp"
 #include "render/ReferenceGrid.hpp"
@@ -49,6 +50,14 @@ Viewport::Viewport(QWidget* parent)
     // Allow keyboard commands after mouse interaction
     // and through normal keyboard focus navigation.
     setFocusPolicy(Qt::StrongFocus);
+
+    // Create the graphical overlay independently of the
+    // OpenGL context and imported mesh resources.
+    m_transformGizmo = new TransformGizmo(this);
+
+    m_transformGizmo->setGeometry(rect());
+
+    m_transformGizmo->raise();
 }
 
 Viewport::~Viewport()
@@ -668,6 +677,33 @@ void Viewport::initializeGL()
 
 void Viewport::paintGL()
 {
+    // =========================================================
+    // TRANSFORMATION GIZMO SYNCHRONIZATION
+    // =========================================================
+
+    // Keep the projected controls synchronized with camera
+    // navigation, keyboard transformations, numerical edits
+    // and direct mouse manipulation.
+    //
+    // Only selected, renderable objects expose their
+    // transformation controls.
+    if (m_transformGizmo)
+    {
+        const bool gizmoVisible =
+            m_functionsReady &&
+            m_model &&
+            m_object &&
+            m_renderer &&
+            m_objectSelected;
+
+        m_transformGizmo->synchronize(
+            m_camera,
+            gizmoVisible
+                ? &m_object->transform()
+                : nullptr
+        );
+    }
+
     if (!m_functionsReady)
     {
         return;
