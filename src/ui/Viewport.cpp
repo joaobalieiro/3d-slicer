@@ -276,7 +276,8 @@ void Viewport::selectObjectAt(const QPointF& position)
             slicer::geometry::pickFace(
                 m_model->imported.mesh,
                 m_object->transform().inverseMatrix(),
-                ray
+                ray,
+                &m_model->bounds
             );
 
         const bool selected = hit.has_value();

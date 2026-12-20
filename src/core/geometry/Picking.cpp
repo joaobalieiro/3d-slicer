@@ -1,5 +1,6 @@
 #include "Picking.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -12,6 +13,165 @@ namespace slicer::geometry
         // This threshold is specific to ray-triangle intersection.
         constexpr double PARALLEL_TOLERANCE =
             32.0 * std::numeric_limits<double>::epsilon();
+
+        // =====================================================
+        // BROAD-PHASE RAY-AABB INTERSECTION
+        // =====================================================
+
+        /**
+         * @brief Conservatively tests a ray against the three
+         *        coordinate intervals of a local bounding box.
+         *
+         * @param box Cached local mesh bounding box.
+         * @param origin Ray origin in local coordinates.
+         * @param direction Unnormalized local ray direction.
+         * @param limit Maximum visible world-space ray distance.
+         *
+         * @return False when the ray definitely misses the box.
+         *         True when triangle intersection may be required.
+         *
+         * Uses the slab intersection method to progressively
+         * restrict the valid interval of the ray parameter.
+         *
+         * The local ray direction must retain its original
+         * magnitude after inverse model transformation.
+         * This preserves the world-space clipping parameter
+         * under non-uniform object scaling.
+         *
+         * Boundary contact and zero-thickness bounding boxes
+         * remain eligible for exact triangle intersection.
+         *
+         * Numerical uncertainty favors additional triangle
+         * testing instead of premature geometric rejection.
+         *
+         * Time complexity: O(1).
+         * Auxiliary space complexity: O(1).
+         */
+        bool mayIntersectBounds(
+            const AABB& box,
+            const math::Vector3& origin,
+            const math::Vector3& direction,
+            double limit
+        )
+        {
+            // Initially restrict the ray to its visible
+            // interval between the near and far planes.
+            double enter = 0.0;
+
+            double exit = limit;
+
+            // =================================================
+            // SINGLE-AXIS SLAB INTERSECTION
+            // =================================================
+
+            const auto clip = [&](
+                double o,
+                double d,
+                double lo,
+                double hi
+            )
+            {
+                // Expand each slab proportionally to the
+                // magnitude of its local coordinates.
+                //
+                // This reduces false rejections caused by
+                // floating-point rounding near boundaries.
+                const double scale = std::max({
+                    std::abs(o),
+                    std::abs(lo),
+                    std::abs(hi)
+                });
+
+                const double pad =
+                    64.0 *
+                    std::numeric_limits<double>::epsilon() *
+                    scale;
+
+                lo -= pad;
+                hi += pad;
+
+                // A parallel ray intersects this slab only
+                // when its origin belongs to the interval.
+                //
+                // Do not replace this comparison with an
+                // arbitrary absolute direction tolerance.
+                // Very small nonzero components may still
+                // produce valid distant intersections.
+                if (d == 0.0)
+                {
+                    return o >= lo && o <= hi;
+                }
+
+                // Compute the ray parameters associated
+                // with the two parallel bounding planes.
+                const double a = (lo - o) / d;
+
+                const double b = (hi - o) / d;
+
+                // An unrepresentable interval cannot safely
+                // establish a geometric rejection.
+                //
+                // Ignore this slab and preserve the existing
+                // interval for subsequent validation.
+                if (
+                    !std::isfinite(a) ||
+                    !std::isfinite(b)
+                )
+                {
+                    return true;
+                }
+
+                // Account for positive and negative ray
+                // directions without changing ray orientation.
+                enter = std::max(
+                    enter,
+                    std::min(a, b)
+                );
+
+                exit = std::min(
+                    exit,
+                    std::max(a, b)
+                );
+
+                // Preserve tangential contact and planar
+                // bounding boxes with zero thickness.
+                return enter <= exit;
+            };
+
+            // =================================================
+            // THREE-AXIS INTERVAL INTERSECTION
+            // =================================================
+
+            const auto& low = box.minimum;
+
+            const auto& high = box.maximum;
+
+            // Short-circuit evaluation avoids processing
+            // additional axes after a definitive rejection.
+            return
+                clip(
+                    origin.x,
+                    direction.x,
+                    low.x,
+                    high.x
+                ) &&
+                clip(
+                    origin.y,
+                    direction.y,
+                    low.y,
+                    high.y
+                ) &&
+                clip(
+                    origin.z,
+                    direction.z,
+                    low.z,
+                    high.z
+                );
+        }
+
+        // =====================================================
+        // NUMERICAL RESULT VALIDATION
+        // =====================================================
 
         double checked(double value)
         {
@@ -123,7 +283,8 @@ namespace slicer::geometry
     std::optional<PickHit> pickFace(
         const Mesh& mesh,
         const math::Matrix4& inverseModel,
-        const PickRay& ray
+        const PickRay& ray,
+        const AABB* localBounds
     )
     {
         const auto origin = math::transformPoint(
@@ -143,6 +304,36 @@ namespace slicer::geometry
 
         const double directionLength =
             checked(math::norm(direction));
+
+        // =====================================================
+        // BROAD-PHASE SPATIAL REJECTION
+        // =====================================================
+
+        // Test the already transformed local ray against
+        // the original cached mesh bounding box.
+        //
+        // Reusing local bounds avoids rebuilding a spatial
+        // acceleration structure after object translation,
+        // rotation or non-uniform scaling.
+        //
+        // A positive bounding box intersection only indicates
+        // that a visible triangle intersection is possible.
+        if (
+            localBounds &&
+            !mayIntersectBounds(
+                *localBounds,
+                origin,
+                direction,
+                ray.maxDistance
+            )
+        )
+        {
+            return std::nullopt;
+        }
+
+        // =====================================================
+        // NARROW-PHASE TRIANGLE INTERSECTION
+        // =====================================================
 
         const auto& vertices = mesh.vertices();
         const auto& faces = mesh.faces();

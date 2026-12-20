@@ -165,6 +165,161 @@ int main()
             moved->faceIndex == 1 &&
             std::abs(moved->distance - 5.0) < 1e-12
         );
+
+        // =====================================================
+        // BROAD-PHASE INTERSECTION REGRESSION TESTS
+        // =====================================================
+
+        const auto bounds =
+            slicer::geometry::boundingBox(mesh).value();
+
+        const auto filtered = pickFace(
+            mesh,
+            identity(),
+            ray,
+            &bounds
+        );
+
+        // =====================================================
+        // REFERENCE ALGORITHM EQUIVALENCE
+        // =====================================================
+
+        record(
+            "Bounds preserve the nearest face and distance",
+            hit &&
+            filtered &&
+            filtered->faceIndex == hit->faceIndex &&
+            filtered->distance == hit->distance
+        );
+
+        record(
+            "Bounds reject a ray outside the mesh",
+            !pickFace(
+                mesh,
+                identity(),
+                miss,
+                &bounds
+            )
+        );
+
+        // =====================================================
+        // ZERO-THICKNESS BOUNDING BOX
+        // =====================================================
+
+        using slicer::geometry::PickRay;
+
+        Mesh flat;
+
+        addTriangle(flat, 0.0);
+
+        const auto flatBox =
+            slicer::geometry::boundingBox(flat).value();
+
+        const auto cast =
+            [&](const PickRay& r)
+        {
+            return pickFace(
+                flat,
+                identity(),
+                r,
+                &flatBox
+            );
+        };
+
+        // =====================================================
+        // PARALLEL RAY OUTSIDE A SLAB
+        // =====================================================
+
+        record(
+            "Parallel outside the X slab",
+            !cast({
+                {2, 0, 1},
+                {0, 0, -1},
+                10
+            })
+        );
+
+        // =====================================================
+        // EXACT BOUNDARY CONTACT
+        // =====================================================
+
+        record(
+            "Vertex contact on a flat box",
+            cast({
+                {-1, -1, 1},
+                {0, 0, -1},
+                10
+            }).has_value()
+        );
+
+        // =====================================================
+        // BOUNDING BOX FALSE POSITIVE
+        // =====================================================
+
+        // The cursor lies inside the projected bounding
+        // rectangle but outside the triangle itself.
+        //
+        // The narrow phase must reject this candidate.
+        record(
+            "Inside the box footprint but outside the triangle",
+            !cast({
+                {0.9, 0.9, 1},
+                {0, 0, -1},
+                10
+            })
+        );
+
+        // =====================================================
+        // FAR-PLANE EXCLUSION
+        // =====================================================
+
+        record(
+            "Far endpoint remains excluded",
+            !cast({
+                {0, 0, 1},
+                {0, 0, -1},
+                1
+            })
+        );
+
+        // =====================================================
+        // NEAR-PLANE INCLUSION
+        // =====================================================
+
+        record(
+            "Near endpoint remains included",
+            cast({
+                {0, 0, 0},
+                {0, 0, -1},
+                1
+            }).has_value()
+        );
+
+        // =====================================================
+        // NON-UNIFORM OBJECT SCALING
+        // =====================================================
+
+        const auto movedFiltered = pickFace(
+            mesh,
+            object.inverseMatrix(),
+            makePickRay(
+                0,
+                0,
+                view,
+                projection
+            ),
+            &bounds
+        );
+
+        record(
+            "Non-uniform scaling preserves the world parameter",
+            moved &&
+            movedFiltered &&
+            movedFiltered->faceIndex ==
+                moved->faceIndex &&
+            movedFiltered->distance ==
+                moved->distance
+        );
     }
     catch (const std::exception& error)
     {

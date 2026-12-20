@@ -4,6 +4,7 @@
 #include <optional>
 
 #include "Mesh.hpp"
+#include "MeshGeometry.hpp"
 #include "math/Matrix.hpp"
 
 namespace slicer::geometry
@@ -70,6 +71,14 @@ namespace slicer::geometry
      * @param mesh Original indexed mesh in local coordinates.
      * @param inverseModel Validated world-to-local affine transformation.
      * @param ray World ray returned by makePickRay().
+     * @param localBounds Optional cached bounding box of the
+     *        original mesh in local coordinates.
+     *
+     *        When provided, the bounding box must enclose
+     *        every triangle of the original geometry.
+     *
+     *        Passing nullptr disables broad-phase rejection
+     *        and preserves the direct intersection algorithm.
      *
      * @return Closest hit or std::nullopt.
      *         Equal distances favor the first face in mesh order.
@@ -85,12 +94,18 @@ namespace slicer::geometry
      * @throws std::invalid_argument for invalid transformation inputs.
      * @throws std::overflow_error for non-finite geometric calculations.
      *
-     * Time complexity: O(F).
+     * Broad-phase rejection uses the cached local bounding
+     * box before traversing individual mesh triangles.
+     *
+     * Time complexity:
+     * - O(1) when the bounding box rejects the ray.
+     * - O(F) when triangle intersection is required.
      * Auxiliary space complexity: O(1).
      */
     std::optional<PickHit> pickFace(
         const Mesh& mesh,
         const math::Matrix4& inverseModel,
-        const PickRay& ray
+        const PickRay& ray,
+        const AABB* localBounds = nullptr
     );
 }
