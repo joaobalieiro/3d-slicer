@@ -2,7 +2,7 @@
 
 ## 1. Overview
 
-This document describes the `develop` implementation through [`f25ba11`](https://github.com/joaobalieiro/3d-slicer/commit/f25ba119b0a8d517bf7eda7d5da19588862a0c10). The C++20 core keeps geometry and object state independent of Qt and OpenGL. The graphical application edits a single model. The [Phase 1 audit](#13-phase-1-technical-audit) records the published viewer, and the [Phase 2 audit](#15-phase-2-technical-audit) covers object manipulation.
+This document covers the Phase 2 implementation in [v0.3.0](../README.md#download-for-windows), built from [`663df89`](https://github.com/joaobalieiro/3d-slicer/commit/663df8944e54d7d3017a0eb2baf8ddc2f6555a53). The C++20 core keeps geometry and object state independent of Qt and OpenGL. The graphical application edits one model at a time. The [Phase 1 audit](#13-phase-1-technical-audit) records the original viewer, and the [Phase 2 audit](#15-phase-2-technical-audit) covers object manipulation.
 
 See the [usage guide](../README.md#using-the-application) for interactive controls and the [testing strategy](#11-testing-strategy) for the current regression inventory.
 
@@ -3434,7 +3434,7 @@ remain future validation activities.
 
 ### Continuous Integration
 
-`.github/workflows/ci.yml` runs on pushes and pull requests targeting `main` or `develop` and supports manual execution. The [Phase 2 run](https://github.com/joaobalieiro/3d-slicer/actions/runs/50672511634) checked out `f25ba119b0a8d517bf7eda7d5da19588862a0c10`. Each job set `SLICER_BUILD_GUI=OFF` and `BUILD_TESTING=ON`.
+`.github/workflows/ci.yml` runs on pushes and pull requests targeting `main` or `develop` and supports manual execution. The [v0.3.0 validation run](https://github.com/joaobalieiro/3d-slicer/actions/runs/50674650525) checked out `663df8944e54d7d3017a0eb2baf8ddc2f6555a53`. Each job set `SLICER_BUILD_GUI=OFF` and `BUILD_TESTING=ON`.
 
 | Environment | CTest result |
 |---|---|
@@ -3542,7 +3542,7 @@ future development phases:
 
 ## 15. Phase 2 Technical Audit
 
-The audited development revision is [`f25ba11`](https://github.com/joaobalieiro/3d-slicer/commit/f25ba119b0a8d517bf7eda7d5da19588862a0c10). The [Windows v0.2.0 archive](../README.md#download-for-windows) remains the Phase 1 viewer.
+The functional audit covered [`f25ba11`](https://github.com/joaobalieiro/3d-slicer/commit/f25ba119b0a8d517bf7eda7d5da19588862a0c10). The Windows x64 package was built from [`663df89`](https://github.com/joaobalieiro/3d-slicer/commit/663df8944e54d7d3017a0eb2baf8ddc2f6555a53) after the documentation and version updates. The [v0.2.0 archive](https://github.com/joaobalieiro/3d-slicer/releases/tag/v0.2.0) preserves the earlier viewer.
 
 | Scope | Evidence and boundaries |
 |---|---|
@@ -3561,7 +3561,19 @@ The audited development revision is [`f25ba11`](https://github.com/joaobalieiro/
 4. Keep a selected, moved model active and request an invalid replacement. Check the original scene, metadata and history. Try a large valid file and request cancellation while the status control is visible. Repeat with a close request during import.
 5. Open a valid replacement. Check that the previous selection, numeric draft and undo history are cleared. Confirm that the session volume still applies.
 
-Closing during import was observed to cancel the request. A small file can finish before the button is visible. The explicit **Cancel import** click remains a manual check when a sufficiently long import is available. Worker-level cancellation is covered independently.
+### Windows x64 package validation
+
+The Release build passed all 19 registered CTest executables before packaging. The packager checked the contents of the ZIP and launched its extracted copy with the Qt SDK removed from the process search path. The local operator approved the graphical check and confirmed that **Cancel import** preserved the previous object. A separate close-during-import check also canceled the request.
+
+The cancellation fixture contains a small pyramid and extra OBJ comment lines to keep the parser busy. It exercises cancellation during a long read without the memory cost of a dense surface. It is excluded from the distribution. Neither this test nor the headless CI run verifies a clean installation on a second Windows machine.
+
+| Artifact | Value |
+|---|---|
+| [Portable package](../README.md#download-for-windows) | `3d-slicer-v0.3.0-windows-x64.zip` |
+| Build revision recorded in `BUILD.txt` | `663df8944e54d7d3017a0eb2baf8ddc2f6555a53` |
+| SHA-256 of the distributed ZIP | `f3370f7c54bf3f9a45db23ac96c419c013eb2b81aa303a5e057abc1ff348236b` |
+
+The external `.zip.sha256` file covers the complete ZIP. The hash in `BUILD.txt` covers only `slicer.exe`.
 
 ### Remaining scope
 

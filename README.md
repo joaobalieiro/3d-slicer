@@ -8,10 +8,10 @@
 
 | Version | What you can use |
 |---|---|
-| `develop` at [`f25ba11`](https://github.com/joaobalieiro/3d-slicer/commit/f25ba119b0a8d517bf7eda7d5da19588862a0c10) | Phase 2 object manipulation, placement and print-volume warnings |
-| [Windows v0.2.0](#download-for-windows) | Phase 1 import and visualization pre-release |
+| [Windows v0.3.0](#download-for-windows) | Phase 2 object manipulation, placement and print-volume warnings |
+| [Windows v0.2.0](https://github.com/joaobalieiro/3d-slicer/releases/tag/v0.2.0) | Phase 1 import and visualization |
 
-[Build the development branch](#build-from-source-on-windows) to use the Phase 2 controls. The project currently works with one model at a time. Generating supports, slicing layers and exporting printer files remain on the [roadmap](#development-roadmap).
+Use the Windows package for Phase 2 or [build from source](#build-from-source-on-windows) to follow development. The project currently works with one model at a time. Generating supports, slicing layers and exporting printer files remain on the [roadmap](#development-roadmap).
 
 ## Current features
 
@@ -45,14 +45,18 @@ See [Architecture and mathematical conventions](docs/architecture.md) for implem
 
 ## Download for Windows
 
-The [v0.2.0 pre-release](https://github.com/joaobalieiro/3d-slicer/releases/tag/v0.2.0) contains the **Phase 1 viewer**. Extract the entire Windows x64 ZIP and launch `slicer.exe` from the extracted directory. Keep the accompanying DLLs and plugin directories in place.
+### v0.3.0 — Object manipulation
 
-The viewer requires a driver supporting desktop OpenGL 3.3 Core or later and the [Microsoft Visual C++ Redistributable x64](https://aka.ms/vc14/vc_redist.x64.exe). The package includes the Qt runtime. The executable is unsigned.
+[Download the Windows x64 ZIP](https://github.com/joaobalieiro/3d-slicer/releases/download/v0.3.0/3d-slicer-v0.3.0-windows-x64.zip) · [SHA-256 file](https://github.com/joaobalieiro/3d-slicer/releases/download/v0.3.0/3d-slicer-v0.3.0-windows-x64.zip.sha256) · [Release notes](https://github.com/joaobalieiro/3d-slicer/releases/tag/v0.3.0)
 
-SHA-256 of the corrected v0.2.0 archive
+Extract the entire ZIP and start `slicer.exe` from the extracted directory. Keep the DLLs and plugin directories together. To try the controls, open an STL or OBJ file, select the surface and choose **Transformations**.
+
+The unsigned application requires Windows x64, a driver supporting desktop OpenGL 3.3 Core or later and the [Microsoft Visual C++ Redistributable x64](https://aka.ms/vc14/vc_redist.x64.exe). The package includes the Qt 6.8.3 runtime.
+
+The pre-release was built from [`663df89`](https://github.com/joaobalieiro/3d-slicer/commit/663df8944e54d7d3017a0eb2baf8ddc2f6555a53). The SHA-256 below applies to `3d-slicer-v0.3.0-windows-x64.zip`. GitHub also provides separate source archives.
 
 ```
-6f69974cf60a67d2232324226e31a2d4deedf510122644fb5806789587e263b4
+f3370f7c54bf3f9a45db23ac96c419c013eb2b81aa303a5e057abc1ff348236b
 ```
 
 ## Build requirements
@@ -154,7 +158,7 @@ ctest --test-dir out/core --output-on-failure
 
 ### Continuous integration
 
-The [Phase 2 CI run](https://github.com/joaobalieiro/3d-slicer/actions/runs/50672511634) passed 19/19 CTest executables on Windows with MSVC, Linux with GCC and Linux with Clang, AddressSanitizer and UndefinedBehaviorSanitizer. These executables contain [742 individual cases](docs/architecture.md#11-testing-strategy). The [Phase 2 audit](docs/architecture.md#15-phase-2-technical-audit) separates automated results from manual Qt and OpenGL checks.
+The [v0.3.0 build revision](https://github.com/joaobalieiro/3d-slicer/actions/runs/50674650525) passed 19/19 CTest executables on Windows with MSVC, Linux with GCC and Linux with Clang, AddressSanitizer and UndefinedBehaviorSanitizer. These executables contain [742 individual cases](docs/architecture.md#11-testing-strategy). The [Phase 2 audit](docs/architecture.md#15-phase-2-technical-audit) separates automated results from manual Qt and OpenGL checks.
 
 ## Current limitations
 
@@ -169,7 +173,7 @@ The [Phase 2 CI run](https://github.com/joaobalieiro/3d-slicer/actions/runs/5067
 
 - [x] Phase 0 — Project foundation
 - [x] Phase 1 — Mesh import and visualization
-- [x] Phase 2 — Single-object manipulation, placement and print-volume checks on `develop`
+- [x] Phase 2 — Single-object manipulation, placement and print-volume checks (v0.3.0)
 - [ ] Phase 3 — Configurable light-gray build plate, extended dark-gray grid and manual supports
 - [ ] Phase 4 — Geometric slicing
 - [ ] Phase 5 — Automatic support optimization and [mixed STL/OBJ scenes](docs/architecture.md#multiple-models-by-phase-5) by this milestone
