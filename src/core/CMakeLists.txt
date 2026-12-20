@@ -11,6 +11,7 @@ add_library(slicer_core STATIC
     scene/Transform.cpp
     scene/PoseEdit.hpp
     scene/Placement.hpp
+    scene/PrintVolume.hpp
     scene/PoseHistory.hpp
     scene/ObjectState.hpp
     scene/ObjectState.cpp

@@ -2,11 +2,13 @@
 
 #include <QScrollArea>
 #include <QPointer>
+#include <QString>
 
 #include <array>
 #include <optional>
 
 #include "scene/PoseEdit.hpp"
+#include "scene/PrintVolume.hpp"
 
 class QLabel;
 class QLineEdit;
@@ -47,7 +49,22 @@ public:
         QWidget* parent = nullptr
     );
 
+    /** @brief Empty text clears the persistent status-bar warning. */
+    Q_SIGNAL void printWarningChanged(const QString& warning);
+
 private:
+    /** @brief Commits a complete, valid set of machine dimensions. */
+    void applyVolume();
+
+    /** @brief Disables checking and removes all three dimensions. */
+    void clearVolume();
+
+    /** @brief Rechecks the active surface independently of selection. */
+    void updateVolumeWarning();
+
+    /** @brief Parses a required finite value using either decimal separator. */
+    static double readNumber(const QLineEdit& field);
+
     /**
      * @brief Synchronizes all fields with the selected pose.
      *
@@ -138,4 +155,12 @@ private:
     QPushButton* m_resetButton = nullptr;
 
     QLabel* m_status = nullptr;
+
+    // Session settings survive deselection, pose edits and model replacement.
+    // Draft dimensions are independent of the last applied print volume.
+    std::array<QLineEdit*, 3> m_volumeFields{};
+    std::optional<slicer::scene::PrintVolume> m_volume;
+    QLabel* m_volumeInfo = nullptr;
+    QLabel* m_volumeResult = nullptr;
+    QString m_lastWarning;
 };

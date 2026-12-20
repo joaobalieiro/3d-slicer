@@ -1,5 +1,9 @@
 #pragma once
 
+#include <memory>
+#include <optional>
+#include <vector>
+
 #include "Transform.hpp"
 #include "geometry/MeshGeometry.hpp"
 
@@ -16,7 +20,8 @@ namespace slicer::scene
      * The local bounding box describes the original imported geometry.
      * The world bounding box describes the current transformed geometry.
      *
-     * Storage and all accessors have constant cost.
+     * Copies and accessors have constant cost. A membership mask is
+     * shared only when the mesh contains unreferenced vertices.
      */
     class ObjectState
     {
@@ -33,8 +38,8 @@ namespace slicer::scene
          *         coordinates or inverted bounds.
          * @throws std::overflow_error for unrepresentable dimensions.
          *
-         * Construction reuses the import metadata in O(1) time.
-         * Auxiliary space complexity: O(1).
+         * Construction visits faces once in O(V + F) time with O(V)
+         * temporary storage. Fully indexed meshes release the mask.
          */
         ObjectState(
             const geometry::Mesh& mesh,
@@ -72,6 +77,21 @@ namespace slicer::scene
         const geometry::AABB& worldBounds() const noexcept
         {
             return m_world;
+        }
+
+        /**
+         * @brief Tight world bounds of vertices referenced by faces.
+         * @return Empty for a mesh without faces. Unlike worldBounds(),
+         *         unused OBJ vertices cannot trigger a print warning.
+         */
+        [[nodiscard]] std::optional<geometry::AABB> surfaceBounds() const noexcept
+        {
+            if (m_mesh.faceCount() == 0)
+            {
+                return std::nullopt;
+            }
+
+            return m_referenced ? m_surfaceWorld : m_world;
         }
 
         /**
@@ -122,5 +142,12 @@ namespace slicer::scene
 
         // Final bounds in world coordinates.
         geometry::AABB m_world;
+
+        // Only used when face membership differs from the full vertex set.
+        // Sharing immutable data keeps a tentative viewport pose cheap.
+        std::shared_ptr<const std::vector<unsigned char>> m_referenced;
+        geometry::AABB m_surfaceLocal{};
+        geometry::AABB m_surfaceLinear{};
+        geometry::AABB m_surfaceWorld{};
     };
 }

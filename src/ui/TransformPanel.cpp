@@ -8,6 +8,7 @@
 #include <QLineEdit>
 #include <QPushButton>
 #include <QString>
+#include <QStringList>
 #include <QVBoxLayout>
 #include <QWidget>
 
@@ -296,6 +297,59 @@ TransformPanel::TransformPanel(
     m_status->setTextFormat(Qt::PlainText);
 
     layout->addWidget(m_status);
+
+    // Keep machine settings available before importing or selecting a part.
+    auto* volumeGroup = new QGroupBox(QStringLiteral("Print volume (mm)"), content);
+    auto* volumeLayout = new QVBoxLayout(volumeGroup);
+    auto* hint = new QLabel(
+        QStringLiteral("Full X and Y spans centered at zero. Z starts at the bed."),
+        volumeGroup
+    );
+    hint->setWordWrap(true);
+    volumeLayout->addWidget(hint);
+
+    auto* volumeForm = new QFormLayout();
+    volumeForm->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+    volumeLayout->addLayout(volumeForm);
+
+    m_volumeInfo = new QLabel(volumeGroup);
+    m_volumeInfo->setWordWrap(true);
+    m_volumeInfo->setTextFormat(Qt::PlainText);
+    m_volumeResult = new QLabel(volumeGroup);
+    m_volumeResult->setWordWrap(true);
+    m_volumeResult->setTextFormat(Qt::PlainText);
+    m_volumeResult->setObjectName(QStringLiteral("PrintVolumeResult"));
+
+    for (std::size_t i = 0; i < axes.size(); ++i)
+    {
+        auto* field = new QLineEdit(volumeGroup);
+        field->setObjectName(QStringLiteral("PrintVolume") + axes[i]);
+        field->setAccessibleName(QStringLiteral("Print volume in mm, ") + axes[i]);
+        field->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        m_volumeFields[i] = field;
+        volumeForm->addRow(axes[i], field);
+        connect(field, &QLineEdit::returnPressed, this, &TransformPanel::applyVolume);
+        connect(field, &QLineEdit::textEdited, this, [this]()
+        {
+            m_volumeInfo->setText(
+                m_volume ? QStringLiteral("Pending changes. Previous limits remain active.")
+                         : QStringLiteral("Enter all dimensions and apply to enable checks.")
+            );
+        });
+    }
+
+    auto* volumeButtons = new QHBoxLayout();
+    auto* applyLimits = new QPushButton(QStringLiteral("Apply limits"), volumeGroup);
+    auto* clearLimits = new QPushButton(QStringLiteral("Clear limits"), volumeGroup);
+    volumeButtons->addWidget(applyLimits);
+    volumeButtons->addWidget(clearLimits);
+    volumeLayout->addLayout(volumeButtons);
+    volumeLayout->addWidget(m_volumeInfo);
+    volumeLayout->addWidget(m_volumeResult);
+    layout->addWidget(volumeGroup);
+    connect(applyLimits, &QPushButton::clicked, this, &TransformPanel::applyVolume);
+    connect(clearLimits, &QPushButton::clicked, this, &TransformPanel::clearVolume);
+    clearVolume();
     layout->addStretch();
 
     setWidget(content);
@@ -484,6 +538,11 @@ std::optional<double> TransformPanel::readField(
         return std::nullopt;
     }
 
+    return readNumber(field);
+}
+
+double TransformPanel::readNumber(const QLineEdit& field)
+{
     QString text = field.text().trimmed();
 
     // Accept both common decimal conventions.
@@ -584,6 +643,8 @@ void TransformPanel::discardEdits()
 
 void TransformPanel::refresh()
 {
+    // Also runs for drag previews, cancellation, undo and model replacement.
+    updateVolumeWarning();
     const auto pose = m_viewport
         ? m_viewport->selectedPose()
         : std::optional<slicer::scene::Transform::Pose>{};
@@ -786,5 +847,102 @@ void TransformPanel::resetPose()
             QStringLiteral("Reset failed: %1")
                 .arg(QString::fromUtf8(error.what()))
         );
+    }
+}
+
+// =============================================================
+// PRINT VOLUME SETTINGS AND NON-BLOCKING WARNINGS
+// =============================================================
+
+void TransformPanel::applyVolume()
+{
+    try
+    {
+        const slicer::math::Vector3 size{
+            readNumber(*m_volumeFields[0]),
+            readNumber(*m_volumeFields[1]),
+            readNumber(*m_volumeFields[2])
+        };
+
+        // Construct first. A rejected edit leaves the previous limits intact.
+        m_volume = slicer::scene::PrintVolume(size);
+        m_volumeInfo->setText(QStringLiteral("Limits applied for this session."));
+        updateVolumeWarning();
+    }
+    catch (const std::invalid_argument&)
+    {
+        m_volumeInfo->setText(
+            m_volume
+                ? QStringLiteral("Enter three positive numbers. Previous limits remain active.")
+                : QStringLiteral("Enter three positive numbers. Checks remain off.")
+        );
+    }
+}
+
+void TransformPanel::clearVolume()
+{
+    m_volume.reset();
+    for (auto* field : m_volumeFields)
+    {
+        field->clear();
+    }
+    m_volumeInfo->setText(QStringLiteral("No limits configured."));
+    updateVolumeWarning();
+}
+
+void TransformPanel::updateVolumeWarning()
+{
+    QString warning;
+    QString result;
+    if (m_volume)
+    {
+        const auto size = m_volume->dimensions();
+        result = QStringLiteral("Active (mm): %1 x %2 x %3")
+            .arg(size.x, 0, 'g', DISPLAY_PRECISION)
+            .arg(size.y, 0, 'g', DISPLAY_PRECISION)
+            .arg(size.z, 0, 'g', DISPLAY_PRECISION);
+
+        const auto bounds = m_viewport ? m_viewport->surfaceBounds() : std::nullopt;
+        if (bounds)
+        {
+            const auto check = m_volume->check(*bounds);
+            if (check.inside())
+            {
+                result += QStringLiteral("\nInside print volume.");
+            }
+            else
+            {
+                QStringList violations;
+                if (check.outsideX)
+                {
+                    violations << QStringLiteral("X");
+                }
+                if (check.outsideY)
+                {
+                    violations << QStringLiteral("Y");
+                }
+                if (check.belowBed)
+                {
+                    violations << QStringLiteral("below bed");
+                }
+                if (check.aboveTop)
+                {
+                    violations << QStringLiteral("above Z limit");
+                }
+                warning = QStringLiteral("Outside print volume: %1")
+                    .arg(violations.join(QStringLiteral(", ")));
+                result += QStringLiteral("\n") + warning;
+            }
+        }
+    }
+
+    if (result != m_volumeResult->text())
+    {
+        m_volumeResult->setText(result);
+    }
+    if (warning != m_lastWarning)
+    {
+        m_lastWarning = warning;
+        emit printWarningChanged(warning);
     }
 }

@@ -174,6 +174,27 @@ MainWindow::MainWindow(QWidget* parent)
         QStringLiteral("Ready")
     );
 
+    // Keep the advisory visible across tabs and transient status messages.
+    auto* volumeWarning = new QLabel(statusBar());
+    volumeWarning->setObjectName(QStringLiteral("PrintVolumeWarning"));
+    volumeWarning->setTextFormat(Qt::PlainText);
+    volumeWarning->setStyleSheet(QStringLiteral(
+        "QLabel { color: #422500; background-color: #ffda85; "
+        "padding: 3px 7px; font-weight: bold; }"
+    ));
+    statusBar()->addPermanentWidget(volumeWarning);
+    volumeWarning->hide();
+    connect(
+        transformPanel,
+        &TransformPanel::printWarningChanged,
+        volumeWarning,
+        [volumeWarning](const QString& text)
+        {
+            volumeWarning->setText(text);
+            volumeWarning->setVisible(!text.isEmpty());
+        }
+    );
+
     // Keep graphical failures visible independently of
     // temporary import-related status messages.
     auto* graphicsStatus = new QLabel(

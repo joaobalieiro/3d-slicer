@@ -8,6 +8,7 @@
 #include "geometry/MeshPrimitives.hpp"
 #include "scene/ObjectState.hpp"
 #include "scene/Placement.hpp"
+#include "scene/PrintVolume.hpp"
 
 using slicer::geometry::AABB;
 using slicer::geometry::Mesh;
@@ -63,6 +64,137 @@ int main()
         // =====================================================
 
         const auto cube = slicer::geometry::makeCube(4.0);
+
+        // The limits are full spans around XY and a height above Z = 0.
+        {
+            using slicer::scene::PrintVolume;
+            const PrintVolume volume({4, 6, 4});
+            ObjectState sample(cube, *boundingBox(cube));
+            const auto inspect = [&]()
+            {
+                return volume.check(sample.surfaceBounds().value());
+            };
+            record("Centered cube crosses the bed", inspect().belowBed);
+
+            auto pose = sample.transform().pose();
+            pose.translation.z = 2;
+            sample.setPose(pose);
+            record("Contact with bed, roof and X walls", inspect().inside());
+
+            for (const double sign : {-1.0, 1.0})
+            {
+                pose.translation = {sign * 0.001, sign * 1.001, 2};
+                sample.setPose(pose);
+                const auto check = inspect();
+                record(
+                    sign < 0 ? "Negative XY overflow" : "Positive XY overflow",
+                    check.outsideX && check.outsideY &&
+                    !check.aboveTop && !check.belowBed
+                );
+            }
+
+            pose.translation = {0, 0, 2.001};
+            sample.setPose(pose);
+            record("Above print height", inspect().aboveTop && !inspect().belowBed);
+            pose.translation.z = 1.999;
+            sample.setPose(pose);
+            record("Below bed", inspect().belowBed && !inspect().aboveTop);
+            pose.translation.z = 2;
+            sample.setPose(pose);
+            record("Re-entry clears violations", inspect().inside());
+
+            pose.rotation = Quaternion::fromAxisAngle(
+                {0, 0, 1}, std::numbers::pi / 4
+            );
+            sample.setPose(pose);
+            record("Rotated corner exceeds X only", inspect().outsideX && !inspect().outsideY);
+            pose.rotation = {};
+            pose.scale = {1, 2, 1};
+            sample.setPose(pose);
+            record("Nonuniform scale crosses Y", !inspect().outsideX && inspect().outsideY);
+
+            record(
+                "Contact tolerates arithmetic noise",
+                volume.check({{-2, -3, -2.85e-14}, {2, 3, 4.0 + 2.85e-14}}).inside()
+            );
+            record(
+                "Small real penetration is detected",
+                volume.check({{-2, -3, -1.0e-8}, {2, 3, 4}}).belowBed
+            );
+
+            const auto rejects = [](const Vector3& size)
+            {
+                try
+                {
+                    (void)PrintVolume(size);
+                    return false;
+                }
+                catch (const std::invalid_argument&)
+                {
+                    return true;
+                }
+            };
+            record("Zero width rejected", rejects({0, 2, 3}));
+            record("Negative depth rejected", rejects({1, -2, 3}));
+            record("Infinite height rejected",
+                   rejects({1, 2, std::numeric_limits<double>::infinity()}));
+            record("NaN width rejected",
+                   rejects({std::numeric_limits<double>::quiet_NaN(), 2, 3}));
+        }
+
+        // Keep the original camera and picking bounds distinct from the
+        // surface. The first stored vertex is deliberately unreferenced.
+        {
+            Mesh loose;
+            loose.addVertex({600, 900, -12});
+            ObjectState pointCloud(loose, *boundingBox(loose));
+            record("No faces means no printable bounds", !pointCloud.surfaceBounds());
+
+            Mesh indexed;
+            indexed.addVertex({600, 900, -12});
+            indexed.addVertex({-1, -1, 0});
+            indexed.addVertex({1, -1, 0});
+            indexed.addVertex({0, 1, 0});
+            indexed.addFace(1, 2, 3);
+            ObjectState surface(indexed, *boundingBox(indexed));
+            const slicer::scene::PrintVolume limits({2, 2, 10});
+            record("Unused vertex excluded only from print checks",
+                   limits.check(surface.surfaceBounds().value()).inside() &&
+                   surface.worldBounds().maximum.x == 600);
+
+            auto candidate = surface;
+            auto pose = candidate.transform().pose();
+            pose.rotation = Quaternion::fromEuler({0.37, 0.25, 1.2});
+            candidate.setPose(pose);
+            pose.translation = {3, -4, 7};
+            candidate.setPose(pose);
+            const auto& matrix = candidate.transform().modelMatrix();
+            const auto first = slicer::math::transformPoint(matrix, indexed.vertices()[1]);
+            AABB expected{first, first};
+            expected.include(slicer::math::transformPoint(matrix, indexed.vertices()[2]));
+            expected.include(slicer::math::transformPoint(matrix, indexed.vertices()[3]));
+            record("Surface cache agrees with transformed face vertices",
+                   matchesBox(candidate.surfaceBounds().value(), expected.minimum, expected.maximum));
+            record("Preview leaves original bounds untouched",
+                   limits.check(surface.surfaceBounds().value()).inside());
+
+            pose.scale.x = 0;
+            bool rejected = false;
+            try
+            {
+                candidate.setPose(pose);
+            }
+            catch (const std::invalid_argument&)
+            {
+                rejected = true;
+            }
+            record("Rejected edit preserves surface bounds",
+                   rejected && matchesBox(candidate.surfaceBounds().value(),
+                                          expected.minimum, expected.maximum));
+            candidate.reset();
+            record("Reset restores printable bounds",
+                   limits.check(candidate.surfaceBounds().value()).inside());
+        }
 
         ObjectState object(
             cube,

@@ -141,6 +141,12 @@ public:
         return m_object->transform().pose();
     }
 
+    /** @brief Returns the active surface bounds even when deselected. */
+    [[nodiscard]] std::optional<slicer::geometry::AABB> surfaceBounds() const noexcept
+    {
+        return m_object ? m_object->surfaceBounds() : std::nullopt;
+    }
+
     /**
      * @brief Notifies graphical controls of spatial state changes.
      *

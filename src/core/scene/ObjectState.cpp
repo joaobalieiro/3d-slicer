@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstddef>
 #include <stdexcept>
+#include <utility>
 
 namespace slicer::scene
 {
@@ -50,7 +51,9 @@ namespace slicer::scene
 
         geometry::AABB linearBounds(
             const geometry::Mesh& mesh,
-            const Transform& transform
+            const Transform& transform,
+            const std::vector<unsigned char>* referenced,
+            geometry::AABB& surface
         )
         {
             // Capture the validated transformation once
@@ -75,13 +78,28 @@ namespace slicer::scene
                 first
             };
 
-            // Visit every stored vertex, including vertices
-            // that are not referenced by triangular faces.
-            for (std::size_t i = 1; i < vertices.size(); ++i)
+            // Keep the common fully indexed path free of membership checks.
+            if (!referenced)
             {
-                box.include(
-                    map.direction(vertices[i])
-                );
+                for (std::size_t i = 1; i < vertices.size(); ++i)
+                {
+                    box.include(map.direction(vertices[i]));
+                }
+                return box;
+            }
+
+            const auto seed = mesh.faces().front().indices.front();
+            const auto point = map.direction(vertices[seed]);
+            surface = {point, point};
+
+            for (std::size_t i = 0; i < vertices.size(); ++i)
+            {
+                const auto value = map.direction(vertices[i]);
+                box.include(value);
+                if ((*referenced)[i])
+                {
+                    surface.include(value);
+                }
             }
 
             return box;
@@ -120,6 +138,45 @@ namespace slicer::scene
         // Preserve the original imported coordinates while
         // establishing the local rotation and scaling pivot.
         m_transform = Transform(m_local.center());
+
+        if (mesh.faceCount() == 0)
+        {
+            return;
+        }
+
+        std::vector<unsigned char> used(mesh.vertexCount(), 0);
+        std::size_t count = 0;
+        for (const auto& face : mesh.faces())
+        {
+            for (const auto index : face.indices)
+            {
+                if (!used[index])
+                {
+                    used[index] = 1;
+                    ++count;
+                }
+            }
+        }
+
+        if (count < mesh.vertexCount())
+        {
+            const auto& vertices = mesh.vertices();
+            const auto first = vertices[mesh.faces().front().indices.front()];
+            m_surfaceLocal = {first, first};
+            for (std::size_t i = 0; i < used.size(); ++i)
+            {
+                if (used[i])
+                {
+                    m_surfaceLocal.include(vertices[i]);
+                }
+            }
+
+            m_surfaceLinear = m_surfaceLocal;
+            m_surfaceWorld = m_surfaceLocal;
+            m_referenced = std::make_shared<const std::vector<unsigned char>>(
+                std::move(used)
+            );
+        }
     }
 
     // =========================================================
@@ -138,10 +195,11 @@ namespace slicer::scene
 
         // Reuse the cached linear bounds whenever the rotation
         // and scale remain unchanged.
+        auto surfaceLinear = m_surfaceLinear;
         const auto linear =
             sameLinearPart(model, m_transform.modelMatrix())
                 ? m_linear
-                : linearBounds(m_mesh, next);
+                : linearBounds(m_mesh, next, m_referenced.get(), surfaceLinear);
 
         // Apply the absolute offset to both extrema.
         // Updating the previous world box incrementally
@@ -160,6 +218,17 @@ namespace slicer::scene
         // Validate the final dimensions before committing.
         (void)world.dimensions();
 
+        if (m_referenced)
+        {
+            const geometry::AABB surfaceWorld{
+                math::transformPoint(offset, surfaceLinear.minimum),
+                math::transformPoint(offset, surfaceLinear.maximum)
+            };
+            (void)surfaceWorld.dimensions();
+            m_surfaceWorld = surfaceWorld;
+            m_surfaceLinear = surfaceLinear;
+        }
+
         // All remaining assignments are non-throwing value copies.
         m_transform = next;
         m_linear = linear;
@@ -176,5 +245,7 @@ namespace slicer::scene
 
         m_linear = m_local;
         m_world = m_local;
+        m_surfaceLinear = m_surfaceLocal;
+        m_surfaceWorld = m_surfaceLocal;
     }
 }
