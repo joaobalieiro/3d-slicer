@@ -7,6 +7,7 @@
 
 #include "geometry/MeshPrimitives.hpp"
 #include "scene/ObjectState.hpp"
+#include "scene/Placement.hpp"
 
 using slicer::geometry::AABB;
 using slicer::geometry::Mesh;
@@ -147,6 +148,108 @@ int main()
         part.setPose(edit);
 
         const double r = std::sqrt(0.5);
+
+        // =====================================================
+        // AFFINE EVALUATOR REGRESSION TESTS
+        // =====================================================
+
+        {
+            using namespace slicer::scene;
+
+            const auto& transform =
+                part.transform();
+
+            const auto& matrix =
+                transform.modelMatrix();
+
+            const AffineMap map(transform);
+
+            bool equivalent = true;
+
+            // Compare the optimized affine evaluator against
+            // the existing homogeneous transformation methods.
+            //
+            // Both point and direction semantics must remain
+            // consistent with the reference implementation.
+            for (const auto& vertex : mesh.vertices())
+            {
+                equivalent =
+                    equivalent &&
+                    matches(
+                        map.point(vertex),
+                        slicer::math::transformPoint(
+                            matrix,
+                            vertex
+                        )
+                    ) &&
+                    matches(
+                        map.direction(vertex),
+                        slicer::math::transformDirection(
+                            matrix,
+                            vertex
+                        )
+                    );
+            }
+
+            record(
+                "Affine map matches reference",
+                equivalent
+            );
+
+            // =================================================
+            // ROTATED HORIZONTAL PLACEMENT
+            // =================================================
+
+            const auto centered =
+                makePlacementPose(
+                    mesh,
+                    transform,
+                    Placement::CenterXY
+                );
+
+            record(
+                "Center rotated surface without changing Z",
+                matches(
+                    centered.translation,
+                    {-2, r - 1, 0}
+                )
+            );
+
+            // =================================================
+            // UNREFERENCED VERTEX EXCLUSION
+            // =================================================
+
+            // Rotate the original surface by 180 degrees
+            // around the world X axis.
+            //
+            // The unused vertex becomes the lowest stored
+            // vertex but must not determine surface placement.
+            auto flipped = transform;
+
+            auto poseToFlip = flipped.pose();
+
+            poseToFlip.rotation =
+                Quaternion::fromAxisAngle(
+                    {1, 0, 0},
+                    std::numbers::pi
+                );
+
+            flipped.setPose(poseToFlip);
+
+            const auto placed =
+                makePlacementPose(
+                    mesh,
+                    flipped,
+                    Placement::DropToBed
+                );
+
+            record(
+                "Placement ignores the unused vertex",
+                std::abs(
+                    placed.translation.z + 3.0
+                ) <= 1e-12
+            );
+        }
 
         record(
             "Tight rotated bounds include unreferenced vertices",

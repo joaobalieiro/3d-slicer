@@ -96,8 +96,12 @@ namespace slicer::scene
 
         reference.setPose(base);
 
-        const auto& matrix =
-            reference.modelMatrix();
+        // Capture the validated reference transformation
+        // once before traversing the indexed surface.
+        //
+        // Reuse the same affine coefficients for every
+        // vertex participating in the placement operation.
+        const AffineMap map(reference);
 
         const auto& vertices =
             mesh.vertices();
@@ -125,22 +129,14 @@ namespace slicer::scene
         {
             for (const auto index : face.indices)
             {
-                const auto p =
-                    math::transformPoint(
-                        matrix,
-                        vertices.at(index)
-                    );
-
-                if (
-                    !std::isfinite(p.x) ||
-                    !std::isfinite(p.y) ||
-                    !std::isfinite(p.z)
-                )
-                {
-                    throw std::overflow_error(
-                        "Non-finite placement coordinates."
-                    );
-                }
+                // AffineMap validates both input and output
+                // coordinates during transformation.
+                //
+                // Retain bounds-checked index access for
+                // defensive mesh integrity validation.
+                const auto p = map.point(
+                    vertices.at(index)
+                );
 
                 if (p.x < minX)
                 {

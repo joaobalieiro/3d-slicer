@@ -50,9 +50,13 @@ namespace slicer::scene
 
         geometry::AABB linearBounds(
             const geometry::Mesh& mesh,
-            const math::Matrix4& model
+            const Transform& transform
         )
         {
+            // Capture the validated transformation once
+            // for the complete vertex traversal.
+            const AffineMap map(transform);
+
             // For M(p) = A*p + b, cache the extrema of A*p only.
             // The affine offset b includes the pivot correction.
             //
@@ -60,8 +64,9 @@ namespace slicer::scene
             // to reuse these bounds without visiting the mesh.
             const auto& vertices = mesh.vertices();
 
-            const auto first = math::transformDirection(
-                model,
+            // Initialize the bounding box from a real
+            // transformed vertex, preserving tight bounds.
+            const auto first = map.direction(
                 vertices.front()
             );
 
@@ -75,10 +80,7 @@ namespace slicer::scene
             for (std::size_t i = 1; i < vertices.size(); ++i)
             {
                 box.include(
-                    math::transformDirection(
-                        model,
-                        vertices[i]
-                    )
+                    map.direction(vertices[i])
                 );
             }
 
@@ -139,7 +141,7 @@ namespace slicer::scene
         const auto linear =
             sameLinearPart(model, m_transform.modelMatrix())
                 ? m_linear
-                : linearBounds(m_mesh, model);
+                : linearBounds(m_mesh, next);
 
         // Apply the absolute offset to both extrema.
         // Updating the previous world box incrementally

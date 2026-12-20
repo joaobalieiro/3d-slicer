@@ -2,6 +2,10 @@
 
 #include "math/Quaternion.hpp"
 
+#include <array>
+#include <cmath>
+#include <stdexcept>
+
 namespace slicer::scene
 {
     /**
@@ -104,5 +108,169 @@ namespace slicer::scene
         Pose m_pose{};
         math::Matrix4 m_model = math::identity();
         math::Matrix4 m_inverse = math::identity();
+    };
+
+    // =========================================================
+    // AFFINE TRANSFORMATION EVALUATOR
+    // =========================================================
+
+    /**
+     * @brief Fixed snapshot of a validated local-to-world
+     *        affine transformation.
+     *
+     * Designed for repeated evaluation of mesh vertices
+     * under an unchanged transformation.
+     *
+     * Matrix coefficients are copied once before traversing
+     * the geometry, avoiding repeated validation of the
+     * same homogeneous transformation matrix.
+     *
+     * Only Transform instances can supply the underlying
+     * affine matrix, preventing accidental use of perspective
+     * projection matrices.
+     *
+     * Reconstruct the evaluator after any pose change.
+     *
+     * All calculations preserve double precision.
+     *
+     * Construction time complexity: O(1).
+     * Evaluation time complexity: O(1).
+     * Auxiliary space complexity: O(1).
+     */
+    class AffineMap final
+    {
+    public:
+        /**
+         * @brief Captures the current validated model matrix.
+         *
+         * @param transform Source spatial transformation.
+         *
+         * The evaluator retains no references to the source
+         * transformation or underlying mesh geometry.
+         */
+        explicit AffineMap(
+            const Transform& transform
+        ) noexcept
+            : m(transform.modelMatrix().elements())
+        {
+        }
+
+        /**
+         * @brief Applies the linear transformation component.
+         *
+         * @param v Input direction or local coordinate.
+         *
+         * @return Rotated and scaled vector without the
+         *         affine translation component.
+         *
+         * @throws std::invalid_argument For non-finite input.
+         * @throws std::overflow_error For non-finite results.
+         */
+        [[nodiscard]]
+        math::Vector3 direction(
+            const math::Vector3& v
+        ) const
+        {
+            return apply(v, false);
+        }
+
+        /**
+         * @brief Applies the complete affine transformation.
+         *
+         * @param v Local point coordinates.
+         *
+         * @return Transformed point including translation
+         *         and pivot correction.
+         *
+         * @throws std::invalid_argument For non-finite input.
+         * @throws std::overflow_error For non-finite results.
+         */
+        [[nodiscard]]
+        math::Vector3 point(
+            const math::Vector3& v
+        ) const
+        {
+            return apply(v, true);
+        }
+
+    private:
+        // Column-major matrix storage.
+        //
+        // Column 0: indices  0,  1,  2,  3.
+        // Column 1: indices  4,  5,  6,  7.
+        // Column 2: indices  8,  9, 10, 11.
+        // Column 3: indices 12, 13, 14, 15.
+        std::array<double, 16> m;
+
+        /**
+         * @brief Evaluates the affine matrix-vector product.
+         *
+         * @param v Input vector.
+         * @param offset Include the affine translation when true.
+         *
+         * The homogeneous coordinate is known in advance.
+         * No perspective division or fourth-row evaluation
+         * is required for validated affine transformations.
+         *
+         * Input and output finiteness are checked independently.
+         */
+        math::Vector3 apply(
+            const math::Vector3& v,
+            bool offset
+        ) const
+        {
+            // =================================================
+            // INPUT VALIDATION
+            // =================================================
+
+            if (
+                !std::isfinite(v.x) ||
+                !std::isfinite(v.y) ||
+                !std::isfinite(v.z)
+            )
+            {
+                throw std::invalid_argument(
+                    "Non-finite input vector."
+                );
+            }
+
+            // =================================================
+            // AFFINE MATRIX-VECTOR PRODUCT
+            // =================================================
+
+            const math::Vector3 result{
+                m[0] * v.x +
+                m[4] * v.y +
+                m[8] * v.z +
+                (offset ? m[12] : 0.0),
+
+                m[1] * v.x +
+                m[5] * v.y +
+                m[9] * v.z +
+                (offset ? m[13] : 0.0),
+
+                m[2] * v.x +
+                m[6] * v.y +
+                m[10] * v.z +
+                (offset ? m[14] : 0.0)
+            };
+
+            // =================================================
+            // NUMERICAL VALIDATION
+            // =================================================
+
+            if (
+                !std::isfinite(result.x) ||
+                !std::isfinite(result.y) ||
+                !std::isfinite(result.z)
+            )
+            {
+                throw std::overflow_error(
+                    "Affine transformation overflow."
+                );
+            }
+
+            return result;
+        }
     };
 }
