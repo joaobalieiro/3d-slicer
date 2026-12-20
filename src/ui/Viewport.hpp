@@ -13,6 +13,7 @@
 #include "io/ImportedModel.hpp"
 #include "scene/ObjectState.hpp"
 #include "scene/Placement.hpp"
+#include "scene/PoseHistory.hpp"
 #include "TransformGizmo.hpp"
 
 class Renderer;
@@ -306,6 +307,43 @@ private:
      * @return True if the viewport handled the key.
      */
     bool handleObjectKey(const QKeyEvent& event);
+
+    // =========================================================
+    // TRANSFORMATION HISTORY
+    // =========================================================
+
+    // Stores validated transformation states independently
+    // of mesh geometry and OpenGL resources.
+    slicer::scene::PoseHistory m_history;
+
+    /**
+     * @brief Validates and installs a candidate pose.
+     *
+     * @param pose Candidate spatial transformation.
+     *
+     * Performs transactional object and camera validation
+     * without recording history or notifying observers.
+     *
+     * Shared by normal editing and history restoration.
+     *
+     * Validation failures preserve the active object state.
+     */
+    void installPose(
+        const slicer::scene::Transform::Pose& pose
+    );
+
+    /**
+     * @brief Processes object transformation history shortcuts.
+     *
+     * @param event Keyboard event received by the viewport.
+     * @return True when a history command was recognized.
+     *
+     * Supports Ctrl+Z, Ctrl+Y and Ctrl+Shift+Z.
+     *
+     * Text editors retain their native keyboard behavior
+     * while owning keyboard focus.
+     */
+    bool handleHistoryKey(const QKeyEvent& event);
 
     /**
      * @brief Releases renderer resources with the context current.

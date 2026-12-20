@@ -651,6 +651,12 @@ void TransformPanel::applyChanges()
         // world bounds, clipping and GPU representation.
         m_viewport->setObjectPose(candidate);
 
+        // Restore viewport keyboard navigation after
+        // successfully committing numerical changes.
+        m_viewport->setFocus(
+            Qt::OtherFocusReason
+        );
+
         m_status->setText(
             QStringLiteral("Transformation applied.")
         );
@@ -684,6 +690,11 @@ void TransformPanel::resetPose()
         // while preserving the original local pivot.
         m_viewport->setObjectPose(
             slicer::scene::Transform::Pose{}
+        );
+
+        // Allow immediate reversal of the reset operation.
+        m_viewport->setFocus(
+            Qt::OtherFocusReason
         );
 
         m_status->setText(

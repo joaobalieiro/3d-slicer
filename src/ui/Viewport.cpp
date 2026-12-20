@@ -79,7 +79,11 @@ Viewport::activeModel() const noexcept
     return m_model.get();
 }
 
-void Viewport::setObjectPose(
+// =============================================================
+// TRANSACTIONAL POSE INSTALLATION
+// =============================================================
+
+void Viewport::installPose(
     const slicer::scene::Transform::Pose& pose
 )
 {
@@ -110,6 +114,30 @@ void Viewport::setObjectPose(
     // Commit only after all numerical validation succeeds.
     // The original renderer and VBO remain unchanged.
     m_object.swap(candidate);
+}
+
+// =============================================================
+// PUBLIC TRANSFORMATION COMMIT
+// =============================================================
+
+void Viewport::setObjectPose(
+    const slicer::scene::Transform::Pose& pose
+)
+{
+    // Complete all geometric and graphical validation
+    // before modifying transformation history.
+    installPose(pose);
+
+    // Continuous mouse interactions produce multiple
+    // intermediate poses but only one history entry.
+    //
+    // Their final state is recorded by endObjectDrag().
+    if (!m_drag)
+    {
+        m_history.record(
+            m_object->transform().pose()
+        );
+    }
 
     // Notify dependent controls only after the validated
     // spatial state has been committed successfully.
@@ -591,6 +619,24 @@ void Viewport::dragAroundAxis(
 
 void Viewport::endObjectDrag()
 {
+    // Commit the final validated transformation exactly
+    // once for each completed mouse interaction.
+    //
+    // Intermediate planar translations, constrained axis
+    // movements and rotations remain part of the same edit.
+    //
+    // A simple selection click never activates a drag.
+    if (
+        m_drag &&
+        m_drag->active &&
+        m_object
+    )
+    {
+        m_history.record(
+            m_object->transform().pose()
+        );
+    }
+
     m_drag.reset();
 
     if (m_transformGizmo)
@@ -846,6 +892,15 @@ void Viewport::replaceModel(
     m_object = std::move(candidateObject);
 
     m_model = std::move(candidate);
+
+    // Start a new transformation timeline only after
+    // successful replacement of the imported model.
+    //
+    // Failed imports preserve the previous object and
+    // its complete undo/redo history.
+    m_history.reset(
+        m_object->transform().pose()
+    );
 
     // A successfully imported model starts unselected.
     // Failed imports preserve the previous selection.
@@ -1734,10 +1789,114 @@ void Viewport::wheelEvent(
 // CAMERA AND OBJECT KEYBOARD INTERACTION
 // =============================================================
 
+bool Viewport::handleHistoryKey(
+    const QKeyEvent& event
+)
+{
+    if (
+        !hasFocus() ||
+        !isObjectSelected()
+    )
+    {
+        return false;
+    }
+
+    // =========================================================
+    // HISTORY SHORTCUT RECOGNITION
+    // =========================================================
+
+    const auto modifiers = event.modifiers();
+
+    const bool ctrl =
+        modifiers == Qt::ControlModifier;
+
+    const bool ctrlShift =
+        modifiers ==
+        (Qt::ControlModifier | Qt::ShiftModifier);
+
+    const bool undo =
+        ctrl && event.key() == Qt::Key_Z;
+
+    const bool redo =
+        (ctrl && event.key() == Qt::Key_Y) ||
+        (ctrlShift && event.key() == Qt::Key_Z);
+
+    if (!undo && !redo)
+    {
+        return false;
+    }
+
+    // Prevent a held shortcut from unexpectedly consuming
+    // several transformation history entries.
+    if (event.isAutoRepeat())
+    {
+        return true;
+    }
+
+    // =========================================================
+    // TRANSACTIONAL HISTORY RESTORATION
+    // =========================================================
+
+    using Direction =
+        slicer::scene::PoseHistory::Direction;
+
+    try
+    {
+        const bool restored = m_history.restore(
+            undo
+                ? Direction::Undo
+                : Direction::Redo,
+
+            [this](
+                const slicer::scene::Transform::Pose& pose
+            )
+            {
+                // Restore the candidate through the same
+                // geometric and graphical validation path
+                // used by ordinary transformations.
+                installPose(pose);
+            }
+        );
+
+        if (restored)
+        {
+            // Notify observers only after both the object
+            // transformation and history cursor have been
+            // committed successfully.
+            emit transformStateChanged();
+
+            update();
+        }
+    }
+    catch (const std::exception& error)
+    {
+        // Preserve the existing pose and history cursor
+        // whenever restoration validation fails.
+        qWarning()
+            << "History restore rejected:"
+            << error.what();
+    }
+
+    return true;
+}
+
+// =============================================================
+// KEYBOARD EVENT DISPATCH
+// =============================================================
+
 void Viewport::keyPressEvent(
     QKeyEvent* event
 )
 {
+    // History commands take priority over ordinary object
+    // manipulation and camera keyboard controls.
+    if (handleHistoryKey(*event))
+    {
+        event->accept();
+
+        return;
+    }
+
     if (
         event->key() == Qt::Key_F &&
         event->modifiers() == Qt::NoModifier

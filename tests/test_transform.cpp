@@ -7,6 +7,7 @@
 
 #include "scene/Transform.hpp"
 #include "scene/PoseEdit.hpp"
+#include "scene/PoseHistory.hpp"
 
 using slicer::math::Quaternion;
 using slicer::math::Vector3;
@@ -190,6 +191,143 @@ int main()
                     model.elements() &&
                 object.inverseMatrix().elements() ==
                     inverse.elements()
+            );
+        }
+
+        // =====================================================
+        // TRANSFORMATION HISTORY
+        // =====================================================
+
+        {
+            using History =
+                slicer::scene::PoseHistory;
+
+            using Direction =
+                History::Direction;
+
+            History history;
+
+            Transform::Pose pose{};
+
+            const auto apply =
+                [&](const auto& p)
+            {
+                pose = p;
+            };
+
+            history.reset(pose);
+
+            // =================================================
+            // BOUNDED CIRCULAR STORAGE
+            // =================================================
+
+            // Exceed the configured history capacity.
+            for (int i = 1; i <= 105; ++i)
+            {
+                pose.translation.x = i;
+
+                history.record(pose);
+            }
+
+            int count = 0;
+
+            while (
+                history.restore(
+                    Direction::Undo,
+                    apply
+                )
+            )
+            {
+                ++count;
+            }
+
+            record(
+                "History retains 100 edits",
+                count == 100 &&
+                pose.translation.x == 5
+            );
+
+            // =================================================
+            // IDENTICAL TRANSFORMATIONS
+            // =================================================
+
+            history.record(pose);
+
+            record(
+                "No-op preserves redo",
+                history.restore(
+                    Direction::Redo,
+                    apply
+                ) &&
+                pose.translation.x == 6
+            );
+
+            // =================================================
+            // REDO BRANCH INVALIDATION
+            // =================================================
+
+            pose.translation.y = 12;
+
+            history.record(pose);
+
+            record(
+                "A new edit discards redo",
+                !history.restore(
+                    Direction::Redo,
+                    apply
+                )
+            );
+
+            // =================================================
+            // TRANSACTIONAL RESTORATION FAILURE
+            // =================================================
+
+            bool rejected = false;
+
+            try
+            {
+                history.restore(
+                    Direction::Undo,
+                    [](const auto&)
+                    {
+                        throw std::runtime_error(
+                            "Rejected pose"
+                        );
+                    }
+                );
+            }
+            catch (const std::runtime_error&)
+            {
+                rejected = true;
+            }
+
+            record(
+                "Rejected restore preserves cursor",
+                rejected &&
+                history.restore(
+                    Direction::Undo,
+                    apply
+                ) &&
+                pose.translation.x == 6 &&
+                pose.translation.y == 0
+            );
+
+            // =================================================
+            // MODEL REPLACEMENT
+            // =================================================
+
+            history.reset(Transform::Pose{});
+
+            record(
+                "Model replacement clears both directions",
+                !history.restore(
+                    Direction::Undo,
+                    apply
+                ) &&
+                !history.restore(
+                    Direction::Redo,
+                    apply
+                )
             );
         }
 
