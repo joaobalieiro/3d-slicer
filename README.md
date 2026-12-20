@@ -2,42 +2,39 @@
 
 [![Continuous Integration](https://github.com/joaobalieiro/3d-slicer/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/joaobalieiro/3d-slicer/actions/workflows/ci.yml)
 
-A modular C++20 desktop application for 3D printing preparation, focused on computational geometry, numerical methods, and automatic support generation through mathematical and topology optimization.
+3D Slicer is a C++20 desktop application for preparing triangle meshes for 3D printing. You can inspect an STL or OBJ model, position it in millimeters and check its transformed geometry against a print volume. The long-term goal is automatic support generation through geometric analysis and topology optimization.
 
 ## Project status
 
-Version **v0.2.0** marks the completion of Phase 1: mesh import and visualization. This is a development pre-release, not a production-ready slicer. The `main` branch contains published milestones; `develop` contains ongoing development.
+| Version | What you can use |
+|---|---|
+| `develop` at [`f25ba11`](https://github.com/joaobalieiro/3d-slicer/commit/f25ba119b0a8d517bf7eda7d5da19588862a0c10) | Phase 2 object manipulation, placement and print-volume warnings |
+| [Windows v0.2.0](#download-for-windows) | Phase 1 import and visualization pre-release |
 
-The application is currently a single-model mesh viewer, not a production-ready slicer. Object manipulation, support generation, slicing, and printer-specific export are future milestones.
+[Build the development branch](#build-from-source-on-windows) to use the Phase 2 controls. The project currently works with one model at a time. Generating supports, slicing layers and exporting printer files remain on the [roadmap](#development-roadmap).
 
 ## Current features
 
-- ASCII and binary STL import, with exact coordinate-based vertex indexing.
-- Wavefront OBJ import, including positive and negative indices and triangulation of supported convex planar polygons.
-- Interactive OpenGL 3.3 Core rendering with flat shading, depth testing, and back-face culling.
-- Orbital camera rotation, pan, zoom, and automatic model framing.
-- World-space Cartesian axes and a fixed XY reference grid.
-- Model information panel with source filename, format, vertex and triangle counts, and dimensions in millimeters.
-- Transactional model replacement: failed import or graphical preparation preserves the previous scene.
-- Independent double-precision vector, matrix, quaternion, geometry, topology, and camera modules.
-- Matrix transposition, inversion, point transformations, and affine direction transformations.
-- Unit quaternion rotations, axis-angle construction, Euler angle conversion, and rotation composition.
-- Independent object transformation module with pivot-based rotation, scaling, translation, and validated inverse matrices.
-- Checked GPU attribute conversion and graphics API capacity validation, without arbitrary application-level limits on mesh complexity.
-- Automated unit, regression, and integration tests managed through CTest.
+- Import ASCII or binary STL and Wavefront OBJ files in the background. Cancel a pending import or keep working with the current model until replacement succeeds.
+- Inspect the original filename, format, vertex count, triangle count and dimensions in the **Information** tab.
+- Orbit, pan, zoom and frame the model in a depth-tested OpenGL 3.3 Core viewport with world axes and a fixed XY grid.
+- Select a visible triangle to edit the whole object. Move it in the XY plane, drag an axis or rotate around a ring.
+- Enter absolute translations and angles in **Transformations**, center the surface in XY or place its lowest point at Z = 0.
+- Undo and redo up to 100 pose edits. The indexed mesh stays in its original local coordinates.
+- Define session-specific X, Y and Z limits. Warnings identify the violated boundaries while the object remains editable.
 
 ## Architecture
 
 | Module | Responsibility |
 |---|---|
 | `src/core/math` | Vector operations, homogeneous matrix transformations, matrix inversion, and unit quaternion rotations |
-| `src/core/scene` | Object pose representation, pivot-based transformations, and validated transformation matrices |
-| `src/core/geometry` | Indexed triangular meshes, primitives, geometric calculations, and topology analysis |
+| `src/core/scene` | Poses, pivoted transforms, bounds, numeric edits, history, placement and print-volume checks |
+| `src/core/geometry` | Indexed meshes, primitives, geometric calculations, topology and ray picking |
 | `src/core/camera` | Independent orbital camera mathematics |
 | `src/io` | STL and OBJ readers, common loading interface, and imported model metadata |
 | `src/render` | CPU-side rendering data, GPU matrix conversion, OpenGL renderers, and shaders |
-| `src/ui` | Qt Widgets interface, viewport, and model information panel |
-| `src/app` | Application entry point |
+| `src/ui` | Qt main window, viewport, fixed tabbed sidebar and transformation gizmo |
+| `src/app` | Application entry point and asynchronous CPU import coordinator |
 | `tests` | Automated unit, regression, and integration tests |
 | `docs` | Technical documentation |
 | `.github/workflows` | Continuous integration |
@@ -48,11 +45,11 @@ See [Architecture and mathematical conventions](docs/architecture.md) for implem
 
 ## Download for Windows
 
-Download the portable Windows x64 package from the [v0.2.0 pre-release](https://github.com/joaobalieiro/3d-slicer/releases/tag/v0.2.0). Extract the entire ZIP archive and launch `slicer.exe` from the extracted directory. Keep the accompanying DLLs and plugin directories in place.
+The [v0.2.0 pre-release](https://github.com/joaobalieiro/3d-slicer/releases/tag/v0.2.0) contains the **Phase 1 viewer**. Extract the entire Windows x64 ZIP and launch `slicer.exe` from the extracted directory. Keep the accompanying DLLs and plugin directories in place.
 
-Requirements: Windows x64, a driver supporting desktop OpenGL 3.3 Core or later, and the [Microsoft Visual C++ Redistributable x64](https://aka.ms/vc14/vc_redist.x64.exe). A separate Qt SDK installation is not required. The executable is unsigned.
+The viewer requires a driver supporting desktop OpenGL 3.3 Core or later and the [Microsoft Visual C++ Redistributable x64](https://aka.ms/vc14/vc_redist.x64.exe). The package includes the Qt runtime. The executable is unsigned.
 
-SHA-256 of the corrected distribution archive:
+SHA-256 of the corrected v0.2.0 archive
 
 ```
 6f69974cf60a67d2232324226e31a2d4deedf510122644fb5806789587e263b4
@@ -71,16 +68,16 @@ The primary graphical development environment is Windows x64 with Visual Studio 
 
 ## Build from source on Windows
 
-Open a terminal initialized for MSVC x64, such as the Visual Studio 2022 x64 Native Tools Command Prompt or a configured VS Code PowerShell terminal.
+Use a PowerShell terminal initialized for MSVC x64. The examples use Ninja and the Qt 6.8.3 MSVC kit.
 
-Clone the development branch:
+Clone the development branch and enter its directory.
 
 ```powershell
 git clone --branch develop https://github.com/joaobalieiro/3d-slicer.git
-cd 3d-slicer
+Set-Location 3d-slicer
 ```
 
-Configure and build:
+Configure and build the application with tests enabled.
 
 ```powershell
 cmake -S . -B build -G Ninja `
@@ -92,7 +89,7 @@ cmake -S . -B build -G Ninja `
 cmake --build build
 ```
 
-Adjust the Qt path to match the installed MSVC-compatible Qt kit. To launch the application, make its Qt runtime libraries available:
+Use the same Qt kit for compilation and execution. Adjust both paths if your kit is installed elsewhere.
 
 ```powershell
 $env:Path = "C:\Qt\6.8.3\msvc2022_64\bin;" + $env:Path
@@ -101,28 +98,45 @@ $env:Path = "C:\Qt\6.8.3\msvc2022_64\bin;" + $env:Path
 
 ## Using the application
 
-Open **File > Open Model** or press **Ctrl+O**, then choose an STL or OBJ file. Successful import automatically frames the model and updates its information panel. Geometry is kept in its original coordinates and interpreted in millimeters.
+### Open and place a model
 
-| Input | Operation |
+1. Choose **File > Open Model** or press **Ctrl+O**. Select an STL or OBJ file. Coordinates are interpreted in millimeters. Opening another file replaces the active model only after preparation and GPU upload succeed.
+2. Left-click the surface. An orange highlight and the gizmo indicate selection. Select **Transformations** in the fixed sidebar.
+3. Enter translation in millimeters or rotation in degrees. Press **Apply** or **Enter**. Use **Discard edits** to reload the current pose before placement or reset.
+4. Choose **Center XY** to align the center of the transformed surface bounds with the origin. Choose **Drop to Bed** to align the lowest surface vertex with Z = 0. Repeat this step after rotating if you need contact with the bed.
+5. In **Print volume (mm)**, enter the full X and Y spans and the maximum Z height. Choose **Apply limits**. If a warning appears, reposition the model until it clears. **Clear limits** disables the check.
+
+No printer dimensions are assumed. The session limits are independent of the fixed grid. The **Information** tab continues to show the source dimensions after rotation or translation.
+
+### Viewport controls
+
+Click the viewport to give it keyboard focus. Object edits require a selection.
+
+| Input | Action |
 |---|---|
-| Right mouse button drag | Orbital rotation |
-| Middle mouse button drag | Camera pan |
-| Mouse wheel | Zoom |
-| F | Frame active model |
-| Ctrl+O | Open model |
-| Ctrl+Q | Exit |
+| Left-click a surface or empty space | Select the object or clear the selection |
+| Left-drag the surface | Translate in a horizontal plane through the picked point |
+| Left-drag a gizmo arrow or ring | Translate along or rotate around the chosen world axis |
+| Esc during a drag | Cancel the preview and restore the committed pose |
+| Left / Right, Down / Up, Page Down / Page Up | Move by −1 / +1 mm along X, Y or Z respectively |
+| Shift with the same keys | Rotate by −5° / +5° around the corresponding world axis |
+| Ctrl+Z | Undo a pose edit |
+| Ctrl+Y or Ctrl+Shift+Z | Redo a pose edit |
+| Right-drag / middle-drag / wheel | Orbit / pan / zoom |
+| F | Frame the active model |
+| Ctrl+O / Ctrl+Q | Open a model / exit |
 
-The grid and axes are visual references, not a configurable printing platform. The camera controls navigate the scene; they do not transform the imported object.
+**Reset** restores the imported pose. A successful replacement clears selection, pending pose edits and the previous model's history. To abandon a pending import, use **Cancel import** in the status bar. Small files can finish before the button becomes visible.
 
 ## Testing
 
-Run the tests from a configured graphical build:
+Run all 19 CTest executables from a configured graphical build.
 
 ```powershell
 ctest --test-dir build --output-on-failure
 ```
 
-For individual case output:
+Use verbose mode to inspect individual cases.
 
 ```powershell
 ctest --test-dir build -V
@@ -130,7 +144,7 @@ ctest --test-dir build -V
 
 ### Headless build (without Qt)
 
-The same commands work in a compatible C++ development terminal on Windows or Linux:
+Run the same suite without Qt in a compatible Windows or Linux development terminal.
 
 ```sh
 cmake -S . -B out/core -G Ninja -DCMAKE_BUILD_TYPE=Debug -DSLICER_BUILD_GUI=OFF -DBUILD_TESTING=ON
@@ -140,27 +154,26 @@ ctest --test-dir out/core --output-on-failure
 
 ### Continuous integration
 
-GitHub Actions runs the complete headless test suite on Windows (MSVC), Linux (GCC), and Linux (Clang with AddressSanitizer and UndefinedBehaviorSanitizer). The initial successful [CI run](https://github.com/joaobalieiro/3d-slicer/actions/runs/49144525373) passed all 13 CTest executables in each of the three environments. The current test inventory and numerical validation coverage are documented in the [testing strategy](docs/architecture.md#11-testing-strategy). Graphical validation, including context recreation, is performed manually in the Windows development environment; the CI does not exercise the Qt/OpenGL interface.
+The [Phase 2 CI run](https://github.com/joaobalieiro/3d-slicer/actions/runs/50672511634) passed 19/19 CTest executables on Windows with MSVC, Linux with GCC and Linux with Clang, AddressSanitizer and UndefinedBehaviorSanitizer. These executables contain [742 individual cases](docs/architecture.md#11-testing-strategy). The [Phase 2 audit](docs/architecture.md#15-phase-2-technical-audit) separates automated results from manual Qt and OpenGL checks.
 
 ## Current limitations
 
-- Single active model; no object placement, transformations, or support editing yet.
-- OBJ support is a documented subset: triangles and supported convex planar polygons. Materials, texture rendering, and arbitrary concave polygon triangulation are not implemented.
-- Import does not perform automatic mesh repair or guarantee printability.
-- Geometry is converted to single precision for rendering; extreme coordinates can fail graphical validation or lose projection accuracy.
-- Large meshes may cause long synchronous imports or exceed available memory or technical graphics buffer capacity. There are no arbitrary mesh-size restrictions, but arbitrarily large meshes are not guaranteed to render.
-- The current renderer uses one vertex buffer per active mesh, and the current reference grid is fixed.
-- Slicing, automatic support optimization, and printer-specific file export are not yet implemented.
+- One active model. Opening another file starts a replacement. Adding several parts to one plate is planned by Phase 5.
+- OBJ supports triangles and a subset of convex planar polygons. Materials, textures and general concave triangulation are outside the current importer.
+- Import preserves geometry without repairing meshes or certifying printability. The volume check measures containment only.
+- The worker checks cancellation between processing stages. Parsing can take time to finish. GPU upload runs on the GUI thread and can cause a pause.
+- Large inputs can exhaust memory or exceed single-buffer limits. Single-precision graphics can lose detail or reject extreme coordinates.
+- The grid is fixed. The configurable visual plate, support editing, layer slicing and printer export are still pending.
 
 ## Development roadmap
 
-- [x] Phase 0: Project foundation
-- [x] Phase 1: Mesh import and visualization
-- [ ] Phase 2: Object manipulation
-- [ ] Phase 3: Manual support generation
-- [ ] Phase 4: Geometric slicing
-- [ ] Phase 5: Automatic support optimization
-- [ ] Phase 6: Printer-specific export
+- [x] Phase 0 — Project foundation
+- [x] Phase 1 — Mesh import and visualization
+- [x] Phase 2 — Single-object manipulation, placement and print-volume checks on `develop`
+- [ ] Phase 3 — Configurable light-gray build plate, extended dark-gray grid and manual supports
+- [ ] Phase 4 — Geometric slicing
+- [ ] Phase 5 — Automatic support optimization and [mixed STL/OBJ scenes](docs/architecture.md#multiple-models-by-phase-5) by this milestone
+- [ ] Phase 6 — Printer-specific export
 
 Future research includes geometric intersection algorithms, mesh processing, support structure generation, discrete optimization, structural topology optimization, and numerical methods for additive manufacturing.
 
