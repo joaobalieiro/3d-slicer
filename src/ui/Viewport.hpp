@@ -15,6 +15,7 @@
 #include "scene/ObjectState.hpp"
 #include "scene/Placement.hpp"
 #include "scene/PoseHistory.hpp"
+#include "scene/SceneState.hpp"
 #include "TransformGizmo.hpp"
 
 class Renderer;
@@ -103,6 +104,64 @@ public:
      * model replacement or viewport destruction.
      */
     const slicer::io::ImportedModel* activeModel() const noexcept;
+
+    /**
+     * @brief Provides read-only access to the session state.
+     *
+     * @return Reference to the state owned by this viewport.
+     *
+     * The session survives object replacement, deselection,
+     * pose restoration and OpenGL context recreation.
+     *
+     * The returned reference remains valid for the lifetime
+     * of the viewport.
+     *
+     * Time complexity: O(1).
+     */
+    [[nodiscard]] const slicer::scene::SceneState&
+    sceneState() const noexcept
+    {
+        return m_scene;
+    }
+
+    /**
+     * @brief Applies a complete set of print volume dimensions.
+     *
+     * @param dimensions Full X and Y spans and maximum Z
+     *        height in millimeters.
+     *
+     * @pre Must be called on the graphical interface thread.
+     *
+     * @throws std::invalid_argument If the dimensions are
+     *         non-positive, non-finite or have unsupported
+     *         horizontal half extents.
+     *
+     * Rejected input preserves the previous session limits.
+     * The camera, object pose and transformation history
+     * remain unchanged.
+     */
+    void applyPrintVolume(
+        slicer::math::Vector3 dimensions
+    );
+
+    /**
+     * @brief Removes the configured session limits.
+     *
+     * Preserves the active model, camera and pose history.
+     * Repeated calls are safe.
+     *
+     * @pre Must be called on the graphical interface thread.
+     */
+    void clearPrintVolume();
+
+    /**
+     * @brief Notifies observers after applying or clearing
+     *        the session print volume.
+     *
+     * Receivers must retrieve the current validated state
+     * through sceneState().
+     */
+    Q_SIGNAL void printVolumeChanged();
 
     /**
      * @brief Checks whether the active object is selected.
@@ -561,6 +620,10 @@ private:
         const slicer::camera::OrbitCamera& camera,
         const slicer::scene::ObjectState* object
     ) const;
+
+    // Session settings remain independent of imported model
+    // ownership, pose history and graphical resources.
+    slicer::scene::SceneState m_scene;
 
     // The original indexed mesh remains available
     // independently of the OpenGL context lifecycle.

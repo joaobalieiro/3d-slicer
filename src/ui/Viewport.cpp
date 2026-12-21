@@ -80,6 +80,36 @@ Viewport::activeModel() const noexcept
 }
 
 // =============================================================
+// SESSION PRINT VOLUME
+// =============================================================
+
+void Viewport::applyPrintVolume(
+    slicer::math::Vector3 dimensions
+)
+{
+    // Commit the complete volume before notifying observers.
+    // Invalid dimensions leave the previous state untouched.
+    m_scene.applyPrintVolume(dimensions);
+
+    emit printVolumeChanged();
+
+    // Schedule a repaint without modifying camera framing,
+    // mesh buffers or the current transformation history.
+    update();
+}
+
+void Viewport::clearPrintVolume()
+{
+    // Clearing machine limits must remain independent of
+    // the imported model and its current transformation.
+    m_scene.clearPrintVolume();
+
+    emit printVolumeChanged();
+
+    update();
+}
+
+// =============================================================
 // TRANSACTIONAL POSE INSTALLATION
 // =============================================================
 
