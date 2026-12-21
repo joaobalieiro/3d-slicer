@@ -105,6 +105,34 @@ add_test(
     COMMAND object_state_tests
 )
 
+add_executable(build_plate_tests
+    ImportTestSupport.hpp
+    test_build_plate.cpp
+)
+
+target_link_libraries(build_plate_tests PRIVATE
+    slicer_core
+)
+
+add_test(
+    NAME build_plate_tests
+    COMMAND build_plate_tests
+)
+
+add_executable(scene_state_tests
+    ImportTestSupport.hpp
+    test_scene_state.cpp
+)
+
+target_link_libraries(scene_state_tests PRIVATE
+    slicer_core
+)
+
+add_test(
+    NAME scene_state_tests
+    COMMAND scene_state_tests
+)
+
 add_executable(picking_tests
     test_picking.cpp
 )
