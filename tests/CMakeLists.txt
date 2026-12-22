@@ -241,6 +241,34 @@ add_test(
     COMMAND reference_grid_tests
 )
 
+add_executable(grid_projection_tests
+    ImportTestSupport.hpp
+    test_grid_projection.cpp
+)
+
+target_link_libraries(grid_projection_tests PRIVATE
+    slicer_render_data
+)
+
+add_test(
+    NAME grid_projection_tests
+    COMMAND grid_projection_tests
+)
+
+add_executable(reference_layout_tests
+    ImportTestSupport.hpp
+    test_reference_layout.cpp
+)
+
+target_link_libraries(reference_layout_tests PRIVATE
+    slicer_render_data
+)
+
+add_test(
+    NAME reference_layout_tests
+    COMMAND reference_layout_tests
+)
+
 add_executable(imported_model_tests
     ImportTestSupport.hpp
     test_imported_model.cpp
