@@ -147,6 +147,20 @@ add_test(
     COMMAND support_anchor_tests
 )
 
+add_executable(support_base_tests
+    ImportTestSupport.hpp
+    test_support_base.cpp
+)
+
+target_link_libraries(support_base_tests PRIVATE
+    slicer_core
+)
+
+add_test(
+    NAME support_base_tests
+    COMMAND support_base_tests
+)
+
 add_executable(picking_tests
     test_picking.cpp
 )
