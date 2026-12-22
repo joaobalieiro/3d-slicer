@@ -19,8 +19,11 @@ add_library(slicer_core STATIC
     scene/ObjectState.cpp
     scene/SupportAnchor.hpp
     scene/SupportBase.hpp
+    scene/SupportBody.hpp
     geometry/Mesh.hpp
     geometry/Mesh.cpp
+    geometry/Frustum.hpp
+    geometry/Frustum.cpp
     geometry/MeshGeometry.hpp
     geometry/MeshGeometry.cpp
     geometry/MeshTopology.hpp
