@@ -133,6 +133,20 @@ add_test(
     COMMAND scene_state_tests
 )
 
+add_executable(support_anchor_tests
+    ImportTestSupport.hpp
+    test_support_anchor.cpp
+)
+
+target_link_libraries(support_anchor_tests PRIVATE
+    slicer_core
+)
+
+add_test(
+    NAME support_anchor_tests
+    COMMAND support_anchor_tests
+)
+
 add_executable(picking_tests
     test_picking.cpp
 )

@@ -1,0 +1,128 @@
+#pragma once
+
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <memory>
+#include <optional>
+
+#include "ObjectState.hpp"
+#include "geometry/Picking.hpp"
+
+namespace slicer::scene
+{
+    /**
+     * @brief Contact on one original triangle of an immutable object.
+     *
+     * Retains only a session token, face index and barycentric weights.
+     * Resolution takes O(1) time and space. No mesh lifetime is extended.
+     */
+    class SupportAnchor final
+    {
+    public:
+        /**
+         * @brief Binds the closest visible hit to the object that produced it.
+         * @param object Active object with its current validated pose.
+         * @param ray World ray in mm with a unit direction.
+         * @return A contact or std::nullopt if no visible face was hit.
+         * @throws std::invalid_argument For invalid picking inputs.
+         * @throws std::overflow_error For non-finite geometric calculations.
+         *
+         * Time: O(1) on bounds rejection, otherwise O(F), O(1) space.
+         */
+        [[nodiscard]] static std::optional<SupportAnchor> pick(
+            const ObjectState& object,
+            const geometry::PickRay& ray)
+        {
+            const auto hit = geometry::pickFace(
+                object.mesh(),
+                object.transform().inverseMatrix(),
+                ray,
+                &object.localBounds()
+            );
+
+            if (!hit)
+            {
+                return std::nullopt;
+            }
+
+            return SupportAnchor(object, *hit);
+        }
+
+        /** @return Original triangle index in the owning mesh. */
+        [[nodiscard]] std::size_t faceIndex() const noexcept
+        {
+            return m_face;
+        }
+
+        /** @return Dimensionless weights in the triangle's index order. */
+        [[nodiscard]] std::array<double, 3> weights() const noexcept
+        {
+            return m_weights;
+        }
+
+        /**
+         * @brief Evaluates the contact using the current pose and pivot.
+         * @param object Candidate owner of the contact.
+         * @return World position in mm or std::nullopt for a stale binding.
+         * @throws std::overflow_error If the result is not representable.
+         */
+        [[nodiscard]] std::optional<math::Vector3> worldPoint(
+            const ObjectState& object) const
+        {
+            if (!m_owner || m_owner != object.identity())
+            {
+                return std::nullopt;
+            }
+
+            const auto& mesh = object.mesh();
+            const auto& indices = mesh.faces()[m_face].indices;
+            const auto& a = mesh.vertices()[indices[0]];
+            const auto& b = mesh.vertices()[indices[1]];
+            const auto& c = mesh.vertices()[indices[2]];
+
+            // Two convex interpolations keep each coordinate bounded.
+            // At C the other two weights sum to zero.
+            const double ab = m_weights[0] + m_weights[1];
+
+            const auto coordinate = [&](double x, double y, double z)
+            {
+                if (ab == 0.0)
+                {
+                    return z;
+                }
+
+                const double xy = std::lerp(x, y, m_weights[1] / ab);
+
+                return std::lerp(
+                    xy,
+                    z,
+                    m_weights[2] / (ab + m_weights[2])
+                );
+            };
+
+            return AffineMap(object.transform()).point({
+                coordinate(a.x, b.x, c.x),
+                coordinate(a.y, b.y, c.y),
+                coordinate(a.z, b.z, c.z)
+            });
+        }
+
+    private:
+        SupportAnchor(
+            const ObjectState& object,
+            const geometry::PickHit& hit
+        )
+            : m_owner(object.identity()),
+              m_face(hit.faceIndex),
+              m_weights(hit.weights)
+        {
+        }
+
+        std::shared_ptr<const ObjectState::Identity> m_owner;
+
+        std::size_t m_face;
+
+        std::array<double, 3> m_weights;
+    };
+}

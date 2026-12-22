@@ -27,6 +27,32 @@ namespace slicer::scene
     {
     public:
         /**
+         * @brief Session identity of one object and its immutable mesh.
+         *
+         * Pose copies share this token. Reimporting a mesh or changing
+         * its topology requires a newly constructed ObjectState.
+         */
+        struct Identity final {};
+
+        /** @return Shared identity without ownership of the mesh. */
+        [[nodiscard]] std::shared_ptr<const Identity> identity() const noexcept
+        {
+            return m_identity;
+        }
+
+        /** @return Borrowed original geometry in local millimeters. */
+        [[nodiscard]] const geometry::Mesh& mesh() const noexcept
+        {
+            return m_mesh;
+        }
+
+        /** @return Cached bounds of all local vertices in millimeters. */
+        [[nodiscard]] const geometry::AABB& localBounds() const noexcept
+        {
+            return m_local;
+        }
+
+        /**
          * @brief Creates an identity pose around the local AABB center.
          *
          * @param mesh Original indexed geometry.
@@ -127,6 +153,9 @@ namespace slicer::scene
         void reset();
 
     private:
+        const std::shared_ptr<const Identity> m_identity =
+            std::make_shared<const Identity>();
+
         // Non-owning reference to the original indexed geometry.
         const geometry::Mesh& m_mesh;
 
