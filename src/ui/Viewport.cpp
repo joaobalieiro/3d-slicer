@@ -1,8 +1,8 @@
 #include "Viewport.hpp"
 #include "TransformGizmo.hpp"
 #include "render/Renderer.hpp"
-#include "render/ReferenceRenderer.hpp"
-#include "render/ReferenceGrid.hpp"
+#include "render/PlatformRenderer.hpp"
+#include "render/PlatformFrame.hpp"
 #include "render/SceneMatrices.hpp"
 #include "geometry/Picking.hpp"
 
@@ -1205,17 +1205,12 @@ void Viewport::initializeGL()
 
     try
     {
-        // Spatial references are available even when
-        // no printable model has been imported.
-        const auto references =
-            slicer::render::buildReferenceGrid();
-
+        // Spatial references remain available independently
+        // of imported geometry and configured machine dimensions.
         auto referenceRenderer =
-            std::make_unique<ReferenceRenderer>();
+            std::make_unique<PlatformRenderer>();
 
-        if (!referenceRenderer->initialize(
-                *m_gl,
-                references))
+        if (!referenceRenderer->initialize(*m_gl))
         {
             m_graphicsError = QStringLiteral(
                 "Reference renderer initialization failed. "
@@ -1230,7 +1225,13 @@ void Viewport::initializeGL()
         m_referenceRenderer =
             std::move(referenceRenderer);
 
-        m_referenceBounds = references.bounds;
+        // The procedural XY plane has no finite world-space bounds.
+        // Retain the world origin as the reference clipping anchor.
+        // Machine dimensions must never change automatic framing.
+        m_referenceBounds = slicer::geometry::AABB{
+            {0.0, 0.0, 0.0},
+            {0.0, 0.0, 0.0}
+        };
     }
     catch (const std::exception& error)
     {
@@ -1327,8 +1328,8 @@ void Viewport::paintGL()
         return;
     }
 
-    // Both mesh and reference rendering share
-    // the same depth testing configuration.
+    // Opaque geometry and the Z axis use depth testing.
+    // The procedural XY background temporarily disables it.
     m_gl->glEnable(GL_DEPTH_TEST);
     m_gl->glDepthFunc(GL_LESS);
     m_gl->glDepthMask(GL_TRUE);
@@ -1383,6 +1384,49 @@ void Viewport::paintGL()
                 m_object.get()
             );
 
+        // Query the physical OpenGL viewport instead of assuming
+        // that Qt logical pixels match framebuffer pixels.
+        GLint viewport[4]{};
+
+        m_gl->glGetIntegerv(
+            GL_VIEWPORT,
+            viewport
+        );
+
+        std::optional<slicer::render::PlatformFrame> platform;
+
+        if (viewport[2] > 0 && viewport[3] > 0)
+        {
+            try
+            {
+                platform = slicer::render::preparePlatformFrame(
+                    m_camera.position(),
+                    matrices.view,
+                    matrices.projection,
+                    m_camera.distance(),
+                    viewport[3],
+                    m_scene.printVolume()
+                );
+
+                // The background never writes depth. Coplanar mesh
+                // surfaces retain priority over visual references.
+                m_referenceRenderer->drawPlane(
+                    *m_gl,
+                    *platform
+                );
+            }
+            catch (const std::exception& error)
+            {
+                platform.reset();
+
+                // A failed visual reference must not prevent
+                // an otherwise valid model from being rendered.
+                qWarning()
+                    << "Platform frame preparation failed:"
+                    << error.what();
+            }
+        }
+
         // Object transformations affect only mesh uniforms.
         // The original vertex buffer remains unchanged.
         if (m_renderer && matrices.mesh)
@@ -1394,13 +1438,16 @@ void Viewport::paintGL()
             );
         }
 
-        // Spatial references remain fixed in world space.
-        // Both renderers share the existing depth buffer.
-        m_referenceRenderer->render(
-            *m_gl,
-            matrices.view,
-            matrices.projection
-        );
+        // The positive Z axis is a three-dimensional reference.
+        // Visible mesh surfaces may occlude it.
+        if (platform && platform->zView)
+        {
+            m_referenceRenderer->drawZ(
+                *m_gl,
+                *platform->zView,
+                matrices.projection
+            );
+        }
     }
     catch (const std::exception& error)
     {

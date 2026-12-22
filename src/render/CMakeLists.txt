@@ -12,6 +12,7 @@ add_library(slicer_render_data STATIC
     GridProjection.cpp
     ReferenceLayout.hpp
     ReferenceLayout.cpp
+    PlatformFrame.hpp
 )
 
 target_include_directories(slicer_render_data PUBLIC

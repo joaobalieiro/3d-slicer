@@ -19,7 +19,7 @@
 #include "TransformGizmo.hpp"
 
 class Renderer;
-class ReferenceRenderer;
+class PlatformRenderer;
 class QMouseEvent;
 class QWheelEvent;
 class QKeyEvent;
@@ -641,7 +641,7 @@ private:
 
     std::unique_ptr<Renderer> m_renderer;
 
-    std::unique_ptr<ReferenceRenderer> m_referenceRenderer;
+    std::unique_ptr<PlatformRenderer> m_referenceRenderer;
 
     slicer::camera::OrbitCamera m_camera;
 

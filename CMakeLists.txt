@@ -69,6 +69,8 @@ if(SLICER_BUILD_GUI)
         src/render/Renderer.cpp
         src/render/ReferenceRenderer.hpp
         src/render/ReferenceRenderer.cpp
+        src/render/PlatformRenderer.hpp
+        src/render/PlatformRenderer.cpp
     )
 
     # Enable Qt meta-object generation for graphical state signals.
@@ -85,6 +87,8 @@ if(SLICER_BUILD_GUI)
             src/render/shaders/basic.frag
             src/render/shaders/reference.vert
             src/render/shaders/reference.frag
+            src/render/shaders/grid.vert
+            src/render/shaders/grid.frag
     )
 
     target_include_directories(slicer PRIVATE

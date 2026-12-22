@@ -3,6 +3,7 @@
 #include <stdexcept>
 
 #include "ImportTestSupport.hpp"
+#include "render/PlatformFrame.hpp"
 #include "render/ReferenceLayout.hpp"
 
 int main()
@@ -132,6 +133,132 @@ int main()
         }
 
         return false;
+    });
+
+    using render::preparePlatformFrame;
+
+    tests.run("No volume leaves an empty plate interval", [&]()
+    {
+        const auto f = preparePlatformFrame(
+            {0, -10, 0},
+            view,
+            p,
+            10,
+            200,
+            std::nullopt
+        );
+
+        return f.plate[0] > f.plate[2] &&
+               f.plate[1] > f.plate[3];
+    });
+
+    tests.run("Plate edges follow the camera in grid units", [&]()
+    {
+        const scene::PrintVolume bed({
+            200,
+            120,
+            150
+        });
+
+        const auto f = preparePlatformFrame(
+            {0, -10, 0},
+            view,
+            p,
+            10,
+            200,
+            bed
+        );
+
+        return f.plate ==
+            std::array<float, 4>{-10, -5, 10, 7};
+    });
+
+    tests.run("Unit Z maps to the clipped world interval", [&]()
+    {
+        const auto f = preparePlatformFrame(
+            {0, -10, 0},
+            view,
+            p,
+            10,
+            200,
+            std::nullopt
+        );
+
+        const auto end = math::transformPoint(
+            f.zView.value(),
+            {0, 0, 1}
+        );
+
+        return tests::matchesVector(
+            end,
+            {0, 10, -10}
+        );
+    });
+
+    tests.run("Full grid period preserves phase after pan", [&]()
+    {
+        const auto v = math::lookAt(
+            {250, -10, 0},
+            {250, 0, 0},
+            {0, 0, 1}
+        );
+
+        const auto f = preparePlatformFrame(
+            {250, -10, 0},
+            v,
+            p,
+            10,
+            200,
+            std::nullopt
+        );
+
+        return f.phase[0] == 0 &&
+               f.phase[1] == -1 &&
+               !f.zView;
+    });
+
+    tests.run("Display thickness stays below the bed", [&]()
+    {
+        const scene::PrintVolume volume({200, 120, 150});
+
+        const auto f = preparePlatformFrame(
+            {0, -10, 0},
+            view,
+            p,
+            10,
+            200,
+            volume
+        );
+
+        return matchesScalar(f.levels[0], -0.72, 1e-6) &&
+               f.levels[1] == 15 &&
+               scene::buildPlateBounds(volume).minimum.z == 0;
+    });
+
+    tests.run("Changing height moves only the ceiling", [&]()
+    {
+        const auto a = preparePlatformFrame(
+            {0, -10, 0},
+            view,
+            p,
+            10,
+            200,
+            scene::PrintVolume({200, 120, 150})
+        );
+
+        const auto b = preparePlatformFrame(
+            {0, -10, 0},
+            view,
+            p,
+            10,
+            200,
+            scene::PrintVolume({200, 120, 80})
+        );
+
+        return a.plate == b.plate &&
+               a.levels[0] == b.levels[0] &&
+               a.levels[1] == 15 &&
+               b.levels[1] == 8;
     });
 
     return tests.finish();
