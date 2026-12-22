@@ -25,24 +25,63 @@ namespace slicer::geometry
         FrustumProfile profile,
         RingPlane plane)
     {
+        const ProfileRing rings[]{
+            {base, profile.baseRadius},
+            {top, profile.topRadius}
+        };
+
+        return makeRingMesh(
+            rings,
+            profile.segments,
+            plane
+        );
+    }
+
+    Mesh makeRingMesh(
+        std::span<const ProfileRing> rings,
+        std::size_t n,
+        RingPlane plane)
+    {
         // =====================================================
-        // INPUT VALIDATION
+        // PROFILE VALIDATION
         // =====================================================
 
-        const auto [r0, r1, n] = profile;
+        const auto k = rings.size();
 
-        if (!finitePoint(base) ||
-            !finitePoint(top) ||
-            !std::isfinite(r0) ||
-            !std::isfinite(r1) ||
-            r0 <= 0 ||
-            r1 <= 0 ||
-            n < 3)
+        if (k < 2 ||
+            n < 3 ||
+            (plane == RingPlane::NormalToAxis && k != 2))
         {
             throw std::invalid_argument(
-                "Invalid frustum parameters."
+                "Invalid ring or segment count."
             );
         }
+
+        for (std::size_t j = 0; j < k; ++j)
+        {
+            const auto& ring = rings[j];
+
+            if (!finitePoint(ring.center) ||
+                !std::isfinite(ring.radius) ||
+                ring.radius <= 0.0)
+            {
+                throw std::invalid_argument(
+                    "Invalid ring geometry."
+                );
+            }
+
+            if (j > 0 &&
+                plane == RingPlane::ParallelToBed &&
+                ring.center.z <= rings[j - 1].center.z)
+            {
+                throw std::invalid_argument(
+                    "Ring heights must increase."
+                );
+            }
+        }
+
+        const auto base = rings.front().center;
+        const auto top = rings.back().center;
 
         const auto delta = math::subtract(top, base);
 
@@ -110,15 +149,15 @@ namespace slicer::geometry
 
         Mesh mesh;
 
-        if (n > mesh.faces().max_size() / 4 ||
-            n > (mesh.vertices().max_size() - 2) / 2)
+        if (n > mesh.faces().max_size() / 2 / k ||
+            n > (mesh.vertices().max_size() - 2) / k)
         {
             throw std::length_error(
-                "Frustum exceeds mesh capacity."
+                "Ring mesh exceeds capacity."
             );
         }
 
-        mesh.reserveFaces(4 * n);
+        mesh.reserveFaces(2 * k * n);
 
         // =====================================================
         // CAP CENTERS
@@ -151,8 +190,8 @@ namespace slicer::geometry
             mesh.addVertex(p);
         };
 
-        // Interleave the two rings.
-        // Reuse the first pair at the seam.
+        // Store all rings for each angle.
+        // Wrap to the first column at the seam.
         const double step =
             2.0 * std::numbers::pi /
             static_cast<double>(n);
@@ -167,8 +206,14 @@ namespace slicer::geometry
                 math::scale(v, std::sin(angle))
             );
 
-            ringPoint(base, radial, r0);
-            ringPoint(top, radial, r1);
+            for (const auto& ring : rings)
+            {
+                ringPoint(
+                    ring.center,
+                    radial,
+                    ring.radius
+                );
+            }
         }
 
         // =====================================================
@@ -205,24 +250,10 @@ namespace slicer::geometry
 
         for (std::size_t i = 0; i < n; ++i)
         {
-            const auto a = 2 + 2 * i;
+            const auto a = 2 + k * i;
 
             const auto b =
-                2 + 2 * ((i + 1) % n);
-
-            const auto radial = math::normalize(
-                math::subtract(
-                    mesh.vertices()[a],
-                    base
-                )
-            );
-
-            if (!radial)
-            {
-                throw std::domain_error(
-                    "Collapsed ring radius."
-                );
-            }
+                2 + k * ((i + 1) % n);
 
             // Bottom cap.
             face(
@@ -235,26 +266,48 @@ namespace slicer::geometry
             // Top cap.
             face(
                 end,
-                a + 1,
-                b + 1,
+                a + k - 1,
+                b + k - 1,
                 normal
             );
 
-            // First lateral triangle.
-            face(
-                a,
-                b,
-                b + 1,
-                *radial
-            );
+            // Adjacent bands share a ring,
+            // never an internal cap.
+            for (std::size_t j = 0; j + 1 < k; ++j)
+            {
+                const auto left = a + j;
+                const auto right = b + j;
 
-            // Second lateral triangle.
-            face(
-                a,
-                b + 1,
-                a + 1,
-                *radial
-            );
+                const auto radial = math::normalize(
+                    math::subtract(
+                        mesh.vertices()[left],
+                        rings[j].center
+                    )
+                );
+
+                if (!radial)
+                {
+                    throw std::domain_error(
+                        "Collapsed ring radius."
+                    );
+                }
+
+                // First lateral triangle.
+                face(
+                    left,
+                    right,
+                    right + 1,
+                    *radial
+                );
+
+                // Second lateral triangle.
+                face(
+                    left,
+                    right + 1,
+                    left + 1,
+                    *radial
+                );
+            }
         }
 
         return mesh;

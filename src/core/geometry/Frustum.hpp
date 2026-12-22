@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <span>
 
 #include "Mesh.hpp"
 
@@ -25,6 +26,44 @@ namespace slicer::geometry
         NormalToAxis,
         ParallelToBed
     };
+
+    /**
+     * @brief Center and circumradius of one polygonal section in mm.
+     */
+    struct ProfileRing
+    {
+        math::Vector3 center;
+        double radius;
+    };
+
+    /**
+     * @brief Joins K rings and caps only the first and last.
+     *
+     * @param rings At least two finite centers with
+     *        positive radii in mm.
+     * @param n Number of sides per ring, at least three.
+     * @param plane Bed-parallel rings require strictly increasing Z.
+     *        NormalToAxis accepts exactly two distinct centers.
+     *
+     * @return Closed indexed mesh with K*N + 2 vertices
+     *         and 2*K*N faces.
+     *
+     * @throws std::invalid_argument For incompatible
+     *         sections or inputs.
+     * @throws std::length_error If storage capacity
+     *         would be exceeded.
+     * @throws std::bad_alloc If allocation fails.
+     * @throws std::overflow_error For unrepresentable calculations.
+     * @throws std::domain_error For collapsed or reversed faces.
+     *
+     * Time and output space are O(K*N).
+     * Auxiliary space is O(1).
+     */
+    [[nodiscard]] Mesh makeRingMesh(
+        std::span<const ProfileRing> rings,
+        std::size_t n,
+        RingPlane plane
+    );
 
     /**
      * @brief Builds a closed, outward-oriented cylinder
