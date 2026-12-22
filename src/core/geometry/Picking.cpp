@@ -422,9 +422,12 @@ namespace slicer::geometry
             {
                 closest = t;
 
+                // u and v are the numerators for B and C.
+                // Match the edge test's subtraction order for A.
                 hit = PickHit{
                     i,
-                    t
+                    t,
+                    {((det - u) - v) / det, u / det, v / det}
                 };
             }
         }

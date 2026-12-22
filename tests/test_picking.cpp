@@ -1,3 +1,4 @@
+#include <array>
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
@@ -319,6 +320,81 @@ int main()
                 moved->faceIndex &&
             movedFiltered->distance ==
                 moved->distance
+        );
+
+        // Store B, C, A but reference A, B, C in the first near face.
+        Mesh sample;
+        addTriangle(sample, -7.0);
+        const auto b = sample.addVertex({6, 0, 0});
+        const auto c = sample.addVertex({0, 6, 0});
+        const auto a = sample.addVertex({0, 0, 0});
+        const auto face = sample.addFace(a, b, c);
+        sample.addFace(b, c, a); // Same depth, different weight order.
+        addTriangle(sample, -5.0);
+
+        const auto sampleBox = slicer::geometry::boundingBox(sample).value();
+        const auto checkWeights = [&](
+            double x, double y, std::array<double, 3> expected)
+        {
+            const PickRay r{{x, y, 10}, {0, 0, -1}, 20};
+            const auto result = pickFace(sample, identity(), r, &sampleBox);
+            if (!result || result->faceIndex != face)
+            {
+                return false;
+            }
+
+            const auto& w = result->weights;
+            for (std::size_t k = 0; k < w.size(); ++k)
+            {
+                if (!std::isfinite(w[k]) || w[k] < 0.0 || w[k] > 1.0 ||
+                    std::abs(w[k] - expected[k]) > 1e-12)
+                {
+                    return false;
+                }
+            }
+            return std::abs(w[0] + w[1] + w[2] - 1.0) < 1e-12;
+        };
+
+        constexpr double third = 1.0 / 3.0;
+        record("Centroid", checkWeights(2, 2, {third, third, third}));
+        record("Edge AB", checkWeights(3, 0, {0.5, 0.5, 0}));
+        record("Edge BC", checkWeights(3, 3, {0, 0.5, 0.5}));
+        record("Edge CA", checkWeights(0, 3, {0.5, 0, 0.5}));
+        record("Nearest face and tie at A", checkWeights(0, 0, {1, 0, 0}));
+        record("Vertex B", checkWeights(6, 0, {0, 1, 0}));
+        record("Vertex C", checkWeights(0, 6, {0, 0, 1}));
+        record("Face index order", checkWeights(1, 2, {0.5, 1.0 / 6.0, third}));
+
+        Mesh line;
+        const auto start = line.addVertex({0, 0, 0});
+        const auto middle = line.addVertex({1, 0, 0});
+        const auto end = line.addVertex({2, 0, 0});
+        line.addFace(start, middle, end);
+        record(
+            "Collinear vertices have no contact",
+            !pickFace(line, identity(), {{1, 0, 1}, {0, 0, -1}, 2})
+        );
+
+        // Local (1, 2, 0) maps to (5, -2, 9). The front normal is -Y.
+        Transform tilted({1, 1, 0});
+        tilted.setPose({
+            {4, -3, 7},
+            slicer::math::Quaternion::fromAxisAngle(
+                {1, 0, 0}, std::numbers::pi / 2.0
+            ),
+            {0.25, 2, 3}
+        });
+
+        const auto contact = pickFace(
+            sample, tilted.inverseMatrix(), {{5, -12, 9}, {0, 1, 0}, 20}
+        );
+        record(
+            "Pivot, rotation and non-uniform scale preserve contact weights",
+            contact && contact->faceIndex == face &&
+            std::abs(contact->distance - 10.0) < 1e-12 &&
+            std::abs(contact->weights[0] - 0.5) < 1e-12 &&
+            std::abs(contact->weights[1] - 1.0 / 6.0) < 1e-12 &&
+            std::abs(contact->weights[2] - third) < 1e-12
         );
     }
     catch (const std::exception& error)

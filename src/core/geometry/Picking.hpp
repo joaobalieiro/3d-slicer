@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <optional>
 
@@ -35,6 +36,16 @@ namespace slicer::geometry
     {
         std::size_t faceIndex;    ///< Index in Mesh::faces().
         double distance;          ///< World distance from the near point in mm.
+
+        /**
+         * @brief Dimensionless barycentric weights in original face order.
+         *
+         * weights[k] multiplies the local vertex referenced by
+         * Mesh::faces()[faceIndex].indices[k]. For a hit returned by
+         * pickFace(), the weights are nonnegative and sum to one
+         * up to floating-point rounding.
+         */
+        std::array<double, 3> weights{};
     };
 
     /**
