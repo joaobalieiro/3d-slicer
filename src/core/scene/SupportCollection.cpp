@@ -21,8 +21,39 @@ namespace slicer::scene
             return Approach::Invalid;
         }
 
-        const auto& axis = *placement.axis;
+        // Placement checks ownership and current print limits first.
+        // Rotation can move a different face across an unchanged axis.
+        const auto& model = object.transform().modelMatrix();
 
+        if (m_trace &&
+            m_trace->model.elements() == model.elements())
+        {
+            return m_trace->path;
+        }
+
+        try
+        {
+            m_trace = TraceCache{
+                model,
+                trace(object, *placement.axis)
+            };
+        }
+        catch (const std::overflow_error&)
+        {
+            m_trace = TraceCache{
+                model,
+                Approach::Invalid
+            };
+        }
+
+        return m_trace->path;
+    }
+
+    Support::Approach Support::trace(
+        const ObjectState& object,
+        const SupportAxis& axis
+    ) const
+    {
         const auto direction = math::normalize(
             math::subtract(axis.contact, axis.base)
         );

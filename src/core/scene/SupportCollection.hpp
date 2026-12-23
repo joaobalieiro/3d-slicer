@@ -136,12 +136,12 @@ namespace slicer::scene
         enum class Approach { Clear, Invalid, WrongSide, Blocked };
 
         /**
-         * @brief Checks a candidate before manual confirmation.
+         * @brief Checks the current approach for a draft or saved support.
          * @param object Current owner with consistently outward-facing triangles.
          * @param scene Current print limits.
          * @return Contact direction and centerline status.
-         * @throws std::overflow_error For unrepresentable calculations.
-         * O(F) time and O(1) auxiliary space. Excludes the contact endpoint.
+         * Numeric overflow returns Invalid. Excludes the contact endpoint.
+         * O(1) on a pose cache hit, otherwise O(F) time and O(1) space.
          */
         [[nodiscard]] Approach approach(
             const ObjectState& object, const SceneState& scene) const;
@@ -153,9 +153,22 @@ namespace slicer::scene
         void releaseMesh() noexcept
         {
             m_cache.reset();
+            m_trace.reset();
         }
 
     private:
+        struct TraceCache
+        {
+            math::Matrix4 model;
+            Approach path;
+        };
+
+        mutable std::optional<TraceCache> m_trace;
+
+        /** @brief Tests a validated axis against the current owner. */
+        [[nodiscard]] Approach trace(
+            const ObjectState& object, const SupportAxis& axis) const;
+
         struct Cache
         {
             SupportAxis axis;

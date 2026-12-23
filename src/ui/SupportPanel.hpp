@@ -12,6 +12,7 @@
 #include <QPushButton>
 #include <QScrollArea>
 #include <QShortcut>
+#include <QTabWidget>
 #include <QVariant>
 #include <QVBoxLayout>
 
@@ -49,10 +50,11 @@ public:
      */
     explicit SupportPanel(
         Viewport& view,
-        QWidget* parent = nullptr
+        QTabWidget* parent = nullptr
     )
         : QScrollArea(parent),
-          v(view)
+          v(view),
+          tabs(parent)
     {
         setWidgetResizable(true);
 
@@ -273,6 +275,13 @@ public:
         // before the pending definition can be committed.
         const auto changed = [this]
         {
+            refreshStatus();
+
+            if (!fixed->isChecked())
+            {
+                showBase();
+            }
+
             if (v.m_supportPreview)
             {
                 discard(
@@ -313,6 +322,7 @@ private:
     };
 
     Viewport& v;
+    QTabWidget* tabs;
 
     QComboBox* list;
     QCheckBox* fixed;
@@ -417,6 +427,87 @@ private:
         }
 
         load(v.m_supports.selected());
+
+        refreshStatus();
+    }
+
+    /**
+     * @brief Reports hidden supports without changing
+     *        selection or pending edits.
+     *
+     * Uses cached geometry and collision results
+     * whenever the object pose remains unchanged.
+     */
+    void refreshStatus()
+    {
+        using Approach = slicer::scene::Support::Approach;
+
+        int row = 1;
+        int hidden = 0;
+
+        for (const auto& [id, item] : v.m_supports.items())
+        {
+            auto path = Approach::Invalid;
+
+            if (v.m_object &&
+                item.evaluate(
+                    *v.m_object,
+                    v.m_scene
+                ).ready())
+            {
+                path = item.approach(
+                    *v.m_object,
+                    v.m_scene
+                );
+            }
+
+            auto label = QString("Support #%1").arg(
+                static_cast<qulonglong>(id)
+            );
+
+            if (path != Approach::Clear)
+            {
+                ++hidden;
+
+                if (path == Approach::WrongSide)
+                {
+                    label += " - wrong side";
+                }
+                else if (path == Approach::Blocked)
+                {
+                    label += " - blocked";
+                }
+                else
+                {
+                    label += " - invalid";
+                }
+            }
+
+            // Preserve the selected item and avoid
+            // unnecessary changes to the combo box.
+            if (list->itemText(row) != label)
+            {
+                list->setItemText(row, label);
+            }
+
+            ++row;
+        }
+
+        const int index = tabs
+            ? tabs->indexOf(this)
+            : -1;
+
+        if (index >= 0)
+        {
+            const auto title = hidden
+                ? QString("Supports (!%1)").arg(hidden)
+                : QStringLiteral("Supports");
+
+            if (tabs->tabText(index) != title)
+            {
+                tabs->setTabText(index, title);
+            }
+        }
     }
 
     /**

@@ -743,11 +743,20 @@ int main()
 
         slicer::geometry::Mesh part;
 
-        part.addVertex({0, 0, 12});
-        part.addVertex({16, 0, 12});
+        // Downward contact centered on the Z rotation axis.
+        part.addVertex({-16, -16, 12});
+        part.addVertex({16, -16, 12});
         part.addVertex({0, 16, 12});
 
-        part.addFace(0, 1, 2);
+        part.addFace(0, 2, 1);
+
+        // A half-turn around Z moves this face into the
+        // fixed support without moving either endpoint.
+        part.addVertex({2, -2, 8});
+        part.addVertex({5, -2, 8});
+        part.addVertex({3.5, 2, 8});
+
+        part.addFace(3, 4, 5);
 
         ObjectState owner(
             part,
@@ -762,7 +771,7 @@ int main()
 
         const auto anchor = SupportAnchor::pick(
             owner,
-            {{4, 6, 20}, {0, 0, -1}, 30}
+            {{0, 0, 0}, {0, 0, 1}, 30}
         ).value();
 
         const SupportProfile p{
@@ -848,6 +857,69 @@ int main()
             both.draws.size() == 2 &&
             last.draws.front().mesh ==
                 both.draws.front().mesh
+        );
+
+        using Approach = Support::Approach;
+
+        const auto& saved = group.items().at(id);
+
+        const auto original = owner.transform().pose();
+
+        auto pose = original;
+
+        // Rotate an obstacle into the support while
+        // preserving the support endpoints.
+        pose.rotation = slicer::math::Quaternion(
+            0, 0, 0, 1
+        );
+
+        owner.setPose(pose);
+
+        record(
+            "A rotated obstacle blocks an unchanged support axis",
+            collect().draws.empty() &&
+            saved.approach(owner, scene) == Approach::Blocked &&
+            group.selected() == id
+        );
+
+        // Invert the contact normal with a half-turn
+        // around the X axis.
+        pose.rotation = slicer::math::Quaternion(
+            0, 1, 0, 0
+        );
+
+        owner.setPose(pose);
+
+        record(
+            "An inverted contact hides the support without deletion",
+            collect().draws.empty() &&
+            saved.approach(owner, scene) == Approach::WrongSide &&
+            group.items().size() == 1
+        );
+
+        // A fixed foot remains stationary while
+        // the object moves horizontally.
+        pose = original;
+
+        pose.translation.x = -20;
+
+        owner.setPose(pose);
+
+        record(
+            "Translation can obstruct a support with a fixed base",
+            collect().draws.empty() &&
+            saved.approach(owner, scene) == Approach::Blocked
+        );
+
+        // Restore the initial pose and verify that
+        // the original support becomes valid again.
+        owner.setPose(original);
+
+        record(
+            "Restoring the pose recovers the original support",
+            collect().draws.size() == 1 &&
+            saved.approach(owner, scene) == Approach::Clear &&
+            group.selected() == id
         );
 
         scene.clearPrintVolume();

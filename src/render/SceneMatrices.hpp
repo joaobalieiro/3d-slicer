@@ -74,8 +74,8 @@ namespace slicer::render
      *
      * @throws std::bad_alloc On allocation failure.
      *
-     * O(S) with cached geometry plus the cost
-     * of rebuilding changed meshes.
+     * O(S) with cached geometry and paths. A changed pose
+     * can require O(S * F) tracing plus mesh reconstruction.
      */
     [[nodiscard]] inline SupportFrame prepareSupportFrame(
         geometry::AABB references,
@@ -101,7 +101,9 @@ namespace slicer::render
                 scene
             );
 
-            if (result.ready())
+            if (result.ready() &&
+                item.approach(*object, scene) ==
+                    scene::Support::Approach::Clear)
             {
                 frame.bounds.include(
                     result.bounds.minimum
