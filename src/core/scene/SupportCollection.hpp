@@ -132,6 +132,20 @@ namespace slicer::scene
             const SceneState& scene
         ) const;
 
+        /** @brief Preliminary centerline test, not a solid collision test. */
+        enum class Approach { Clear, Invalid, WrongSide, Blocked };
+
+        /**
+         * @brief Checks a candidate before manual confirmation.
+         * @param object Current owner with consistently outward-facing triangles.
+         * @param scene Current print limits.
+         * @return Contact direction and centerline status.
+         * @throws std::overflow_error For unrepresentable calculations.
+         * O(F) time and O(1) auxiliary space. Excludes the contact endpoint.
+         */
+        [[nodiscard]] Approach approach(
+            const ObjectState& object, const SceneState& scene) const;
+
         /**
          * @brief Releases cached geometry while preserving
          *        the support definition.

@@ -294,7 +294,8 @@ void Viewport::selectObjectAt(
                 m_object.get(),
                 m_scene,
                 m_supports,
-                m_supportPreview
+                m_supportPreview,
+                m_supports.selected()
             );
 
         const auto matrices =
@@ -321,10 +322,6 @@ void Viewport::selectObjectAt(
         {
             using namespace slicer::scene;
 
-            m_supportPreview.reset();
-
-            update();
-
             const auto anchor = SupportAnchor::pick(
                 *m_object,
                 ray
@@ -332,40 +329,11 @@ void Viewport::selectObjectAt(
 
             if (anchor)
             {
-                // Visual test dimensions in mm,
-                // independent of printer presets.
-                const SupportProfile profile{
-                    1.8,
-                    0.55,
-                    0.25,
-                    0.35,
-                    0.65,
-                    0.75,
-                    0.25,
-                    24
-                };
-
-                Support draft(
-                    *anchor,
-                    ProjectedBase{},
-                    profile
-                );
-
-                const auto result = draft.evaluate(
-                    *m_object,
-                    m_scene
-                );
-
-                if (result.ready())
-                {
-                    m_supportPreview = std::move(draft);
-                }
-                else
-                {
-                    qWarning()
-                        << "Support preview rejected. "
-                        << "Check the plate and height.";
-                }
+                emit supportPicked(*anchor);
+            }
+            else
+            {
+                emit supportCancelled();
             }
 
             return;
@@ -1475,7 +1443,8 @@ void Viewport::paintGL()
                 m_object.get(),
                 m_scene,
                 m_supports,
-                m_supportPreview
+                m_supportPreview,
+                m_supports.selected()
             );
 
         const auto matrices =
@@ -2273,12 +2242,9 @@ void Viewport::keyPressEvent(
 {
     // Cancel the temporary support without modifying
     // the collection or object transformation history.
-    if (event->key() == Qt::Key_Escape &&
-        m_supportPreview)
+    if (event->key() == Qt::Key_Escape)
     {
-        m_supportPreview.reset();
-
-        update();
+        emit supportCancelled();
 
         event->accept();
 

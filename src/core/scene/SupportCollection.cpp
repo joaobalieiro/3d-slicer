@@ -1,5 +1,7 @@
 #include "SupportCollection.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <limits>
 #include <stdexcept>
 #include <type_traits>
@@ -7,6 +9,94 @@
 
 namespace slicer::scene
 {
+    Support::Approach Support::approach(
+        const ObjectState& object, const SceneState& scene) const
+    {
+        const auto placement = evaluateSupportBase(
+            m_anchor, object, m_base, m_profile.footRadius, scene
+        );
+
+        if (!placement.ready())
+        {
+            return Approach::Invalid;
+        }
+
+        const auto& axis = *placement.axis;
+
+        const auto direction = math::normalize(
+            math::subtract(axis.contact, axis.base)
+        );
+
+        const auto& inv = object.transform().inverseMatrix();
+        const auto& mesh = object.mesh();
+
+        const auto normal = geometry::faceUnitNormal(
+            mesh, m_anchor.faceIndex()
+        );
+
+        if (!direction || !normal)
+        {
+            return Approach::Invalid;
+        }
+
+        // Transform the ray, keeping the face normal
+        // in local coordinates.
+        const auto local = math::normalize(
+            math::transformDirection(inv, *direction)
+        );
+
+        constexpr double eps =
+            64.0 * std::numeric_limits<double>::epsilon();
+
+        if (!local || math::dot(*normal, *local) >= -eps)
+        {
+            return Approach::WrongSide;
+        }
+
+        // Trim only a scale-dependent rounding interval
+        // at the intended contact.
+        const auto& p = axis.contact;
+
+        const double scale = (std::max)({
+            axis.length,
+            std::abs(p.x),
+            std::abs(p.y),
+            std::abs(p.z)
+        });
+
+        const double limit = axis.length - eps * scale;
+
+        if (!(limit > 0.0 && limit < axis.length))
+        {
+            return Approach::Invalid;
+        }
+
+        // The picker culls back faces. Trace both ways
+        // over the same segment.
+        const auto last = math::add(
+            axis.base,
+            math::scale(*direction, limit)
+        );
+
+        const auto intersects = [&](
+            math::Vector3 origin,
+            math::Vector3 dir
+        )
+        {
+            return geometry::pickFace(
+                mesh,
+                inv,
+                {origin, dir, limit},
+                &object.localBounds()
+            ).has_value();
+        };
+
+        return intersects(axis.base, *direction) ||
+               intersects(last, math::scale(*direction, -1.0))
+            ? Approach::Blocked
+            : Approach::Clear;
+    }
+
     // =========================================================
     // SUPPORT EVALUATION
     // =========================================================

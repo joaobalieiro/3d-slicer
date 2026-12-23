@@ -819,6 +819,25 @@ int main()
             both.bounds.minimum.x <= -12.0
         );
 
+        const auto editing =
+            slicer::render::prepareSupportFrame(
+                {},
+                &owner,
+                scene,
+                group,
+                preview,
+                id
+            );
+
+        record(
+            "Edit preview replaces only the selected draw",
+            editing.draws.size() == 1 &&
+            first.draws.size() == 1 &&
+            editing.draws.front().mesh ==
+                first.draws.front().mesh &&
+            group.items().size() == 1
+        );
+
         preview.reset();
 
         const auto last = collect();

@@ -164,6 +164,17 @@ public:
      */
     Q_SIGNAL void printVolumeChanged();
 
+    /** @brief A surface target was picked for a new support. */
+    Q_SIGNAL void supportPicked(
+        const slicer::scene::SupportAnchor& anchor
+    );
+
+    /**
+     * @brief Discards pending support input without
+     *        modifying committed items.
+     */
+    Q_SIGNAL void supportCancelled();
+
     /**
      * @brief Checks whether the active object is selected.
      *
@@ -625,6 +636,8 @@ private:
 
     // Persistent manual support definitions.
     // CPU geometry remains independent of the OpenGL context.
+    friend class SupportPanel;
+
     slicer::scene::SupportCollection m_supports;
 
     // Temporary geometry independent of committed supports.

@@ -2,6 +2,7 @@
 #include "Viewport.hpp"
 #include "ModelInformationPanel.hpp"
 #include "TransformPanel.hpp"
+#include "SupportPanel.hpp"
 
 #include "io/ImportedModel.hpp"
 
@@ -125,6 +126,26 @@ MainWindow::MainWindow(QWidget* parent)
     tabs->addTab(
         transformPanel,
         QStringLiteral("Transformations")
+    );
+
+    auto* supportPanel = new SupportPanel(
+        *m_viewport,
+        tabs
+    );
+
+    tabs->addTab(
+        supportPanel,
+        QStringLiteral("Supports")
+    );
+
+    connect(
+        m_viewport,
+        &Viewport::supportPicked,
+        tabs,
+        [tabs, supportPanel]()
+        {
+            tabs->setCurrentWidget(supportPanel);
+        }
     );
 
     // =========================================================

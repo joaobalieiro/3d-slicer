@@ -61,6 +61,7 @@ if(SLICER_BUILD_GUI)
         src/ui/ModelInformationPanel.cpp
         src/ui/TransformPanel.hpp
         src/ui/TransformPanel.cpp
+        src/ui/SupportPanel.hpp
         src/ui/GizmoDrag.hpp
         src/ui/TransformGizmo.hpp
         src/ui/Viewport.hpp

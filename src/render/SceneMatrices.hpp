@@ -68,6 +68,7 @@ namespace slicer::render
      * @param scene Current print limits.
      * @param supports Stored definitions.
      * @param preview Temporary definition, or std::nullopt.
+     * @param replacing ID temporarily hidden during an edit preview.
      *
      * @return Draws and bounds for the shared camera projection.
      *
@@ -81,7 +82,8 @@ namespace slicer::render
         const scene::ObjectState* object,
         const scene::SceneState& scene,
         const scene::SupportCollection& supports,
-        const std::optional<scene::Support>& preview)
+        const std::optional<scene::Support>& preview,
+        std::optional<scene::SupportId> replacing = std::nullopt)
     {
         SupportFrame frame{references, {}};
 
@@ -118,10 +120,10 @@ namespace slicer::render
 
         for (const auto& [id, item] : supports.items())
         {
-            append(
-                item,
-                supports.selected() == id
-            );
+            if (!preview || replacing != id)
+            {
+                append(item, supports.selected() == id);
+            }
         }
 
         if (preview)

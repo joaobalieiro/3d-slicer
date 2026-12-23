@@ -520,5 +520,138 @@ int main()
                group.items().size() == 2;
     });
 
+    // A downward contact at Z = 12 and
+    // an optional obstruction at Z = 6.
+    using Approach = Support::Approach;
+
+    const auto checkPath = [&](int obstruction)
+    {
+        geometry::Mesh model;
+
+        const auto add = [&](double z, bool up)
+        {
+            const auto i = model.addVertex({0, 0, z});
+            const auto j = model.addVertex({16, 0, z});
+            const auto k = model.addVertex({0, 16, z});
+
+            model.addFace(
+                i,
+                up ? j : k,
+                up ? k : j
+            );
+        };
+
+        add(12, false);
+
+        if (obstruction != 0)
+        {
+            add(6, obstruction > 0);
+        }
+
+        const ObjectState owner(
+            model,
+            geometry::boundingBox(model).value()
+        );
+
+        const auto target = SupportAnchor::pick(
+            owner,
+            {{4, 4, 9}, {0, 0, 1}, 10}
+        ).value();
+
+        return Support(
+            target,
+            ProjectedBase{},
+            p
+        ).approach(owner, scene);
+    };
+
+    runner.run(
+        "Bottom contact excludes its own endpoint",
+        [&]()
+        {
+            return checkPath(0) == Approach::Clear;
+        }
+    );
+
+    runner.run(
+        "Either winding can obstruct the centerline",
+        [&]()
+        {
+            return checkPath(1) == Approach::Blocked &&
+                   checkPath(-1) == Approach::Blocked;
+        }
+    );
+
+    runner.run(
+        "Reject an approach through the back of the contact",
+        [&]()
+        {
+            return first.approach(object, scene) ==
+                   Approach::WrongSide;
+        }
+    );
+
+    runner.run(
+        "A side face needs an outward base offset",
+        [&]()
+        {
+            geometry::Mesh wall;
+
+            wall.addVertex({0, 0, 0});
+            wall.addVertex({0, 12, 0});
+            wall.addVertex({0, 0, 18});
+
+            wall.addFace(0, 1, 2);
+
+            const ObjectState owner(
+                wall,
+                geometry::boundingBox(wall).value()
+            );
+
+            const auto target = SupportAnchor::pick(
+                owner,
+                {{5, 2, 10}, {-1, 0, 0}, 10}
+            ).value();
+
+            const Support vertical(
+                target,
+                ProjectedBase{},
+                p
+            );
+
+            const Support outside(
+                target,
+                FixedBase{5, 2},
+                p
+            );
+
+            const Support inside(
+                target,
+                FixedBase{-5, 2},
+                p
+            );
+
+            return vertical.approach(owner, scene) ==
+                       Approach::WrongSide &&
+                   inside.approach(owner, scene) ==
+                       Approach::WrongSide &&
+                   outside.approach(owner, scene) ==
+                       Approach::Clear;
+        }
+    );
+
+    runner.run(
+        "Stale anchors and missing limits cannot be confirmed",
+        [&]()
+        {
+            const ObjectState other(part, box);
+
+            return first.approach(other, scene) ==
+                       Approach::Invalid &&
+                   first.approach(object, SceneState{}) ==
+                       Approach::Invalid;
+        }
+    );
+
     return runner.finish();
 }
