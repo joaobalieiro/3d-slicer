@@ -10,6 +10,8 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
+#include <QPlainTextEdit>
+#include <QStringList>
 #include <QScrollArea>
 #include <QShortcut>
 #include <QTabWidget>
@@ -130,6 +132,52 @@ public:
                 fields[9]->setEnabled(enabled);
 
                 discard("Base changed. Preview before saving.");
+            }
+        );
+
+        // =====================================================
+        // INTERMEDIATE JOINT EDITOR
+        // =====================================================
+
+        joints = new QPlainTextEdit;
+
+        joints->setPlaceholderText(
+            "One X Y Z per line, increasing Z. "
+            "Empty = straight."
+        );
+
+        joints->setMaximumHeight(100);
+
+        form->addRow(
+            "Joints (mm)",
+            joints
+        );
+
+        connect(
+            joints,
+            &QPlainTextEdit::textChanged,
+            this,
+            [this]
+            {
+                discard(
+                    "Route changed. Preview before saving."
+                );
+            }
+        );
+
+        auto* suggest = new QPushButton(
+            "Suggest new route"
+        );
+
+        layout->addWidget(suggest);
+
+        connect(
+            suggest,
+            &QPushButton::clicked,
+            this,
+            [this]
+            {
+                run(false, true);
             }
         );
 
@@ -327,6 +375,8 @@ private:
     QComboBox* list;
     QCheckBox* fixed;
 
+    QPlainTextEdit* joints;
+
     std::array<QLineEdit*, 10> fields{};
 
     QPushButton* save;
@@ -357,6 +407,20 @@ private:
      */
     void write(const Profile& p)
     {
+        QStringList lines;
+
+        for (const auto& b : p.bends)
+        {
+            lines <<
+                QString::number(b.x, 'g', 17) + " " +
+                QString::number(b.y, 'g', 17) + " " +
+                QString::number(b.z, 'g', 17);
+        }
+
+        joints->setPlainText(
+            lines.join('\n')
+        );
+
         const double values[]{
             p.footRadius,
             p.shaftRadius,
@@ -628,10 +692,15 @@ private:
      * Checks profile dimensions, platform containment,
      * contact direction and centerline intersections.
      *
-     * Clips model and peer triangles against
-     * all five solid sections.
+     * @param suggest Search for a replacement route
+     *        without committing.
+     *
+     * Checks every solid section of the proposed route.
      */
-    void run(bool commit)
+    void run(
+        bool commit,
+        bool suggest = false
+    )
     {
         using namespace slicer::scene;
 
@@ -666,7 +735,7 @@ private:
                 );
             }
 
-            const Profile profile{
+            Profile profile{
                 number(0),
                 number(1),
                 number(2),
@@ -676,6 +745,76 @@ private:
                 number(6),
                 static_cast<std::size_t>(n)
             };
+
+            // =================================================
+            // MANUAL JOINT COORDINATES
+            // =================================================
+
+            if (!suggest)
+            {
+                const auto lines =
+                    joints->toPlainText().split('\n');
+
+                for (const auto& line : lines)
+                {
+                    const auto row = line.simplified();
+
+                    if (row.isEmpty())
+                    {
+                        continue;
+                    }
+
+                    const auto xyz = row.split(' ');
+
+                    if (xyz.size() != 3)
+                    {
+                        return discard(
+                            "Enter X Y Z separated by spaces."
+                        );
+                    }
+
+                    const auto read = [&](int i)
+                    {
+                        bool valid = false;
+
+                        auto token = xyz.at(i);
+
+                        const double value =
+                            token.replace(',', '.')
+                                .toDouble(&valid);
+
+                        if (!valid || !std::isfinite(value))
+                        {
+                            throw std::invalid_argument(
+                                "Invalid joint coordinate."
+                            );
+                        }
+
+                        return value;
+                    };
+
+                    profile.bends.push_back({
+                        read(0),
+                        read(1),
+                        read(2)
+                    });
+                }
+            }
+
+            // =================================================
+            // GPU CAPACITY FOR THE COMPLETE ROUTE
+            // =================================================
+
+            const auto rings =
+                6 + (suggest ? 1 : profile.bends.size());
+
+            if (n > (std::numeric_limits<int>::max)()
+                    / bytes / 2 / rings)
+            {
+                return discard(
+                    "Route exceeds the GPU buffer capacity."
+                );
+            }
 
             SupportBase base{};
 
@@ -694,6 +833,71 @@ private:
             );
 
             const auto& owner = *v.m_object;
+
+            // =================================================
+            // ROUTE SUGGESTION
+            // =================================================
+
+            if (suggest)
+            {
+                auto route = v.m_supports.suggest(
+                    draft,
+                    owner,
+                    v.m_scene,
+                    v.m_supports.selected()
+                );
+
+                if (!route)
+                {
+                    return discard(
+                        "No sampled route passed. "
+                        "Try manual joints."
+                    );
+                }
+
+                const auto xy =
+                    std::get<FixedBase>(route->base());
+
+                write(route->profile());
+
+                fixed->setChecked(true);
+
+                fields[8]->setText(
+                    QString::number(xy.x, 'g', 17)
+                );
+
+                fields[9]->setText(
+                    QString::number(xy.y, 'g', 17)
+                );
+
+                // Publish the preview only after the editor
+                // has been synchronized with the candidate.
+                v.m_supportPreview = std::move(*route);
+
+                save->setEnabled(true);
+
+                message->setText(
+                    "Suggested route. Review and save."
+                );
+
+                v.update();
+
+                return;
+            }
+
+            // =================================================
+            // MANUAL ROUTE VALIDATION
+            // =================================================
+
+            const auto point = anchor->worldPoint(owner);
+
+            if (point &&
+                !profile.validBends(point->z))
+            {
+                return discard(
+                    "Use increasing Z between the two tapers."
+                );
+            }
 
             const auto result = draft.evaluate(
                 owner,
@@ -757,8 +961,8 @@ private:
             if (path == Support::Approach::WrongSide)
             {
                 return discard(
-                    "Move the fixed base outward "
-                    "or pick a lower face."
+                    "Try Suggest new route or move "
+                    "the last joint outward."
                 );
             }
 
@@ -816,7 +1020,11 @@ private:
                 v.m_supports.select(id);
             }
 
-            lastProfile = profile;
+            // Reuse geometric dimensions for the next
+            // insertion without copying world-space joints.
+            profile.bends.clear();
+
+            lastProfile = std::move(profile);
 
             rebuild();
 

@@ -123,7 +123,7 @@ namespace slicer::scene
          * @throws std::bad_alloc If geometry allocation fails.
          *
          * O(1) on a cache hit.
-         * O(N) time and storage on rebuild.
+         * O(K*N) time and storage for K rings and N sides.
          *
          * Collision checks are outside this operation.
          */
@@ -155,8 +155,8 @@ namespace slicer::scene
          *
          * @throws std::bad_alloc On allocation failure.
          *
-         * O(F*N*N) worst case for F faces and N sides.
-         * O(N) auxiliary space.
+         * O(F*K*N*N) worst case for F faces, K rings and N sides.
+         * O(K*N) auxiliary space.
          *
          * Cached per pose. Requires consistent
          * outward face winding.
@@ -172,7 +172,7 @@ namespace slicer::scene
          * @param scene Current print limits.
          * @return Contact direction and centerline status.
          * Numeric overflow returns Invalid. Excludes the contact endpoint.
-         * O(1) on a pose cache hit, otherwise O(F) time and O(1) space.
+         * O(1) on a pose cache hit, otherwise O(K*F) time and O(1) space.
          */
         [[nodiscard]] Approach approach(
             const ObjectState& object, const SceneState& scene) const;
@@ -259,6 +259,34 @@ namespace slicer::scene
         bool select(std::optional<SupportId> id);
 
         /**
+         * @brief Searches for a one-joint detour
+         *        in world millimeters.
+         *
+         * @param seed Anchor, dimensions and base policy.
+         *        Existing draft joints are replaced.
+         * @param object Active owner.
+         * @param scene Current print limits.
+         * @param ignore Original ID when editing.
+         *
+         * @return Checked draft or no sampled solution.
+         *         Preserves explicitly fixed bases.
+         *
+         * The search does not modify the collection.
+         * Failure does not prove that no valid route exists.
+         *
+         * @throws std::bad_alloc On allocation failure.
+         * @throws std::overflow_error On numeric overflow.
+         *
+         * Performs at most 24 calls to check().
+         */
+        [[nodiscard]] std::optional<Support> suggest(
+            const Support& seed,
+            const ObjectState& object,
+            const SceneState& scene,
+            std::optional<SupportId> ignore = std::nullopt
+        ) const;
+
+        /**
          * @brief Checks a draft against its owner
          *        and usable peers.
          *
@@ -273,9 +301,9 @@ namespace slicer::scene
          *
          * @throws std::bad_alloc On allocation failure.
          *
-         * Scans S peers. Each overlapping pair costs
-         * O(M*N*N) worst case for N draft sides and
-         * M peer sides, plus uncached owner checks.
+         * Scans S peers. For K draft rings and N sides,
+         * clipping M peer faces costs O(M*K*N*N) worst case,
+         * plus uncached owner checks.
          */
         [[nodiscard]] Support::Approach check(
             const Support& draft,

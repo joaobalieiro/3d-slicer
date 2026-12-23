@@ -759,5 +759,58 @@ int main()
         });
     });
 
+    // =========================================================
+    // ARTICULATED SUPPORT GEOMETRY
+    // =========================================================
+
+    runner.run(
+        "Two joints keep a closed mesh and preserve volume",
+        [&]
+        {
+            auto p = profile;
+
+            p.bends = {
+                {-3, 4, 4},
+                {6, -1, 8}
+            };
+
+            const auto m = build(p);
+
+            return closed(m, p.segments, 8) &&
+                   std::abs(
+                       signedVolume(m) -
+                       signedVolume(build(profile))
+                   ) < 1e-9;
+        }
+    );
+
+    runner.run(
+        "Reject reversed or duplicate joints and taper intrusion",
+        [&]
+        {
+            auto p = profile;
+
+            const auto bad = [&](double z)
+            {
+                p.bends = {
+                    {0, 0, 5},
+                    {0, 1, z}
+                };
+
+                return rejects<Invalid>([&]
+                {
+                    (void)build(p);
+                });
+            };
+
+            return bad(4) &&
+                   bad(5) &&
+                   bad(9) &&
+                   bad(
+                       std::numeric_limits<double>::quiet_NaN()
+                   );
+        }
+    );
+
     return runner.finish();
 }

@@ -644,7 +644,19 @@ int main()
                 p
             );
 
-            return vertical.approach(owner, scene) ==
+            SupportCollection group;
+
+            const auto route = group.suggest(
+                vertical,
+                owner,
+                scene
+            );
+
+            return route &&
+                   route->profile().bends.size() == 1 &&
+                   route->profile().bends.front().x > 0 &&
+                   group.insert(*route, owner, scene) &&
+                   vertical.approach(owner, scene) ==
                        Approach::WrongSide &&
                    inside.approach(owner, scene) ==
                        Approach::WrongSide &&
@@ -902,6 +914,209 @@ int main()
                    ) &&
                    group.status(b, object, small) ==
                        Approach::Clear;
+        }
+    );
+
+    // =========================================================
+    // ARTICULATED ROUTES AND OBSTACLE AVOIDANCE
+    // =========================================================
+
+    runner.run(
+        "Route clears an obstacle piercing the original chord",
+        [&]
+        {
+            auto mesh = part;
+
+            const auto i = mesh.addVertex({3, 5, 6});
+            const auto j = mesh.addVertex({5, 5, 6});
+            const auto k = mesh.addVertex({4, 7, 6});
+
+            mesh.addFace(i, j, k);
+
+            const ObjectState owner(
+                mesh,
+                geometry::boundingBox(mesh).value()
+            );
+
+            const auto target = SupportAnchor::pick(
+                owner,
+                {{4, 6, 8}, {0, 0, 1}, 20}
+            ).value();
+
+            SupportCollection group;
+
+            const Support straight(
+                target,
+                FixedBase{4, 6},
+                p
+            );
+
+            auto bent = p;
+
+            bent.bends = {
+                {8, 6, 5},
+                {8, 6, 7}
+            };
+
+            const Support routed(
+                target,
+                straight.base(),
+                bent
+            );
+
+            const auto suggested = group.suggest(
+                straight,
+                owner,
+                scene
+            );
+
+            return straight.approach(owner, scene) ==
+                       Approach::Blocked &&
+                   group.check(routed, owner, scene) ==
+                       Approach::Clear &&
+                   suggested &&
+                   std::get<FixedBase>(
+                       suggested->base()
+                   ).x == 4 &&
+                   group.items().empty() &&
+                   group.insert(routed, owner, scene);
+        }
+    );
+
+    runner.run(
+        "A bent shaft still collides with a neighboring support",
+        [&]
+        {
+            auto group = initial;
+
+            auto bent = p;
+
+            bent.bends = {
+                {10, 2, 6}
+            };
+
+            const Support draft(
+                first.anchor(),
+                first.base(),
+                bent
+            );
+
+            return group.check(
+                       draft,
+                       object,
+                       scene,
+                       a
+                   ) == Approach::PeerHit &&
+                   !group.edit(
+                       a,
+                       first.base(),
+                       bent,
+                       object,
+                       scene
+                   ) &&
+                   group.items().at(a).profile().bends.empty();
+        }
+    );
+
+    runner.run(
+        "Joint survives an invalid pose and recovers after reset",
+        [&]
+        {
+            auto group = initial;
+
+            auto bent = p;
+
+            bent.bends = {
+                {2, 4, 7}
+            };
+
+            auto moved = object;
+
+            auto pose = moved.transform().pose();
+
+            pose.translation.z = -3;
+
+            moved.setPose(pose);
+
+            return group.edit(
+                       a,
+                       first.base(),
+                       bent,
+                       object,
+                       scene
+                   ) &&
+                   group.status(a, moved, scene) ==
+                       Approach::Invalid &&
+                   group.status(a, object, scene) ==
+                       Approach::Clear &&
+                   group.items().at(a).profile().bends.size() == 1;
+        }
+    );
+
+    runner.run(
+        "A bent shaft clips an off-axis model triangle",
+        [&]
+        {
+            auto mesh = part;
+
+            const auto i = mesh.addVertex({8.5, 6, 6});
+            const auto j = mesh.addVertex({8.7, 6, 6});
+            const auto k = mesh.addVertex({8.5, 6.2, 6});
+
+            mesh.addFace(i, j, k);
+
+            const ObjectState owner(
+                mesh,
+                geometry::boundingBox(mesh).value()
+            );
+
+            auto bent = p;
+
+            bent.bends = {
+                {8, 6, 5},
+                {8, 6, 7}
+            };
+
+            const auto target = SupportAnchor::pick(
+                owner,
+                {{4, 6, 0}, {0, 0, 1}, 20}
+            ).value();
+
+            const Support route(
+                target,
+                ProjectedBase{},
+                bent
+            );
+
+            return route.approach(owner, scene) ==
+                       Approach::Clear &&
+                   route.clearance(owner, scene) ==
+                       Approach::ModelHit;
+        }
+    );
+
+    runner.run(
+        "Failed search preserves the selected support",
+        [&]
+        {
+            auto group = initial;
+
+            group.select(a);
+
+            const Support outside(
+                first.anchor(),
+                FixedBase{16, 0},
+                p
+            );
+
+            return !group.suggest(
+                       outside,
+                       object,
+                       scene,
+                       a
+                   ) &&
+                   group.selected() == a &&
+                   group.items().size() == 2;
         }
     );
 

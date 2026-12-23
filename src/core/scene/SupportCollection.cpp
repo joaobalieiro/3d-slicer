@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <numbers>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
@@ -126,11 +127,11 @@ namespace slicer::scene
         // TRIANGLE AGAINST PROFILED SUPPORT
         // =====================================================
 
-        // makeRingMesh stores two cap centers, then six
-        // vertices per angle. Each column has two cap
-        // triangles and ten side triangles.
+        // Two cap centers, then K vertices and
+        // 2*K faces per angular column.
         bool intersects(
             const SupportResult& body,
+            std::size_t sides,
             const geometry::Mesh& mesh,
             const math::Matrix4* model = nullptr,
             const Contact* allowed = nullptr
@@ -159,7 +160,12 @@ namespace slicer::scene
 
             // Each pair of consecutive horizontal rings
             // defines one convex section.
-            std::array<std::vector<Plane>, 5> bands;
+            const auto rings =
+                solid.faceCount() / 2 / sides;
+
+            std::vector<std::vector<Plane>> bands(
+                rings - 1
+            );
 
             for (std::size_t j = 0; j < bands.size(); ++j)
             {
@@ -179,14 +185,15 @@ namespace slicer::scene
                 // One outward plane for each lateral side.
                 for (
                     std::size_t i = 0;
-                    i < solid.faceCount() / 12;
+                    i < sides;
                     ++i
                 )
                 {
-                    const auto f = 12 * i + 2 + 2 * j;
+                    const auto f =
+                        2 * (rings * i + 1 + j);
 
                     planes.push_back({
-                        v[2 + 6 * i + j],
+                        v[2 + rings * i + j],
                         geometry::faceUnitNormal(
                             solid,
                             f
@@ -261,7 +268,7 @@ namespace slicer::scene
                     // Only the terminal band may touch
                     // the anchor plane inside a disk bounded
                     // by the tip diagonal.
-                    if (!allowed || j != 4)
+                    if (!allowed || j + 1 != bands.size())
                     {
                         return true;
                     }
@@ -360,6 +367,7 @@ namespace slicer::scene
 
             m_trace->solid = intersects(
                 body,
+                m_profile.segments,
                 object.mesh(),
                 &t.modelMatrix(),
                 &tip
@@ -427,7 +435,11 @@ namespace slicer::scene
             // containment without a side crossing.
             try
             {
-                if (intersects(body, *peer.mesh))
+                if (intersects(
+                        body,
+                        draft.profile().segments,
+                        *peer.mesh
+                    ))
                 {
                     return Path::PeerHit;
                 }
@@ -500,6 +512,157 @@ namespace slicer::scene
 
         return path;
     }
+    // =========================================================
+    // MANUAL SUPPORT ROUTE SUGGESTION
+    // =========================================================
+
+    std::optional<Support> SupportCollection::suggest(
+        const Support& seed,
+        const ObjectState& object,
+        const SceneState& scene,
+        std::optional<SupportId> ignore
+    ) const
+    {
+        const auto& anchor = seed.anchor();
+
+        const auto point = anchor.worldPoint(object);
+
+        if (!point || !scene.printVolume())
+        {
+            return std::nullopt;
+        }
+
+        auto p = seed.profile();
+
+        p.bends.clear();
+
+        const double low =
+            p.footHeight + p.footTaperHeight;
+
+        const double high =
+            point->z - p.tipHeight - p.tipTaperHeight;
+
+        if (!(low > 0 &&
+              low < high &&
+              p.tipHeight > 0 &&
+              p.tipTaperHeight > 0 &&
+              p.tipRadius > 0 &&
+              p.shaftRadius > p.tipRadius &&
+              p.footRadius > p.shaftRadius &&
+              std::isfinite(p.footRadius) &&
+              p.segments >= 3))
+        {
+            return std::nullopt;
+        }
+
+        // =====================================================
+        // WORLD-SPACE SURFACE NORMAL
+        // =====================================================
+
+        const auto n = geometry::faceUnitNormal(
+            object.mesh(),
+            anchor.faceIndex()
+        );
+
+        if (!n)
+        {
+            return std::nullopt;
+        }
+
+        const auto w = math::transform(
+            math::transpose(
+                object.transform().inverseMatrix()
+            ),
+            {n->x, n->y, n->z, 0}
+        );
+
+        const double angle =
+            (w.x == 0 && w.y == 0)
+                ? 0
+                : std::atan2(w.y, w.x);
+
+        // =====================================================
+        // INITIAL JOINT HEIGHT AND SEARCH DISTANCE
+        // =====================================================
+
+        const double z =
+            high - (std::min)(
+                p.tipHeight,
+                (high - low) / 2
+            );
+
+        const double slope = (std::max)(
+            p.tipRadius / p.tipHeight,
+            p.shaftRadius /
+                (p.tipHeight + p.tipTaperHeight)
+        );
+
+        const double step = (std::max)(
+            p.footRadius,
+            (point->z - z) * slope
+        );
+
+        // =====================================================
+        // DETERMINISTIC CANDIDATE SEARCH
+        // =====================================================
+
+        // Try the outward direction first, then rotate
+        // to either side before increasing the distance.
+        for (double factor : {1.5, 3.0, 6.0})
+        {
+            for (int i : {0, 1, -1, 2, -2, 3, -3, 4})
+            {
+                const double a =
+                    angle + i * std::numbers::pi / 4;
+
+                const double x =
+                    point->x +
+                    factor * step * std::cos(a);
+
+                const double y =
+                    point->y +
+                    factor * step * std::sin(a);
+
+                if (!std::isfinite(x) ||
+                    !std::isfinite(y))
+                {
+                    continue;
+                }
+
+                auto base = seed.base();
+
+                // Preserve a manually positioned foot.
+                // Otherwise place it under the candidate joint.
+                if (std::holds_alternative<ProjectedBase>(base))
+                {
+                    base = FixedBase{x, y};
+                }
+
+                p.bends = {{x, y, z}};
+
+                Support candidate(
+                    anchor,
+                    base,
+                    p
+                );
+
+                // The candidate must pass the same checks
+                // as a manually constructed support.
+                if (check(
+                        candidate,
+                        object,
+                        scene,
+                        ignore
+                    ) == Path::Clear)
+                {
+                    return candidate;
+                }
+            }
+        }
+
+        return std::nullopt;
+    }
+
     Support::Approach Support::approach(
         const ObjectState& object, const SceneState& scene) const
     {
@@ -542,9 +705,73 @@ namespace slicer::scene
 
     Support::Approach Support::trace(
         const ObjectState& object,
-        const SupportAxis& axis
+        const SupportAxis& ends
     ) const
     {
+        if (!m_profile.validBends(ends.contact.z))
+        {
+            return Approach::Invalid;
+        }
+
+        // =====================================================
+        // INTERMEDIATE SEGMENTS
+        // =====================================================
+
+        auto start = ends.base;
+
+        for (const auto& bend : m_profile.bends)
+        {
+            const auto delta = math::subtract(
+                bend,
+                start
+            );
+
+            const auto dir = math::normalize(delta);
+
+            const double length = math::norm(delta);
+
+            if (!dir || !std::isfinite(length))
+            {
+                return Approach::Invalid;
+            }
+
+            const auto hit = [&](
+                V origin,
+                V direction
+            )
+            {
+                return geometry::pickFace(
+                    object.mesh(),
+                    object.transform().inverseMatrix(),
+                    {origin, direction, length},
+                    &object.localBounds()
+                ).has_value();
+            };
+
+            // Internal joints are not permitted
+            // to enter the imported geometry.
+            if (hit(start, *dir) ||
+                hit(bend, math::scale(*dir, -1)))
+            {
+                return Approach::Blocked;
+            }
+
+            start = bend;
+        }
+
+        // =====================================================
+        // FINAL APPROACH TO THE CONTACT
+        // =====================================================
+
+        // Only the last segment approaches the selected face.
+        const SupportAxis axis{
+            start,
+            ends.contact,
+            math::norm(
+                math::subtract(ends.contact, start)
+            )
+        };
+
         const auto direction = math::normalize(
             math::subtract(axis.contact, axis.base)
         );

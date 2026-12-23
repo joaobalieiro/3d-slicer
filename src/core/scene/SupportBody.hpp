@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstddef>
 #include <stdexcept>
+#include <vector>
 
 #include "SupportBase.hpp"
 #include "geometry/Frustum.hpp"
@@ -111,10 +112,54 @@ namespace slicer::scene
         double tipHeight;
 
         std::size_t segments;
+
+        /**
+         * @brief Shaft joints in world millimeters,
+         *        ordered from the bed toward the contact.
+         *
+         * Empty storage represents a straight support.
+         */
+        std::vector<math::Vector3> bends{};
+
+        /**
+         * @brief Validates the intermediate shaft joints.
+         *
+         * @param height Contact height in world millimeters.
+         *
+         * @return True if every joint lies strictly inside
+         *         the shaft span in increasing Z order.
+         *
+         * Time O(B) for B joints.
+         * Auxiliary space O(1).
+         */
+        [[nodiscard]] bool validBends(
+            double height
+        ) const noexcept
+        {
+            double previous =
+                footHeight + footTaperHeight;
+
+            const double upper =
+                height - tipHeight - tipTaperHeight;
+
+            for (const auto& b : bends)
+            {
+                if (!std::isfinite(b.x) ||
+                    !std::isfinite(b.y) ||
+                    !(previous < b.z && b.z < upper))
+                {
+                    return false;
+                }
+
+                previous = b.z;
+            }
+
+            return true;
+        }
     };
 
     /**
-     * @brief Builds a single closed mesh from six horizontal rings.
+     * @brief Builds a closed mesh with one extra ring per shaft joint.
      *
      * @param anchor Original surface binding.
      * @param object Current owner or pose preview.
@@ -136,7 +181,7 @@ namespace slicer::scene
      *         would be exceeded.
      * @throws std::bad_alloc If allocation fails.
      *
-     * Time and output space are O(N) for N radial segments.
+     * O(K*N) time and output space for K rings and N sides.
      */
     [[nodiscard]] inline geometry::Mesh makeProfiledSupport(
         const SupportAnchor& anchor,
@@ -220,29 +265,95 @@ namespace slicer::scene
         // CENTERLINE INTERPOLATION
         // =====================================================
 
-        const auto center = [&](double z)
+        if (!p.validBends(h))
         {
-            const double t = z / h;
+            throw std::invalid_argument(
+                "Invalid shaft joints."
+            );
+        }
+
+        const auto center = [](
+            math::Vector3 a,
+            math::Vector3 b,
+            double z
+        )
+        {
+            const double t =
+                (z - a.z) / (b.z - a.z);
 
             return math::Vector3{
-                std::lerp(start.x, end.x, t),
-                std::lerp(start.y, end.y, t),
+                std::lerp(a.x, b.x, t),
+                std::lerp(a.y, b.y, t),
                 z
             };
         };
 
         // =====================================================
-        // CONTINUOUS SUPPORT PROFILE
+        // PIECEWISE LINEAR SUPPORT PROFILE
         // =====================================================
 
-        const geometry::ProfileRing rings[]{
-            {start,      p.footRadius},
-            {center(z1), p.footRadius},
-            {center(z2), p.shaftRadius},
-            {center(z3), p.shaftRadius},
-            {center(z4), p.tipRadius},
-            {end,        p.tipRadius}
-        };
+        // The first segment determines the foot orientation.
+        // The last segment determines the tip orientation.
+        const auto& first = p.bends.empty()
+            ? end
+            : p.bends.front();
+
+        const auto& last = p.bends.empty()
+            ? start
+            : p.bends.back();
+
+        std::vector<geometry::ProfileRing> rings;
+
+        if (p.bends.size() > rings.max_size() - 6)
+        {
+            throw std::length_error(
+                "Too many support rings."
+            );
+        }
+
+        rings.reserve(6 + p.bends.size());
+
+        // Foot and lower transition.
+        rings.push_back({
+            start,
+            p.footRadius
+        });
+
+        rings.push_back({
+            center(start, first, z1),
+            p.footRadius
+        });
+
+        rings.push_back({
+            center(start, first, z2),
+            p.shaftRadius
+        });
+
+        // Intermediate rings share the same shaft radius.
+        // Adjacent sections share their boundary vertices.
+        for (const auto& b : p.bends)
+        {
+            rings.push_back({
+                b,
+                p.shaftRadius
+            });
+        }
+
+        // Upper transition and contact tip.
+        rings.push_back({
+            center(last, end, z3),
+            p.shaftRadius
+        });
+
+        rings.push_back({
+            center(last, end, z4),
+            p.tipRadius
+        });
+
+        rings.push_back({
+            end,
+            p.tipRadius
+        });
 
         auto mesh = geometry::makeRingMesh(
             rings,
