@@ -1,0 +1,524 @@
+#include <cmath>
+#include <limits>
+
+#include "ImportTestSupport.hpp"
+#include "scene/SupportCollection.hpp"
+
+int main()
+{
+    using namespace slicer;
+    using namespace slicer::scene;
+
+    tests::TestRunner runner;
+
+    // =========================================================
+    // REFERENCE GEOMETRY
+    // =========================================================
+
+    geometry::Mesh part;
+
+    part.addVertex({0, 0, 12});
+    part.addVertex({16, 0, 12});
+    part.addVertex({0, 16, 12});
+
+    part.addFace(0, 1, 2);
+
+    const auto box = geometry::boundingBox(part).value();
+
+    const ObjectState object(part, box);
+
+    SceneState scene;
+
+    scene.applyPrintVolume({32, 32, 20});
+
+    const auto pick = [&](double x, double y)
+    {
+        return SupportAnchor::pick(
+            object,
+            {{x, y, 20}, {0, 0, -1}, 30}
+        ).value();
+    };
+
+    const SupportProfile p{
+        2, 1, 0.5,
+        1, 2, 2, 1,
+        8
+    };
+
+    const Support first(
+        pick(4, 6),
+        ProjectedBase{},
+        p
+    );
+
+    const Support second(
+        pick(10, 2),
+        FixedBase{10, 2},
+        p
+    );
+
+    SupportCollection initial;
+
+    const auto a = initial.insert(
+        first,
+        object,
+        scene
+    ).value();
+
+    const auto b = initial.insert(
+        second,
+        object,
+        scene
+    ).value();
+
+    // =========================================================
+    // INDEPENDENT IDENTIFIERS AND GEOMETRY
+    // =========================================================
+
+    runner.run("Independent IDs and meshes", [&]()
+    {
+        const auto left =
+            initial.items().at(a).evaluate(object, scene);
+
+        const auto right =
+            initial.items().at(b).evaluate(object, scene);
+
+        return a != b &&
+               initial.items().size() == 2 &&
+               !initial.selected() &&
+               left.ready() &&
+               right.ready() &&
+               left.mesh != right.mesh;
+    });
+
+    // =========================================================
+    // SELECTION AND CACHE REUSE
+    // =========================================================
+
+    runner.run("Selection does not rebuild geometry", [&]()
+    {
+        auto group = initial;
+
+        const auto& item = group.items().at(a);
+
+        const auto before = item.evaluate(object, scene);
+
+        return group.select(a) &&
+               !group.select(0) &&
+               group.selected() == a &&
+               group.select(b) &&
+               group.select(std::nullopt) &&
+               !group.selected() &&
+               item.evaluate(object, scene).mesh ==
+                   before.mesh;
+    });
+
+    // =========================================================
+    // INSERTION
+    // =========================================================
+
+    runner.run("Rejected draft leaves IDs and selection untouched", [&]()
+    {
+        auto group = initial;
+
+        group.select(a);
+
+        const Support bad(
+            pick(2, 2),
+            FixedBase{16, 0},
+            p
+        );
+
+        const Support good(
+            pick(2, 2),
+            ProjectedBase{},
+            p
+        );
+
+        return !group.insert(bad, object, scene) &&
+               group.selected() == a &&
+               group.items().size() == 2 &&
+               group.insert(
+                   good,
+                   object,
+                   scene
+               ).value() == b + 1;
+    });
+
+    // =========================================================
+    // PARAMETER EDITING
+    // =========================================================
+
+    runner.run("Edit changes one mesh and preserves the binding", [&]()
+    {
+        auto group = initial;
+
+        group.select(a);
+
+        const auto before =
+            group.items().at(a).evaluate(object, scene);
+
+        const auto other =
+            group.items().at(b).evaluate(object, scene);
+
+        auto changed = p;
+
+        changed.segments = 16;
+
+        if (!group.edit(
+                a,
+                FixedBase{-2, 0},
+                changed,
+                object,
+                scene
+            ))
+        {
+            return false;
+        }
+
+        const auto& item = group.items().at(a);
+
+        const auto after = item.evaluate(object, scene);
+
+        return after.ready() &&
+               after.mesh != before.mesh &&
+               after.mesh->faceCount() == 192 &&
+               group.selected() == a &&
+               after.placement.axis->base.x == -2 &&
+               item.anchor().weights() ==
+                   first.anchor().weights() &&
+               group.items().at(b).evaluate(
+                   object,
+                   scene
+               ).mesh == other.mesh;
+    });
+
+    runner.run("Failed edit preserves the last valid definition", [&]()
+    {
+        auto group = initial;
+
+        const auto before =
+            group.items().at(a).evaluate(object, scene);
+
+        auto invalid = p;
+
+        invalid.tipRadius = p.shaftRadius;
+
+        return !group.edit(
+                   a,
+                   FixedBase{0, 0},
+                   invalid,
+                   object,
+                   scene
+               ) &&
+               !group.edit(
+                   0,
+                   ProjectedBase{},
+                   p,
+                   object,
+                   scene
+               ) &&
+               group.items().at(a).profile().tipRadius ==
+                   p.tipRadius &&
+               group.items().at(a).evaluate(
+                   object,
+                   scene
+               ).mesh == before.mesh;
+    });
+
+    // =========================================================
+    // REMOVAL AND IDENTIFIER STABILITY
+    // =========================================================
+
+    runner.run("Removal does not renumber or recycle IDs", [&]()
+    {
+        auto group = initial;
+
+        group.select(b);
+
+        return group.erase(a) &&
+               group.selected() == b &&
+               !group.erase(a) &&
+               group.erase(b) &&
+               !group.selected() &&
+               group.items().empty() &&
+               group.insert(
+                   first,
+                   object,
+                   scene
+               ).value() > b;
+    });
+
+    // =========================================================
+    // OBJECT TRANSFORMATIONS
+    // =========================================================
+
+    runner.run("Moving the owner updates only projected XY", [&]()
+    {
+        auto moved = object;
+
+        auto pose = moved.transform().pose();
+
+        pose.translation = {1, 2, 3};
+
+        moved.setPose(pose);
+
+        auto group = initial;
+
+        const auto& item = group.items().at(a);
+
+        const auto original = item.evaluate(object, scene);
+
+        const auto left = item.evaluate(moved, scene);
+
+        const auto right =
+            group.items().at(b).evaluate(moved, scene);
+
+        return left.ready() &&
+               right.ready() &&
+               left.mesh != original.mesh &&
+               std::abs(
+                   left.placement.axis->base.x - 5
+               ) < 1e-12 &&
+               right.placement.axis->base.x == 10 &&
+               std::abs(
+                   right.placement.axis->contact.z - 15
+               ) < 1e-12;
+    });
+
+    runner.run("Shortened support recovers after reset", [&]()
+    {
+        auto moved = object;
+
+        auto pose = moved.transform().pose();
+
+        pose.translation.z = -8;
+
+        moved.setPose(pose);
+
+        const auto& item = initial.items().at(a);
+
+        const auto invalid = item.evaluate(moved, scene);
+
+        moved.reset();
+
+        return invalid.status == BodyStatus::InvalidProfile &&
+               !invalid.mesh &&
+               item.evaluate(moved, scene).ready();
+    });
+
+    // =========================================================
+    // PRINT VOLUME CHANGES
+    // =========================================================
+
+    runner.run("Clearing limits does not remove definitions", [&]()
+    {
+        auto session = scene;
+
+        session.clearPrintVolume();
+
+        auto group = initial;
+
+        const auto& item = group.items().at(a);
+
+        const auto result = item.evaluate(object, session);
+
+        return result.placement.status ==
+                   BaseStatus::NoPlate &&
+               !result.mesh &&
+               !group.insert(first, object, session) &&
+               group.items().size() == 2 &&
+               item.evaluate(object, scene).ready();
+    });
+
+    runner.run("A smaller plate can invalidate just one support", [&]()
+    {
+        auto session = scene;
+
+        // X = 10.75 admits the tip at 10.5
+        // but clips the foot at 12.
+        session.applyPrintVolume({21.5, 32, 20});
+
+        auto group = initial;
+
+        const auto& item = group.items().at(b);
+
+        return group.items().at(a).evaluate(
+                   object,
+                   session
+               ).ready() &&
+               item.evaluate(
+                   object,
+                   session
+               ).placement.status ==
+                   BaseStatus::FootOutsidePlate &&
+               group.edit(
+                   b,
+                   FixedBase{7, 2},
+                   p,
+                   object,
+                   session
+               ) &&
+               item.evaluate(object, session).ready();
+    });
+
+    runner.run("Moving only the base cannot repair a protruding tip", [&]()
+    {
+        auto session = scene;
+
+        session.applyPrintVolume({20, 32, 20});
+
+        auto group = initial;
+
+        const Support draft(
+            second.anchor(),
+            FixedBase{4, 2},
+            p
+        );
+
+        return draft.evaluate(
+                   object,
+                   session
+               ).status == BodyStatus::OutsideVolume &&
+               !group.edit(
+                   b,
+                   draft.base(),
+                   p,
+                   object,
+                   session
+               ) &&
+               std::get<FixedBase>(
+                   group.items().at(b).base()
+               ).x == 10;
+    });
+
+    // =========================================================
+    // CACHED GEOMETRY REVALIDATION
+    // =========================================================
+
+    runner.run("Cached intermediate rings are checked against new limits", [&]()
+    {
+        auto moved = object;
+
+        auto pose = moved.transform().pose();
+
+        pose.translation.x = 11;
+
+        moved.setPose(pose);
+
+        SceneState wide;
+
+        wide.applyPrintVolume({36, 32, 20});
+
+        auto profile = p;
+
+        profile.footRadius = 3;
+
+        const Support item(
+            first.anchor(),
+            FixedBase{13, 0},
+            profile
+        );
+
+        const auto valid = item.evaluate(moved, wide);
+
+        const auto invalid = item.evaluate(moved, scene);
+
+        return valid.ready() &&
+               invalid.status == BodyStatus::OutsideVolume &&
+               !invalid.mesh &&
+               item.evaluate(
+                   moved,
+                   wide
+               ).mesh == valid.mesh;
+    });
+
+    // =========================================================
+    // MODEL IMPORT AND REPLACEMENT
+    // =========================================================
+
+    runner.run("Discarding an import candidate preserves the active selection", [&]()
+    {
+        auto group = initial;
+
+        group.select(a);
+
+        const auto& item = group.items().at(a);
+
+        const auto original = item.evaluate(object, scene);
+
+        {
+            const ObjectState candidate(part, box);
+
+            if (item.evaluate(candidate, scene).ready())
+            {
+                return false;
+            }
+        }
+
+        return group.selected() == a &&
+               item.evaluate(
+                   object,
+                   scene
+               ).mesh == original.mesh;
+    });
+
+    runner.run("Replacement invalidates old bindings without deleting them", [&]()
+    {
+        auto group = initial;
+
+        group.select(a);
+
+        const ObjectState replacement(part, box);
+
+        group.modelReplaced();
+
+        const auto stale = group.items().at(a).evaluate(
+            replacement,
+            scene
+        );
+
+        return !group.selected() &&
+               group.items().size() == 2 &&
+               stale.placement.status ==
+                   BaseStatus::StaleAnchor &&
+               !stale.mesh &&
+               !group.edit(
+                   a,
+                   ProjectedBase{},
+                   p,
+                   replacement,
+                   scene
+               ) &&
+               group.erase(a);
+    });
+
+    // =========================================================
+    // CAPACITY VALIDATION
+    // =========================================================
+
+    runner.run("An oversized profile cannot be committed", [&]()
+    {
+        auto profile = p;
+
+        profile.segments =
+            (std::numeric_limits<std::size_t>::max)();
+
+        const Support draft(
+            first.anchor(),
+            ProjectedBase{},
+            profile
+        );
+
+        auto group = initial;
+
+        return draft.evaluate(
+                   object,
+                   scene
+               ).status == BodyStatus::CapacityExceeded &&
+               !group.insert(draft, object, scene) &&
+               group.items().size() == 2;
+    });
+
+    return runner.finish();
+}

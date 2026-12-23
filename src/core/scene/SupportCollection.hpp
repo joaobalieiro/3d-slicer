@@ -1,0 +1,269 @@
+#pragma once
+
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <optional>
+
+#include "SupportBody.hpp"
+
+namespace slicer::scene
+{
+    /**
+     * @brief Stable within one collection.
+     *        Removed IDs are never reused.
+     */
+    using SupportId = std::uint64_t;
+
+    /**
+     * @brief Body generation result, separate from
+     *        placement and collision checks.
+     */
+    enum class BodyStatus
+    {
+        NotBuilt,
+        Ready,
+        InvalidProfile,
+        OutsideVolume,
+        Degenerate,
+        NumericOverflow,
+        CapacityExceeded
+    };
+
+    /**
+     * @brief Snapshot for one pose and print volume,
+     *        in world millimeters.
+     */
+    struct SupportResult
+    {
+        BaseEvaluation placement;
+
+        BodyStatus status;
+
+        std::shared_ptr<const geometry::Mesh> mesh{};
+
+        /**
+         * @return True when geometry is available
+         *         for this evaluation.
+         */
+        [[nodiscard]] bool ready() const noexcept
+        {
+            return placement.ready() &&
+                   status == BodyStatus::Ready &&
+                   mesh;
+        }
+    };
+
+    /**
+     * @brief One support definition with a disposable,
+     *        single-thread cache.
+     *
+     * A draft may be evaluated before insertion
+     * without changing the scene.
+     *
+     * Copies share immutable geometry.
+     * No imported mesh is retained.
+     */
+    class Support final
+    {
+    public:
+        /**
+         * @param anchor Original face binding.
+         * @param base Projected or fixed bed position in mm.
+         * @param profile Radii and heights in mm
+         *        and radial resolution.
+         */
+        Support(
+            SupportAnchor anchor,
+            SupportBase base,
+            SupportProfile profile)
+            : m_anchor(anchor),
+              m_base(base),
+              m_profile(profile)
+        {
+        }
+
+        /**
+         * @return Original binding, unchanged by parameter edits.
+         */
+        [[nodiscard]]
+        const SupportAnchor& anchor() const noexcept
+        {
+            return m_anchor;
+        }
+
+        /**
+         * @return Base policy and optional fixed coordinates in mm.
+         */
+        [[nodiscard]]
+        const SupportBase& base() const noexcept
+        {
+            return m_base;
+        }
+
+        /**
+         * @return Current section dimensions and resolution.
+         */
+        [[nodiscard]]
+        const SupportProfile& profile() const noexcept
+        {
+            return m_profile;
+        }
+
+        /**
+         * @brief Checks placement and resolves geometry on demand.
+         *
+         * @param object Current owner or pose preview.
+         * @param scene Session containing the current print limits.
+         *
+         * @return Current result, with no mesh on failure.
+         *
+         * @throws std::bad_alloc If geometry allocation fails.
+         *
+         * O(1) on a cache hit.
+         * O(N) time and storage on rebuild.
+         *
+         * Collision checks are outside this operation.
+         */
+        [[nodiscard]] SupportResult evaluate(
+            const ObjectState& object,
+            const SceneState& scene
+        ) const;
+
+        /**
+         * @brief Releases cached geometry while preserving
+         *        the support definition.
+         */
+        void releaseMesh() noexcept
+        {
+            m_cache.reset();
+        }
+
+    private:
+        struct Cache
+        {
+            SupportAxis axis;
+
+            geometry::AABB bounds;
+
+            std::shared_ptr<const geometry::Mesh> mesh;
+        };
+
+        SupportAnchor m_anchor;
+
+        SupportBase m_base;
+
+        SupportProfile m_profile;
+
+        mutable std::optional<Cache> m_cache;
+    };
+
+    /**
+     * @brief Session supports keyed independently of display order.
+     *
+     * Insert and edit validate before committing.
+     * Erase and selection take O(log S) time for S supports.
+     *
+     * No pose history is modified.
+     */
+    class SupportCollection final
+    {
+    public:
+        /**
+         * @return Read-only definitions in ID order.
+         *         Erase invalidates the removed entry.
+         */
+        [[nodiscard]]
+        const auto& items() const noexcept
+        {
+            return m_items;
+        }
+
+        /**
+         * @return Selected ID or std::nullopt.
+         */
+        [[nodiscard]]
+        std::optional<SupportId> selected() const noexcept
+        {
+            return m_selected;
+        }
+
+        /**
+         * @param id Existing support ID or std::nullopt
+         *        to clear selection.
+         *
+         * @return False for an unknown ID.
+         */
+        bool select(std::optional<SupportId> id);
+
+        /**
+         * @brief Validates a draft against the current object and scene.
+         *
+         * @param draft Proposed support definition.
+         * @param object Current owner.
+         * @param scene Current print limits.
+         *
+         * @return New ID or std::nullopt for an invalid draft.
+         *
+         * @throws std::overflow_error If ID values are exhausted.
+         * @throws std::bad_alloc If allocation fails.
+         *
+         * Time O(N + log S), with N radial segments.
+         */
+        [[nodiscard]] std::optional<SupportId> insert(
+            Support draft,
+            const ObjectState& object,
+            const SceneState& scene
+        );
+
+        /**
+         * @brief Replaces only the base and profile,
+         *        retaining the anchor and ID.
+         *
+         * @param id Existing support identifier.
+         * @param base Proposed base policy.
+         * @param profile Proposed dimensions and resolution.
+         * @param object Current owner.
+         * @param scene Current print limits.
+         *
+         * @return False for a missing ID or invalid edit.
+         *         No change on failure.
+         *
+         * @throws std::bad_alloc If allocation fails.
+         *
+         * Time O(N + log S).
+         */
+        bool edit(
+            SupportId id,
+            SupportBase base,
+            SupportProfile profile,
+            const ObjectState& object,
+            const SceneState& scene
+        );
+
+        /**
+         * @param id Support identifier.
+         * @return True if the support existed and was removed.
+         */
+        bool erase(SupportId id);
+
+        /**
+         * @brief Drops selection and caches after successful
+         *        model replacement.
+         *
+         * Old bindings remain inspectable and resolve as stale
+         * on the new object.
+         *
+         * Time O(S).
+         * Never call on a failed or cancelled import.
+         */
+        void modelReplaced() noexcept;
+
+    private:
+        std::map<SupportId, Support> m_items;
+
+        std::optional<SupportId> m_selected;
+
+        SupportId m_lastId = 0;
+    };
+}

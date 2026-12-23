@@ -1061,6 +1061,10 @@ void Viewport::replaceModel(
 
     m_model = std::move(candidate->model);
 
+    // Invalidate geometry associated with the previous
+    // object only after successful model replacement.
+    m_supports.modelReplaced();
+
     // Start a new transformation timeline only after
     // successful replacement of the imported model.
     //

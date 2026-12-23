@@ -175,6 +175,20 @@ add_test(
     COMMAND support_body_tests
 )
 
+add_executable(support_collection_tests
+    ImportTestSupport.hpp
+    test_support_collection.cpp
+)
+
+target_link_libraries(support_collection_tests PRIVATE
+    slicer_core
+)
+
+add_test(
+    NAME support_collection_tests
+    COMMAND support_collection_tests
+)
+
 add_executable(picking_tests
     test_picking.cpp
 )

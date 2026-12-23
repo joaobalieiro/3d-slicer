@@ -16,6 +16,7 @@
 #include "scene/Placement.hpp"
 #include "scene/PoseHistory.hpp"
 #include "scene/SceneState.hpp"
+#include "scene/SupportCollection.hpp"
 #include "TransformGizmo.hpp"
 
 class Renderer;
@@ -624,6 +625,10 @@ private:
     // Session settings remain independent of imported model
     // ownership, pose history and graphical resources.
     slicer::scene::SceneState m_scene;
+
+    // Persistent manual support definitions.
+    // CPU geometry remains independent of the OpenGL context.
+    slicer::scene::SupportCollection m_supports;
 
     // The original indexed mesh remains available
     // independently of the OpenGL context lifecycle.
