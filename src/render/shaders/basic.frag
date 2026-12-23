@@ -5,6 +5,7 @@ flat in vec3 vViewNormal;
 // Selection changes the material color without
 // rebuilding the original vertex attributes.
 uniform bool uSelected;
+uniform bool uSupport;
 
 out vec4 fragColor;
 
@@ -15,6 +16,14 @@ void main()
 
     vec3 baseColor =
         uSelected ? selectedColor : defaultColor;
+
+    // Manual supports use an independent orange material.
+    if (uSupport)
+    {
+        baseColor = uSelected
+            ? vec3(1.0, 0.55, 0.12)
+            : vec3(1.0, 0.32, 0.035);
+    }
 
     // Camera-space light above and to the right of the viewer.
     const vec3 lightDirection = vec3(0.4, 0.6, 1.0);

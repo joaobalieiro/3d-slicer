@@ -8,6 +8,10 @@
 #include "GpuMatrix.hpp"
 #include "camera/OrbitCamera.hpp"
 #include "scene/ObjectState.hpp"
+#include "scene/SupportCollection.hpp"
+
+#include <memory>
+#include <vector>
 
 namespace slicer::render
 {
@@ -32,8 +36,101 @@ namespace slicer::render
     {
         math::Matrix4 view;
         math::Matrix4 projection;
+
         std::optional<MeshUniforms> mesh;
+
+        MeshUniforms world; ///< Meshes already expressed in world mm.
     };
+
+    /**
+     * @brief Visible geometry and shared clipping bounds
+     *        in world millimeters.
+     */
+    struct SupportFrame
+    {
+        struct Draw
+        {
+            std::shared_ptr<const geometry::Mesh> mesh;
+            bool selected;
+        };
+
+        geometry::AABB bounds;
+
+        std::vector<Draw> draws;
+    };
+
+    /**
+     * @brief Collects valid supports and an optional
+     *        uncommitted preview.
+     *
+     * @param references Initial world bounds in mm.
+     * @param object Current owner, or nullptr for an empty scene.
+     * @param scene Current print limits.
+     * @param supports Stored definitions.
+     * @param preview Temporary definition, or std::nullopt.
+     *
+     * @return Draws and bounds for the shared camera projection.
+     *
+     * @throws std::bad_alloc On allocation failure.
+     *
+     * O(S) with cached geometry plus the cost
+     * of rebuilding changed meshes.
+     */
+    [[nodiscard]] inline SupportFrame prepareSupportFrame(
+        geometry::AABB references,
+        const scene::ObjectState* object,
+        const scene::SceneState& scene,
+        const scene::SupportCollection& supports,
+        const std::optional<scene::Support>& preview)
+    {
+        SupportFrame frame{references, {}};
+
+        if (!object)
+        {
+            return frame;
+        }
+
+        const auto append = [&](
+            const scene::Support& item,
+            bool selected)
+        {
+            const auto result = item.evaluate(
+                *object,
+                scene
+            );
+
+            if (result.ready())
+            {
+                frame.bounds.include(
+                    result.bounds.minimum
+                );
+
+                frame.bounds.include(
+                    result.bounds.maximum
+                );
+
+                frame.draws.push_back({
+                    result.mesh,
+                    selected
+                });
+            }
+        };
+
+        for (const auto& [id, item] : supports.items())
+        {
+            append(
+                item,
+                supports.selected() == id
+            );
+        }
+
+        if (preview)
+        {
+            append(*preview, false);
+        }
+
+        return frame;
+    }
 
     /**
      * @brief Prepares a frame without accessing OpenGL resources.
@@ -102,13 +199,24 @@ namespace slicer::render
             planes.farPlane
         );
 
-        // Validate the reference renderer even in an empty scene.
-        (void)toGpuMatrix(
+        // Support vertices already include the object pose.
+        result.world.mvp = toGpuMatrix(
             math::multiply(
                 result.projection,
                 result.view
             )
         );
+
+        const auto view = toGpuMatrix(result.view);
+
+        for (std::size_t col = 0; col < 3; ++col)
+        {
+            for (std::size_t row = 0; row < 3; ++row)
+            {
+                result.world.normal[3 * col + row] =
+                    view[4 * col + row];
+            }
+        }
 
         if (!object)
         {

@@ -5,6 +5,10 @@
 #include <QOpenGLVertexArrayObject>
 #include <QOpenGLFunctions_3_3_Core>
 
+#include <map>
+#include <memory>
+#include <utility>
+
 #include "RenderMesh.hpp"
 #include "SceneMatrices.hpp"
 
@@ -59,13 +63,19 @@ public:
      * @pre The corresponding OpenGL context must be current.
      * @pre Uniforms must contain valid GPU coefficients.
      *
-     * CPU-side uniform preparation and submission require
-     * O(1) time independently of the mesh vertex count.
+     * @param support Optional immutable support mesh in world mm.
+     *
+     * Draw the model first to discard expired buffers.
+     * New support uploads cost O(F).
+     * Cached support lookup costs O(log S).
+     *
+     * @throws std::exception If conversion or allocation fails.
      */
     void renderMesh(
         QOpenGLFunctions_3_3_Core& gl,
         const slicer::render::MeshUniforms& uniforms,
-        bool selected
+        bool selected,
+        const std::shared_ptr<const slicer::geometry::Mesh>& support = {}
     );
 
 private:
@@ -76,27 +86,40 @@ private:
     bool initializeShaders();
 
     /**
-     * @brief Uploads expanded mesh attributes to the GPU.
+     * @brief GPU resources belonging to one immutable mesh.
      *
-     * Configures interleaved positions and face normals.
-     *
-     * @param gl Initialized OpenGL functions.
-     * @param data Validated CPU attributes ready for immediate upload.
-     *
-     * @return True if the buffer and VAO are valid.
+     * The shader program remains shared by all meshes.
      */
-    bool initializeBuffers(
-        QOpenGLFunctions_3_3_Core& gl,
-        const slicer::render::RenderMesh& data
-    );
+    struct Buffers
+    {
+        bool initializeBuffers(
+            QOpenGLFunctions_3_3_Core& gl,
+            const slicer::render::RenderMesh& data
+        );
+
+        QOpenGLVertexArrayObject m_vao;
+
+        QOpenGLBuffer m_vbo{
+            QOpenGLBuffer::VertexBuffer
+        };
+
+        GLsizei m_vertexCount = 0;
+
+        bool logUpload = false;
+    };
+
+    using Key =
+        std::weak_ptr<const slicer::geometry::Mesh>;
 
     QOpenGLShaderProgram m_shaderProgram;
 
-    QOpenGLVertexArrayObject m_vao;
+    Buffers m_model;
 
-    QOpenGLBuffer m_vbo{QOpenGLBuffer::VertexBuffer};
-
-    GLsizei m_vertexCount = 0;
+    std::map<
+        Key,
+        std::unique_ptr<Buffers>,
+        std::owner_less<>
+    > m_supportBuffers;
 
     GLint m_normalLocation = -1;
     GLint m_mvpLocation = -1;

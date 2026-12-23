@@ -701,6 +701,143 @@ int main()
             "View normals use reciprocal local scales",
             validNormal
         );
+
+        // =====================================================
+        // WORLD-SPACE SUPPORT MATRICES
+        // =====================================================
+
+        record(
+            "World vertices bypass the object pose",
+            frame.world.mvp == toGpuMatrix(
+                slicer::math::multiply(
+                    frame.projection,
+                    frame.view
+                )
+            ) &&
+            frame.world.mvp != frame.mesh->mvp
+        );
+
+        const auto view = toGpuMatrix(frame.view);
+
+        bool rigid = true;
+
+        for (std::size_t j = 0; j < 9; ++j)
+        {
+            rigid = rigid &&
+                frame.world.normal[j] ==
+                    view[4 * (j / 3) + j % 3];
+        }
+
+        record(
+            "World normals use only the camera rotation",
+            rigid
+        );
+    }
+
+    // =========================================================
+    // SUPPORT FRAME INTEGRATION
+    // =========================================================
+
+    {
+        using namespace slicer::scene;
+
+        slicer::geometry::Mesh part;
+
+        part.addVertex({0, 0, 12});
+        part.addVertex({16, 0, 12});
+        part.addVertex({0, 16, 12});
+
+        part.addFace(0, 1, 2);
+
+        ObjectState owner(
+            part,
+            slicer::geometry::boundingBox(part).value()
+        );
+
+        SceneState scene;
+
+        scene.applyPrintVolume({64, 64, 40});
+
+        SupportCollection group;
+
+        const auto anchor = SupportAnchor::pick(
+            owner,
+            {{4, 6, 20}, {0, 0, -1}, 30}
+        ).value();
+
+        const SupportProfile p{
+            2, 1, 0.5,
+            1, 2, 2, 1,
+            8
+        };
+
+        std::optional<Support> preview{
+            Support(
+                anchor,
+                ProjectedBase{},
+                p
+            )
+        };
+
+        const auto collect = [&]
+        {
+            return slicer::render::prepareSupportFrame(
+                {},
+                &owner,
+                scene,
+                group,
+                preview
+            );
+        };
+
+        const auto first = collect();
+
+        record(
+            "Preview is visible without insertion",
+            first.draws.size() == 1 &&
+            group.items().empty()
+        );
+
+        const auto id = group.insert(
+            Support(
+                anchor,
+                FixedBase{-10, 0},
+                p
+            ),
+            owner,
+            scene
+        ).value();
+
+        group.select(id);
+
+        const auto both = collect();
+
+        record(
+            "Bounds include the full fixed foot",
+            both.draws.size() == 2 &&
+            both.draws.front().selected &&
+            both.bounds.minimum.x <= -12.0
+        );
+
+        preview.reset();
+
+        const auto last = collect();
+
+        record(
+            "Cancel keeps the committed mesh",
+            last.draws.size() == 1 &&
+            both.draws.size() == 2 &&
+            last.draws.front().mesh ==
+                both.draws.front().mesh
+        );
+
+        scene.clearPrintVolume();
+
+        record(
+            "Invalid supports do not submit stale geometry",
+            collect().draws.empty() &&
+            group.items().size() == 1
+        );
     }
 
     // =========================================================

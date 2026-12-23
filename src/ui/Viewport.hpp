@@ -442,22 +442,19 @@ private:
     void handleCameraPress(QMouseEvent* event);
 
     /**
-     * @brief Updates object selection from viewport coordinates.
+     * @brief Selects the mesh or replaces the temporary
+     *        support preview.
      *
-     * @param position Cursor position in Qt logical pixels.
+     * @param position Cursor in Qt logical pixels.
+     * @param preview True for a noncommitting support click.
      *
-     * Converts the cursor to normalized device coordinates,
-     * constructs a world-space ray and tests the original
-     * indexed geometry in local coordinates.
-     *
-     * Empty-space clicks clear the selection.
-     *
-     * Numerical failures preserve the previous selection.
-     *
-     * Time complexity: O(F).
-     * Auxiliary space complexity: O(1).
+     * A preview never initiates a drag or changes
+     * the pose history.
      */
-    void selectObjectAt(const QPointF& position);
+    void selectObjectAt(
+        const QPointF& position,
+        bool preview = false
+    );
 
     /**
      * @brief Temporary state of an object manipulation.
@@ -629,6 +626,9 @@ private:
     // Persistent manual support definitions.
     // CPU geometry remains independent of the OpenGL context.
     slicer::scene::SupportCollection m_supports;
+
+    // Temporary geometry independent of committed supports.
+    std::optional<slicer::scene::Support> m_supportPreview;
 
     // The original indexed mesh remains available
     // independently of the OpenGL context lifecycle.

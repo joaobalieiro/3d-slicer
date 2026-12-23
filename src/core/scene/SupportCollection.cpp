@@ -68,7 +68,8 @@ namespace slicer::scene
             return {
                 placement,
                 BodyStatus::Ready,
-                m_cache->mesh
+                m_cache->mesh,
+                m_cache->bounds
             };
         }
 
@@ -103,7 +104,8 @@ namespace slicer::scene
             return {
                 placement,
                 BodyStatus::Ready,
-                mesh
+                mesh,
+                bounds
             };
         }
         catch (const std::invalid_argument&)

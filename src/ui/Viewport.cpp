@@ -237,7 +237,9 @@ void Viewport::placeSelectedObject(
 // OBJECT SELECTION
 // =============================================================
 
-void Viewport::selectObjectAt(const QPointF& position)
+void Viewport::selectObjectAt(
+    const QPointF& position,
+    bool preview)
 {
     if (
         !m_model ||
@@ -284,13 +286,22 @@ void Viewport::selectObjectAt(const QPointF& position)
         const double aspectRatio =
             viewportWidth / viewportHeight;
 
-        // Reuse the rendering projection, including adaptive
-        // clipping for the object and spatial references.
+        // Picking and rendering must share the same
+        // clipping interval.
+        const auto supportFrame =
+            slicer::render::prepareSupportFrame(
+                *m_referenceBounds,
+                m_object.get(),
+                m_scene,
+                m_supports,
+                m_supportPreview
+            );
+
         const auto matrices =
             slicer::render::prepareSceneMatrices(
                 m_camera,
                 aspectRatio,
-                *m_referenceBounds,
+                supportFrame.bounds,
                 m_object.get()
             );
 
@@ -301,6 +312,68 @@ void Viewport::selectObjectAt(const QPointF& position)
                 matrices.view,
                 matrices.projection
             );
+
+        // =====================================================
+        // TEMPORARY SUPPORT PREVIEW
+        // =====================================================
+
+        if (preview)
+        {
+            using namespace slicer::scene;
+
+            m_supportPreview.reset();
+
+            update();
+
+            const auto anchor = SupportAnchor::pick(
+                *m_object,
+                ray
+            );
+
+            if (anchor)
+            {
+                // Visual test dimensions in mm,
+                // independent of printer presets.
+                const SupportProfile profile{
+                    1.8,
+                    0.55,
+                    0.25,
+                    0.35,
+                    0.65,
+                    0.75,
+                    0.25,
+                    24
+                };
+
+                Support draft(
+                    *anchor,
+                    ProjectedBase{},
+                    profile
+                );
+
+                const auto result = draft.evaluate(
+                    *m_object,
+                    m_scene
+                );
+
+                if (result.ready())
+                {
+                    m_supportPreview = std::move(draft);
+                }
+                else
+                {
+                    qWarning()
+                        << "Support preview rejected. "
+                        << "Check the plate and height.";
+                }
+            }
+
+            return;
+        }
+
+        // =====================================================
+        // REGULAR OBJECT SELECTION
+        // =====================================================
 
         const auto hit =
             slicer::geometry::pickFace(
@@ -883,6 +956,20 @@ void Viewport::mousePressEvent(QMouseEvent* event)
     {
         setFocus(Qt::MouseFocusReason);
 
+        // Shift-click requests a temporary support preview
+        // without starting a transformation gesture.
+        if (event->modifiers() == Qt::ShiftModifier)
+        {
+            selectObjectAt(
+                event->position(),
+                true
+            );
+
+            event->accept();
+
+            return;
+        }
+
         // Graphical manipulators take priority over
         // the underlying mesh geometry.
         //
@@ -1064,6 +1151,8 @@ void Viewport::replaceModel(
     // Invalidate geometry associated with the previous
     // object only after successful model replacement.
     m_supports.modelReplaced();
+
+    m_supportPreview.reset();
 
     // Start a new transformation timeline only after
     // successful replacement of the imported model.
@@ -1378,13 +1467,22 @@ void Viewport::paintGL()
             static_cast<double>(width()) /
             static_cast<double>(height());
 
-        // Prepare the camera and object transformations
-        // using a shared perspective clipping interval.
+        // Include support geometry in the shared clipping
+        // interval without changing automatic camera framing.
+        const auto supportFrame =
+            slicer::render::prepareSupportFrame(
+                *m_referenceBounds,
+                m_object.get(),
+                m_scene,
+                m_supports,
+                m_supportPreview
+            );
+
         const auto matrices =
             slicer::render::prepareSceneMatrices(
                 m_camera,
                 aspectRatio,
-                *m_referenceBounds,
+                supportFrame.bounds,
                 m_object.get()
             );
 
@@ -1440,6 +1538,31 @@ void Viewport::paintGL()
                 *matrices.mesh,
                 m_objectSelected
             );
+
+            // ================================================
+            // MANUAL SUPPORTS AND TEMPORARY PREVIEW
+            // ================================================
+
+            for (const auto& draw : supportFrame.draws)
+            {
+                try
+                {
+                    m_renderer->renderMesh(
+                        *m_gl,
+                        matrices.world,
+                        draw.selected,
+                        draw.mesh
+                    );
+                }
+                catch (const std::exception& error)
+                {
+                    // A failed support upload must preserve
+                    // the remaining visible scene.
+                    qWarning()
+                        << "Support upload failed:"
+                        << error.what();
+                }
+            }
         }
 
         // The positive Z axis is a three-dimensional reference.
@@ -2148,6 +2271,20 @@ void Viewport::keyPressEvent(
     QKeyEvent* event
 )
 {
+    // Cancel the temporary support without modifying
+    // the collection or object transformation history.
+    if (event->key() == Qt::Key_Escape &&
+        m_supportPreview)
+    {
+        m_supportPreview.reset();
+
+        update();
+
+        event->accept();
+
+        return;
+    }
+
     // History commands take priority over ordinary object
     // manipulation and camera keyboard controls.
     if (handleHistoryKey(*event))

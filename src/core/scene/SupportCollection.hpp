@@ -42,6 +42,8 @@ namespace slicer::scene
 
         std::shared_ptr<const geometry::Mesh> mesh{};
 
+        geometry::AABB bounds{}; ///< World bounds in mm when ready().
+
         /**
          * @return True when geometry is available
          *         for this evaluation.
