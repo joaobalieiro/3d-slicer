@@ -819,7 +819,26 @@ int main()
 
         group.select(id);
 
+        record(
+            "A new preview cannot share an existing contact",
+            collect().draws.size() == 1 &&
+            group.items().size() == 1
+        );
+
+        const auto originalPreview = preview;
+
+        preview.emplace(
+            SupportAnchor::pick(
+                owner,
+                {{6, -4, 0}, {0, 0, 1}, 30}
+            ).value(),
+            ProjectedBase{},
+            p
+        );
+
         const auto both = collect();
+
+        preview = originalPreview;
 
         record(
             "Bounds include the full fixed foot",

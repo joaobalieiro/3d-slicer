@@ -21,7 +21,7 @@ int main()
     part.addVertex({16, 0, 12});
     part.addVertex({0, 16, 12});
 
-    part.addFace(0, 1, 2);
+    part.addFace(0, 2, 1);
 
     const auto box = geometry::boundingBox(part).value();
 
@@ -35,7 +35,7 @@ int main()
     {
         return SupportAnchor::pick(
             object,
-            {{x, y, 20}, {0, 0, -1}, 30}
+            {{x, y, 0}, {0, 0, 1}, 30}
         ).value();
     };
 
@@ -586,8 +586,21 @@ int main()
         "Reject an approach through the back of the contact",
         [&]()
         {
-            return first.approach(object, scene) ==
-                   Approach::WrongSide;
+            auto inverted = object;
+
+            auto pose = inverted.transform().pose();
+
+            pose.rotation = math::Quaternion(0, 1, 0, 0);
+
+            inverted.setPose(pose);
+
+            return first.approach(inverted, scene) ==
+                       Approach::WrongSide &&
+                   !SupportCollection{}.insert(
+                       first,
+                       inverted,
+                       scene
+                   );
         }
     );
 
@@ -650,6 +663,245 @@ int main()
                        Approach::Invalid &&
                    first.approach(object, SceneState{}) ==
                        Approach::Invalid;
+        }
+    );
+
+    // =========================================================
+    // VOLUMETRIC MODEL COLLISIONS
+    // =========================================================
+
+    // A small triangle offset from the vertical axis at (4, 4).
+    const auto probe = [&](double x, double y, double z)
+    {
+        auto mesh = part;
+
+        const auto i = mesh.addVertex({
+            4 + x,
+            4 + y,
+            z
+        });
+
+        const auto j = mesh.addVertex({
+            4 + x + 0.04,
+            4 + y,
+            z
+        });
+
+        const auto k = mesh.addVertex({
+            4 + x,
+            4 + y + 0.04,
+            z
+        });
+
+        mesh.addFace(i, j, k);
+
+        const ObjectState owner(
+            mesh,
+            geometry::boundingBox(mesh).value()
+        );
+
+        const auto target = SupportAnchor::pick(
+            owner,
+            {{4, 4, 0}, {0, 0, 1}, 20}
+        ).value();
+
+        const Support draft(
+            target,
+            ProjectedBase{},
+            p
+        );
+
+        // Every obstacle in this test must leave
+        // the centerline unobstructed.
+        return draft.approach(owner, scene) == Approach::Clear
+            ? draft.clearance(owner, scene)
+            : Approach::Invalid;
+    };
+
+    runner.run(
+        "Foot and lower taper block off-axis faces",
+        [&]
+        {
+            return probe(1.8, 0, 0.5) == Approach::ModelHit &&
+                   probe(1.3, 0, 2) == Approach::ModelHit;
+        }
+    );
+
+    runner.run(
+        "Shaft detects containment and lateral tangency",
+        [&]
+        {
+            return probe(0.8, 0, 6) == Approach::ModelHit &&
+                   probe(1, 0, 6) == Approach::ModelHit;
+        }
+    );
+
+    runner.run(
+        "Upper taper and tip reject unintended contact",
+        [&]
+        {
+            return probe(0.65, 0, 10) == Approach::ModelHit &&
+                   probe(0.2, 0, 11.85) == Approach::ModelHit;
+        }
+    );
+
+    runner.run(
+        "A bounding box alone cannot reject a support",
+        [&]
+        {
+            return probe(0.85, 0.85, 6) == Approach::Clear &&
+                   probe(1.1, 0, 6) == Approach::Clear;
+        }
+    );
+
+    // =========================================================
+    // SUPPORT-TO-SUPPORT COLLISIONS
+    // =========================================================
+
+    runner.run(
+        "Overlapping feet reject a new ID and preserve selection",
+        [&]
+        {
+            auto group = initial;
+
+            group.select(a);
+
+            const Support nearby(
+                pick(5, 6),
+                ProjectedBase{},
+                p
+            );
+
+            return group.check(
+                       nearby,
+                       object,
+                       scene
+                   ) == Approach::PeerHit &&
+                   !group.insert(nearby, object, scene) &&
+                   group.selected() == a &&
+                   group.items().size() == 2;
+        }
+    );
+
+    runner.run(
+        "Crossed shafts reject an edit even with separate feet",
+        [&]
+        {
+            auto group = initial;
+
+            const Support crossing(
+                first.anchor(),
+                FixedBase{14, -1},
+                p
+            );
+
+            return group.check(
+                       crossing,
+                       object,
+                       scene,
+                       a
+                   ) == Approach::PeerHit &&
+                   !group.edit(
+                       a,
+                       crossing.base(),
+                       p,
+                       object,
+                       scene
+                   ) &&
+                   std::holds_alternative<ProjectedBase>(
+                       group.items().at(a).base()
+                   );
+        }
+    );
+
+    runner.run(
+        "Both conflicts recover after movement or removal",
+        [&]
+        {
+            auto group = initial;
+
+            auto moved = object;
+
+            auto pose = moved.transform().pose();
+
+            pose.translation = {5, -3, 0};
+
+            moved.setPose(pose);
+
+            return group.status(a, moved, scene) ==
+                       Approach::PeerHit &&
+                   group.status(b, moved, scene) ==
+                       Approach::PeerHit &&
+                   group.status(a, object, scene) ==
+                       Approach::Clear &&
+                   group.status(a, moved, scene) ==
+                       Approach::PeerHit &&
+                   group.erase(b) &&
+                   group.status(a, moved, scene) ==
+                       Approach::Clear;
+        }
+    );
+
+    runner.run(
+        "Inclined anchor permits local tip contact",
+        [&]
+        {
+            auto tilted = object;
+
+            auto pose = tilted.transform().pose();
+
+            pose.rotation = math::Quaternion::fromAxisAngle(
+                {1, 0, 0},
+                0.4
+            );
+
+            tilted.setPose(pose);
+
+            return first.clearance(tilted, scene) ==
+                   Approach::Clear;
+        }
+    );
+
+    runner.run(
+        "Overlapping support boxes can still be clear",
+        [&]
+        {
+            SupportCollection group;
+
+            const Support diagonal(
+                pick(7, 3),
+                ProjectedBase{},
+                p
+            );
+
+            return group.insert(first, object, scene) &&
+                   group.insert(diagonal, object, scene);
+        }
+    );
+
+    runner.run(
+        "Cached checks follow volume changes and edits",
+        [&]
+        {
+            auto group = initial;
+
+            auto small = scene;
+
+            small.applyPrintVolume({21, 32, 20});
+
+            return group.status(b, object, scene) ==
+                       Approach::Clear &&
+                   group.status(b, object, small) ==
+                       Approach::Invalid &&
+                   group.edit(
+                       b,
+                       FixedBase{7, 2},
+                       p,
+                       object,
+                       small
+                   ) &&
+                   group.status(b, object, small) ==
+                       Approach::Clear;
         }
     );
 

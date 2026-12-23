@@ -74,8 +74,8 @@ namespace slicer::render
      *
      * @throws std::bad_alloc On allocation failure.
      *
-     * O(S) with cached geometry and paths. A changed pose
-     * can require O(S * F) tracing plus mesh reconstruction.
+     * O(S log S) for cached items. New poses and drafts
+     * require the collision checks documented in SupportCollection.
      */
     [[nodiscard]] inline SupportFrame prepareSupportFrame(
         geometry::AABB references,
@@ -101,9 +101,7 @@ namespace slicer::render
                 scene
             );
 
-            if (result.ready() &&
-                item.approach(*object, scene) ==
-                    scene::Support::Approach::Clear)
+            if (result.ready())
             {
                 frame.bounds.include(
                     result.bounds.minimum
@@ -120,15 +118,31 @@ namespace slicer::render
             }
         };
 
+        using Path = scene::Support::Approach;
+
+        const bool showPreview =
+            preview &&
+            supports.check(
+                *preview,
+                *object,
+                scene,
+                replacing
+            ) == Path::Clear;
+
         for (const auto& [id, item] : supports.items())
         {
-            if (!preview || replacing != id)
+            if ((!showPreview || replacing != id) &&
+                supports.status(
+                    id,
+                    *object,
+                    scene
+                ) == Path::Clear)
             {
                 append(item, supports.selected() == id);
             }
         }
 
-        if (preview)
+        if (showPreview)
         {
             append(*preview, false);
         }

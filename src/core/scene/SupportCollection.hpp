@@ -132,8 +132,39 @@ namespace slicer::scene
             const SceneState& scene
         ) const;
 
-        /** @brief Preliminary centerline test, not a solid collision test. */
-        enum class Approach { Clear, Invalid, WrongSide, Blocked };
+        /** @brief First failed check for the current support. */
+        enum class Approach
+        {
+            Clear,
+            Invalid,
+            WrongSide,
+            Blocked,
+            ModelHit,
+            PeerHit
+        };
+
+        /**
+         * @brief Tests the body against its owner
+         *        in world millimeters.
+         *
+         * @param object Current owner and validated pose.
+         * @param scene Active print limits.
+         *
+         * @return Clear only for valid placement,
+         *         axis and tip contact.
+         *
+         * @throws std::bad_alloc On allocation failure.
+         *
+         * O(F*N*N) worst case for F faces and N sides.
+         * O(N) auxiliary space.
+         *
+         * Cached per pose. Requires consistent
+         * outward face winding.
+         */
+        [[nodiscard]] Approach clearance(
+            const ObjectState& object,
+            const SceneState& scene
+        ) const;
 
         /**
          * @brief Checks the current approach for a draft or saved support.
@@ -161,6 +192,8 @@ namespace slicer::scene
         {
             math::Matrix4 model;
             Approach path;
+
+            std::optional<Approach> solid{};
         };
 
         mutable std::optional<TraceCache> m_trace;
@@ -226,6 +259,49 @@ namespace slicer::scene
         bool select(std::optional<SupportId> id);
 
         /**
+         * @brief Checks a draft against its owner
+         *        and usable peers.
+         *
+         * @param draft Proposed support.
+         * @param object Current owner.
+         * @param scene Current print limits.
+         * @param ignore Original ID during editing,
+         *        otherwise no exclusion.
+         *
+         * @return First failure or Clear.
+         *         Touching another support is rejected.
+         *
+         * @throws std::bad_alloc On allocation failure.
+         *
+         * Scans S peers. Each overlapping pair costs
+         * O(M*N*N) worst case for N draft sides and
+         * M peer sides, plus uncached owner checks.
+         */
+        [[nodiscard]] Support::Approach check(
+            const Support& draft,
+            const ObjectState& object,
+            const SceneState& scene,
+            std::optional<SupportId> ignore = std::nullopt
+        ) const;
+
+        /**
+         * @brief Checks a saved support.
+         *
+         * @param id Stable support identifier.
+         * @param object Current owner.
+         * @param scene Current print limits.
+         *
+         * @return Current collision and placement status.
+         *
+         * O(log S) on a cache hit.
+         */
+        [[nodiscard]] Support::Approach status(
+            SupportId id,
+            const ObjectState& object,
+            const SceneState& scene
+        ) const;
+
+        /**
          * @brief Validates a draft against the current object and scene.
          *
          * @param draft Proposed support definition.
@@ -237,7 +313,7 @@ namespace slicer::scene
          * @throws std::overflow_error If ID values are exhausted.
          * @throws std::bad_alloc If allocation fails.
          *
-         * Time O(N + log S), with N radial segments.
+         * Cost of check() plus O(log S) insertion.
          */
         [[nodiscard]] std::optional<SupportId> insert(
             Support draft,
@@ -260,7 +336,7 @@ namespace slicer::scene
          *
          * @throws std::bad_alloc If allocation fails.
          *
-         * Time O(N + log S).
+         * Cost of check() plus O(log S) lookup.
          */
         bool edit(
             SupportId id,
@@ -294,5 +370,15 @@ namespace slicer::scene
         std::optional<SupportId> m_selected;
 
         SupportId m_lastId = 0;
+
+        // Collision results depend on object identity,
+        // pose, print limits and collection contents.
+        mutable std::shared_ptr<const ObjectState::Identity> m_owner;
+
+        mutable math::Matrix4 m_model;
+
+        mutable math::Vector3 m_size{};
+
+        mutable std::map<SupportId, Support::Approach> m_status;
     };
 }

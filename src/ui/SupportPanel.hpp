@@ -445,21 +445,17 @@ private:
         int row = 1;
         int hidden = 0;
 
-        for (const auto& [id, item] : v.m_supports.items())
+        for (const auto& entry : v.m_supports.items())
         {
-            auto path = Approach::Invalid;
+            const auto id = entry.first;
 
-            if (v.m_object &&
-                item.evaluate(
+            const auto path = v.m_object
+                ? v.m_supports.status(
+                    id,
                     *v.m_object,
                     v.m_scene
-                ).ready())
-            {
-                path = item.approach(
-                    *v.m_object,
-                    v.m_scene
-                );
-            }
+                )
+                : Approach::Invalid;
 
             auto label = QString("Support #%1").arg(
                 static_cast<qulonglong>(id)
@@ -476,6 +472,14 @@ private:
                 else if (path == Approach::Blocked)
                 {
                     label += " - blocked";
+                }
+                else if (path == Approach::ModelHit)
+                {
+                    label += " - model collision";
+                }
+                else if (path == Approach::PeerHit)
+                {
+                    label += " - support collision";
                 }
                 else
                 {
@@ -624,7 +628,8 @@ private:
      * Checks profile dimensions, platform containment,
      * contact direction and centerline intersections.
      *
-     * Full volumetric collision detection is pending.
+     * Clips model and peer triangles against
+     * all five solid sections.
      */
     void run(bool commit)
     {
@@ -728,10 +733,26 @@ private:
                 );
             }
 
-            const auto path = draft.approach(
+            const auto path = v.m_supports.check(
+                draft,
                 owner,
-                v.m_scene
+                v.m_scene,
+                v.m_supports.selected()
             );
+
+            if (path == Support::Approach::ModelHit)
+            {
+                return discard(
+                    "Model collision. Move the base or contact."
+                );
+            }
+
+            if (path == Support::Approach::PeerHit)
+            {
+                return discard(
+                    "Support collision. Separate the supports."
+                );
+            }
 
             if (path == Support::Approach::WrongSide)
             {
@@ -756,7 +777,7 @@ private:
                 save->setEnabled(true);
 
                 message->setText(
-                    "Centerline clear. Solid collisions not checked."
+                    "No collision detected. Ready to save."
                 );
 
                 v.update();
