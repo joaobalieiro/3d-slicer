@@ -8,11 +8,11 @@
 
 | Version | What you can use |
 |---|---|
-| Development source | Phase 3 plate, manual supports, cutaway inspection and support editing |
-| [Windows v0.3.0](#download-for-windows) | Phase 2 object manipulation, placement and print-volume warnings |
+| [Windows v0.4.0](#download-for-windows) | Phase 3 configurable plate, manual supports and cutaway inspection |
+| [Windows v0.3.0](https://github.com/joaobalieiro/3d-slicer/releases/tag/v0.3.0) | Phase 2 object manipulation, placement and print-volume warnings |
 | [Windows v0.2.0](https://github.com/joaobalieiro/3d-slicer/releases/tag/v0.2.0) | Phase 1 import and visualization |
 
-[Build from source](#build-from-source-on-windows) to use the Phase 3 controls. The Windows package linked below remains the Phase 2 pre-release. This application prepares one model per session at a time. Automatic generation, layer slicing and printer export remain on the [roadmap](#development-roadmap).
+This application prepares one model per session at a time. Automatic generation, layer slicing and printer export remain on the [roadmap](#development-roadmap).
 
 ## Current features
 
@@ -48,6 +48,18 @@ The mathematical core and import modules do not depend on Qt or OpenGL. CPU-side
 See [Architecture and mathematical conventions](docs/architecture.md) for implementation details, limitations, numerical policies, and the technical audit.
 
 ## Download for Windows
+
+### v0.4.0 — Manual supports and build platform
+
+[Download the Windows x64 ZIP](https://github.com/joaobalieiro/3d-slicer/releases/download/v0.4.0/3d-slicer-v0.4.0-windows-x64.zip) · [SHA-256 file](https://github.com/joaobalieiro/3d-slicer/releases/download/v0.4.0/3d-slicer-v0.4.0-windows-x64.zip.sha256) · [Release notes](https://github.com/joaobalieiro/3d-slicer/releases/tag/v0.4.0)
+
+Extract all files together and run `slicer.exe`. Open an STL or OBJ file, apply the print limits in **Transformations** and follow the [manual support guide](#place-and-edit-a-manual-support). Support edits last for the current session.
+
+The unsigned build requires Windows x64, desktop OpenGL 3.3 Core or later and the [Microsoft Visual C++ Redistributable x64](https://aka.ms/vc14/vc_redist.x64.exe). It includes Qt 6.8.3. The [build revision](https://github.com/joaobalieiro/3d-slicer/commit/2103faf152a561b1cb1a6f22ccb892bafc7b45c6) is recorded in `BUILD.txt`. The SHA-256 below covers `3d-slicer-v0.4.0-windows-x64.zip`.
+
+```
+77cdc03391ee3430a2318f924898155671d987f9d64a4b4733f5176c63b97b70
+```
 
 ### v0.3.0 — Object manipulation
 
@@ -174,6 +186,8 @@ ctest --test-dir out/core --output-on-failure
 
 ### Continuous integration
 
+The [Phase 3 audit workflow](https://github.com/joaobalieiro/3d-slicer/actions/runs/51956757143) passed on Windows with MSVC, Linux with GCC and Linux with Clang, AddressSanitizer and UndefinedBehaviorSanitizer at `f00351f`. These jobs run without the GUI. The Windows package underwent a separate [graphical check](docs/architecture.md#phase-3-windows-package).
+
 The [Phase 3 baseline workflow](https://github.com/joaobalieiro/3d-slicer/actions/runs/51953094263) passed on Windows and Linux at `de3ae5a`. Its 912 CPU cases precede the audit changes. The [updated inventory](docs/architecture.md#11-testing-strategy) contains 923 cases in 27 executables. The [Phase 3 audit](docs/architecture.md#16-phase-3-technical-audit) distinguishes that workflow from local checks.
 
 The [v0.3.0 build revision](https://github.com/joaobalieiro/3d-slicer/actions/runs/50674650525) passed 19/19 CTest executables on Windows with MSVC, Linux with GCC and Linux with Clang, AddressSanitizer and UndefinedBehaviorSanitizer. These executables contain [742 individual cases](docs/architecture.md#11-testing-strategy). The [Phase 2 audit](docs/architecture.md#15-phase-2-technical-audit) separates automated results from manual Qt and OpenGL checks.
@@ -192,7 +206,7 @@ The [v0.3.0 build revision](https://github.com/joaobalieiro/3d-slicer/actions/ru
 - [x] Phase 0 — Project foundation
 - [x] Phase 1 — Mesh import and visualization
 - [x] Phase 2 — Single-object manipulation, placement and print-volume checks (v0.3.0)
-- [ ] Phase 3 — Manual supports and configurable plate implemented in source. Windows validation and release review remain open.
+- [x] Phase 3 — Manual supports, collision checks and configurable plate (v0.4.0)
 - [ ] Phase 4 — Geometric slicing
 - [ ] Phase 5 — Automatic support optimization and [mixed STL/OBJ scenes](docs/architecture.md#multiple-models-by-phase-5) by this milestone
 - [ ] Phase 6 — Printer-specific export

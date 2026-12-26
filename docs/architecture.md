@@ -2,7 +2,7 @@
 
 ## 1. Overview
 
-The current source adds [Phase 3 manual supports](#16-phase-3-technical-audit) to the Phase 2 implementation in [v0.3.0](../README.md#download-for-windows), built from [`663df89`](https://github.com/joaobalieiro/3d-slicer/commit/663df8944e54d7d3017a0eb2baf8ddc2f6555a53). The C++20 core keeps geometry and object state independent of Qt and OpenGL. The graphical application edits one model at a time. The [Phase 1 audit](#13-phase-1-technical-audit) records the original viewer, and the [Phase 2 audit](#15-phase-2-technical-audit) covers object manipulation.
+The current source adds [Phase 3 manual supports](#16-phase-3-technical-audit) to the Phase 2 implementation in [v0.3.0](https://github.com/joaobalieiro/3d-slicer/releases/tag/v0.3.0), built from [`663df89`](https://github.com/joaobalieiro/3d-slicer/commit/663df8944e54d7d3017a0eb2baf8ddc2f6555a53). The C++20 core keeps geometry and object state independent of Qt and OpenGL. The graphical application edits one model at a time. The [Phase 1 audit](#13-phase-1-technical-audit) records the original viewer, and the [Phase 2 audit](#15-phase-2-technical-audit) covers object manipulation.
 
 See the [usage guide](../README.md#using-the-application) for interactive controls and the [testing strategy](#11-testing-strategy) for the current regression inventory.
 
@@ -3582,7 +3582,7 @@ The cancellation fixture contains a small pyramid and extra OBJ comment lines to
 
 | Artifact | Value |
 |---|---|
-| [Portable package](../README.md#download-for-windows) | `3d-slicer-v0.3.0-windows-x64.zip` |
+| [Portable package](https://github.com/joaobalieiro/3d-slicer/releases/tag/v0.3.0) | `3d-slicer-v0.3.0-windows-x64.zip` |
 | Build revision recorded in `BUILD.txt` | `663df8944e54d7d3017a0eb2baf8ddc2f6555a53` |
 | SHA-256 of the distributed ZIP | `f3370f7c54bf3f9a45db23ac96c419c013eb2b81aa303a5e057abc1ff348236b` |
 
@@ -3618,9 +3618,24 @@ STL and OBJ describe triangle boundaries. The current viewport neither caps a cu
 
 The topology regressions use nested cubes with opposite orientation and two separated cubes with outward orientation. Both examples have two closed components and no edge-incidence errors. Those counts alone cannot determine material. Phase 4 must reconstruct ordered contours, distinguish containment from separate parts, preserve holes and islands, and report open or ambiguous boundaries. Union the material regions of the part and each support per layer after classification. Applying a single parity operation to overlapping solids can incorrectly remove their overlap. Layer construction, automatic hollowing, drainage and printer export are outside Phase 3.
 
-### Evidence and remaining checks
+### Phase 3 audit evidence
 
 - The [baseline CI run](https://github.com/joaobalieiro/3d-slicer/actions/runs/51953094263) passed Windows MSVC, Linux GCC and Linux sanitizers before the audit patch.
 - A separate Linux GCC run exercised 923 cases in 27 programs at debug and optimized settings and with AddressSanitizer and UndefinedBehaviorSanitizer. Leak detection was disabled. A separate comparison of 15,000 seeded rays found no mismatch between indexed and direct picking. These measurements do not establish performance on Windows.
 - In an optimized synthetic grid with 204,800 triangles, the median of eleven fresh support checks was about 28.65 ms before indexing and 0.062 ms after indexing. Object construction took about 119 ms with the tree. The benchmark excludes parsing, GPU draw time and a full scene edit. Distributed triangles or many overlapping boxes can give different results.
-- The operator confirmed cutaway back-face visibility on the baseline. Repeat camera, grid, cut, support dragging, cancellation, undo, replacement and numeric-entry checks in a clean Qt build. Verify the new CI revision separately. Windows packaging and release approval remain pending.
+- The operator confirmed cutaway back-face visibility on the baseline. The [audit run](https://github.com/joaobalieiro/3d-slicer/actions/runs/51956757143) passed on Windows MSVC, Linux GCC and Linux Clang with ASan and UBSan at [`f00351f`](https://github.com/joaobalieiro/3d-slicer/commit/f00351f04469ae5f9ff9946eec014afccd8d9a50). These jobs exclude the graphical application.
+- The local Windows audit passed 923 cases in 27 executables in each configuration (headless Debug, Qt Debug and Qt Release).
+
+### Phase 3 Windows package
+
+The [Windows x64 build](https://github.com/joaobalieiro/3d-slicer/commit/2103faf152a561b1cb1a6f22ccb892bafc7b45c6) changes only the CMake version relative to the audit commit. A fresh Qt Release build passed all 923 cases in 27 executables. The packager verified the ZIP inventory, checked the Qt runtime and third-party files against the v0.3.0 distribution and launched the extracted application with the Qt SDK excluded from PATH.
+
+The operator approved the bridge check on the extracted build. It covered the platform, support placement under the beam, a rejected foot inside a pillar, a valid offset, undo and redo, drag cancellation, the local cut and STL replacement. This check does not establish compatibility on a separate Windows installation or validate a physical print.
+
+| Artifact | Value |
+|---|---|
+| [Windows package](../README.md#download-for-windows) | `3d-slicer-v0.4.0-windows-x64.zip` |
+| Build revision in `BUILD.txt` | `2103faf152a561b1cb1a6f22ccb892bafc7b45c6` |
+| ZIP SHA-256 | `77cdc03391ee3430a2318f924898155671d987f9d64a4b4733f5176c63b97b70` |
+
+The checksum file covers the full ZIP. The internal manifest identifies the executable separately.
