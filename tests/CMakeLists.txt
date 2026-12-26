@@ -105,6 +105,90 @@ add_test(
     COMMAND object_state_tests
 )
 
+add_executable(build_plate_tests
+    ImportTestSupport.hpp
+    test_build_plate.cpp
+)
+
+target_link_libraries(build_plate_tests PRIVATE
+    slicer_core
+)
+
+add_test(
+    NAME build_plate_tests
+    COMMAND build_plate_tests
+)
+
+add_executable(scene_state_tests
+    ImportTestSupport.hpp
+    test_scene_state.cpp
+)
+
+target_link_libraries(scene_state_tests PRIVATE
+    slicer_core
+)
+
+add_test(
+    NAME scene_state_tests
+    COMMAND scene_state_tests
+)
+
+add_executable(support_anchor_tests
+    ImportTestSupport.hpp
+    test_support_anchor.cpp
+)
+
+target_link_libraries(support_anchor_tests PRIVATE
+    slicer_core
+)
+
+add_test(
+    NAME support_anchor_tests
+    COMMAND support_anchor_tests
+)
+
+add_executable(support_base_tests
+    ImportTestSupport.hpp
+    test_support_base.cpp
+)
+
+target_link_libraries(support_base_tests PRIVATE
+    slicer_core
+)
+
+add_test(
+    NAME support_base_tests
+    COMMAND support_base_tests
+)
+
+add_executable(support_body_tests
+    ImportTestSupport.hpp
+    test_support_body.cpp
+)
+
+target_link_libraries(support_body_tests PRIVATE
+    slicer_core
+)
+
+add_test(
+    NAME support_body_tests
+    COMMAND support_body_tests
+)
+
+add_executable(support_collection_tests
+    ImportTestSupport.hpp
+    test_support_collection.cpp
+)
+
+target_link_libraries(support_collection_tests PRIVATE
+    slicer_core
+)
+
+add_test(
+    NAME support_collection_tests
+    COMMAND support_collection_tests
+)
+
 add_executable(picking_tests
     test_picking.cpp
 )
@@ -211,6 +295,34 @@ target_link_libraries(reference_grid_tests PRIVATE
 add_test(
     NAME reference_grid_tests
     COMMAND reference_grid_tests
+)
+
+add_executable(grid_projection_tests
+    ImportTestSupport.hpp
+    test_grid_projection.cpp
+)
+
+target_link_libraries(grid_projection_tests PRIVATE
+    slicer_render_data
+)
+
+add_test(
+    NAME grid_projection_tests
+    COMMAND grid_projection_tests
+)
+
+add_executable(reference_layout_tests
+    ImportTestSupport.hpp
+    test_reference_layout.cpp
+)
+
+target_link_libraries(reference_layout_tests PRIVATE
+    slicer_render_data
+)
+
+add_test(
+    NAME reference_layout_tests
+    COMMAND reference_layout_tests
 )
 
 add_executable(imported_model_tests

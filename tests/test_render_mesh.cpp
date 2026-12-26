@@ -701,6 +701,297 @@ int main()
             "View normals use reciprocal local scales",
             validNormal
         );
+
+        // =====================================================
+        // WORLD-SPACE SUPPORT MATRICES
+        // =====================================================
+
+        record(
+            "World vertices bypass the object pose",
+            frame.world.mvp == toGpuMatrix(
+                slicer::math::multiply(
+                    frame.projection,
+                    frame.view
+                )
+            ) &&
+            frame.world.mvp != frame.mesh->mvp
+        );
+
+        const auto view = toGpuMatrix(frame.view);
+
+        bool rigid = true;
+
+        for (std::size_t j = 0; j < 9; ++j)
+        {
+            rigid = rigid &&
+                frame.world.normal[j] ==
+                    view[4 * (j / 3) + j % 3];
+        }
+
+        record(
+            "World normals use only the camera rotation",
+            rigid
+        );
+    }
+
+    // =========================================================
+    // SUPPORT FRAME INTEGRATION
+    // =========================================================
+
+    {
+        using namespace slicer::scene;
+
+        slicer::geometry::Mesh part;
+
+        // Downward contact centered on the Z rotation axis.
+        part.addVertex({-16, -16, 12});
+        part.addVertex({16, -16, 12});
+        part.addVertex({0, 16, 12});
+
+        part.addFace(0, 2, 1);
+
+        // A half-turn around Z moves this face into the
+        // fixed support without moving either endpoint.
+        part.addVertex({2, -2, 8});
+        part.addVertex({5, -2, 8});
+        part.addVertex({3.5, 2, 8});
+
+        part.addFace(3, 4, 5);
+
+        ObjectState owner(
+            part,
+            slicer::geometry::boundingBox(part).value()
+        );
+
+        SceneState scene;
+
+        scene.applyPrintVolume({64, 64, 40});
+
+        SupportCollection group;
+
+        const auto anchor = SupportAnchor::pick(
+            owner,
+            {{0, 0, 0}, {0, 0, 1}, 30}
+        ).value();
+
+        const SupportProfile p{
+            2, 1, 0.5,
+            1, 2, 2, 1,
+            8
+        };
+
+        std::optional<Support> preview{
+            Support(
+                anchor,
+                ProjectedBase{},
+                p
+            )
+        };
+
+        const auto collect = [&]
+        {
+            return slicer::render::prepareSupportFrame(
+                {},
+                &owner,
+                scene,
+                group,
+                preview
+            );
+        };
+
+        const auto first = collect();
+
+        record(
+            "Preview is visible without insertion",
+            first.draws.size() == 1 &&
+            group.items().empty()
+        );
+
+        const auto id = group.insert(
+            Support(
+                anchor,
+                FixedBase{-10, 0},
+                p
+            ),
+            owner,
+            scene
+        ).value();
+
+        group.select(id);
+
+        record(
+            "A new preview cannot share an existing contact",
+            collect().draws.size() == 1 &&
+            group.items().size() == 1
+        );
+
+        // =====================================================
+        // VISIBLE SUPPORT PICKING
+        // =====================================================
+
+        const slicer::geometry::PickRay ray{
+            {-20, 0, 0.5},
+            {1, 0, 0},
+            40
+        };
+
+        slicer::geometry::PickHit closer{};
+
+        closer.distance = 1;
+
+        record(
+            "Pick the visible support and respect model occlusion",
+            collect().pick(ray, std::nullopt) == id &&
+            !collect().pick(ray, closer) &&
+            !first.pick(ray, std::nullopt)
+        );
+
+        // =====================================================
+        // INVALID INTERACTIVE PREVIEW
+        // =====================================================
+
+        const auto rejected =
+            slicer::render::prepareSupportFrame(
+                {},
+                &owner,
+                scene,
+                group,
+                preview,
+                std::nullopt,
+                true
+            );
+
+        record(
+            "Only interactive dragging displays a rejected draft",
+            rejected.draws.size() == 2 &&
+            rejected.draws.back().invalid &&
+            !rejected.draws.front().invalid &&
+            group.items().size() == 1
+        );
+
+        const auto originalPreview = preview;
+
+        preview.emplace(
+            SupportAnchor::pick(
+                owner,
+                {{6, -4, 0}, {0, 0, 1}, 30}
+            ).value(),
+            ProjectedBase{},
+            p
+        );
+
+        const auto both = collect();
+
+        preview = originalPreview;
+
+        record(
+            "Bounds include the full fixed foot",
+            both.draws.size() == 2 &&
+            both.draws.front().selected &&
+            both.bounds.minimum.x <= -12.0
+        );
+
+        const auto editing =
+            slicer::render::prepareSupportFrame(
+                {},
+                &owner,
+                scene,
+                group,
+                preview,
+                id
+            );
+
+        record(
+            "Edit preview replaces only the selected draw",
+            editing.draws.size() == 1 &&
+            first.draws.size() == 1 &&
+            editing.draws.front().mesh ==
+                first.draws.front().mesh &&
+            group.items().size() == 1
+        );
+
+        preview.reset();
+
+        const auto last = collect();
+
+        record(
+            "Cancel keeps the committed mesh",
+            last.draws.size() == 1 &&
+            both.draws.size() == 2 &&
+            last.draws.front().mesh ==
+                both.draws.front().mesh
+        );
+
+        using Approach = Support::Approach;
+
+        const auto& saved = group.items().at(id);
+
+        const auto original = owner.transform().pose();
+
+        auto pose = original;
+
+        // Rotate an obstacle into the support while
+        // preserving the support endpoints.
+        pose.rotation = slicer::math::Quaternion(
+            0, 0, 0, 1
+        );
+
+        owner.setPose(pose);
+
+        record(
+            "A rotated obstacle blocks an unchanged support axis",
+            collect().draws.empty() &&
+            saved.approach(owner, scene) == Approach::Blocked &&
+            group.selected() == id
+        );
+
+        // Invert the contact normal with a half-turn
+        // around the X axis.
+        pose.rotation = slicer::math::Quaternion(
+            0, 1, 0, 0
+        );
+
+        owner.setPose(pose);
+
+        record(
+            "An inverted contact hides the support without deletion",
+            collect().draws.empty() &&
+            saved.approach(owner, scene) == Approach::WrongSide &&
+            group.items().size() == 1
+        );
+
+        // A fixed foot remains stationary while
+        // the object moves horizontally.
+        pose = original;
+
+        pose.translation.x = -20;
+
+        owner.setPose(pose);
+
+        record(
+            "Translation can obstruct a support with a fixed base",
+            collect().draws.empty() &&
+            saved.approach(owner, scene) == Approach::Blocked
+        );
+
+        // Restore the initial pose and verify that
+        // the original support becomes valid again.
+        owner.setPose(original);
+
+        record(
+            "Restoring the pose recovers the original support",
+            collect().draws.size() == 1 &&
+            saved.approach(owner, scene) == Approach::Clear &&
+            group.selected() == id
+        );
+
+        scene.clearPrintVolume();
+
+        record(
+            "Invalid supports do not submit stale geometry",
+            collect().draws.empty() &&
+            group.items().size() == 1
+        );
     }
 
     // =========================================================

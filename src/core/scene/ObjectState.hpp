@@ -27,6 +27,48 @@ namespace slicer::scene
     {
     public:
         /**
+         * @brief Session identity of one object and its immutable mesh.
+         *
+         * Pose copies share this token. Reimporting a mesh or changing
+         * its topology requires a newly constructed ObjectState.
+         */
+        struct Identity final {};
+
+        /** @return Shared identity without ownership of the mesh. */
+        [[nodiscard]] std::shared_ptr<const Identity> identity() const noexcept
+        {
+            return m_identity;
+        }
+
+        /** @return Borrowed original geometry in local millimeters. */
+        [[nodiscard]] const geometry::Mesh& mesh() const noexcept
+        {
+            return m_mesh;
+        }
+
+        /** @return Borrowed local index or nullptr for a direct scan. O(1). */
+        [[nodiscard]] const geometry::FaceTree* faceTree() const noexcept
+        {
+            return m_tree.get();
+        }
+
+        /**
+         * @return Local surface bounds in mm or no value without faces.
+         * Excludes unreferenced positions from cut slider endpoints. O(1).
+         */
+        [[nodiscard]] std::optional<geometry::AABB> localSurfaceBounds() const noexcept
+        {
+            if (m_mesh.faceCount() == 0) return std::nullopt;
+            return m_referenced ? m_surfaceLocal : m_local;
+        }
+
+        /** @return Cached bounds of all local vertices in millimeters. */
+        [[nodiscard]] const geometry::AABB& localBounds() const noexcept
+        {
+            return m_local;
+        }
+
+        /**
          * @brief Creates an identity pose around the local AABB center.
          *
          * @param mesh Original indexed geometry.
@@ -38,8 +80,8 @@ namespace slicer::scene
          *         coordinates or inverted bounds.
          * @throws std::overflow_error for unrepresentable dimensions.
          *
-         * Construction visits faces once in O(V + F) time with O(V)
-         * temporary storage. Fully indexed meshes release the mask.
+         * Construction takes expected O(V + F log F) time and O(V + F)
+         * storage. Pose copies share the immutable acceleration structure.
          */
         ObjectState(
             const geometry::Mesh& mesh,
@@ -127,6 +169,11 @@ namespace slicer::scene
         void reset();
 
     private:
+        const std::shared_ptr<const Identity> m_identity =
+            std::make_shared<const Identity>();
+
+        std::shared_ptr<const geometry::FaceTree> m_tree;
+
         // Non-owning reference to the original indexed geometry.
         const geometry::Mesh& m_mesh;
 

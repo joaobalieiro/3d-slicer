@@ -1,20 +1,34 @@
 #version 330 core
 
 flat in vec3 vViewNormal;
+in float vSide;
 
 // Selection changes the material color without
 // rebuilding the original vertex attributes.
 uniform bool uSelected;
+uniform bool uSupport;
+uniform bool uInvalid;
 
 out vec4 fragColor;
 
 void main()
 {
+    if (vSide > 0.0)
+        discard;
+
     const vec3 defaultColor = vec3(0.25, 0.55, 0.95);
     const vec3 selectedColor = vec3(1.0, 0.62, 0.12);
 
     vec3 baseColor =
         uSelected ? selectedColor : defaultColor;
+
+    // Manual supports use an independent orange material.
+    if (uSupport)
+    {
+        baseColor = uSelected
+            ? vec3(1.0, 0.55, 0.12)
+            : vec3(1.0, 0.32, 0.035);
+    }
 
     // Camera-space light above and to the right of the viewer.
     const vec3 lightDirection = vec3(0.4, 0.6, 1.0);
@@ -37,6 +51,11 @@ void main()
     {
         vec3 normal = normalize(vViewNormal / largest);
 
+        if (!gl_FrontFacing)
+        {
+            normal = -normal;
+        }
+
         diffuse = max(
             dot(normal, normalize(lightDirection)),
             0.0
@@ -46,7 +65,11 @@ void main()
     float intensity =
         ambientStrength + diffuseStrength * diffuse;
 
-    vec3 color = baseColor * intensity;
+    // Invalid interactive previews remain visible
+    // even on poorly illuminated surfaces.
+    vec3 color = uInvalid
+        ? vec3(1.0, 0.05, 0.035) * (0.55 + 0.45 * intensity)
+        : baseColor * intensity;
 
     fragColor = vec4(color, 1.0);
 }

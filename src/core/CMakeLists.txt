@@ -12,11 +12,19 @@ add_library(slicer_core STATIC
     scene/PoseEdit.hpp
     scene/Placement.hpp
     scene/PrintVolume.hpp
+    scene/SceneState.hpp
     scene/PoseHistory.hpp
     scene/ObjectState.hpp
     scene/ObjectState.cpp
+    scene/SupportAnchor.hpp
+    scene/SupportBase.hpp
+    scene/SupportBody.hpp
+    scene/SupportCollection.hpp
+    scene/SupportCollection.cpp
     geometry/Mesh.hpp
     geometry/Mesh.cpp
+    geometry/Frustum.hpp
+    geometry/Frustum.cpp
     geometry/MeshGeometry.hpp
     geometry/MeshGeometry.cpp
     geometry/MeshTopology.hpp

@@ -15,10 +15,12 @@
 #include "scene/ObjectState.hpp"
 #include "scene/Placement.hpp"
 #include "scene/PoseHistory.hpp"
+#include "scene/SceneState.hpp"
+#include "scene/SupportCollection.hpp"
 #include "TransformGizmo.hpp"
 
 class Renderer;
-class ReferenceRenderer;
+class PlatformRenderer;
 class QMouseEvent;
 class QWheelEvent;
 class QKeyEvent;
@@ -103,6 +105,84 @@ public:
      * model replacement or viewport destruction.
      */
     const slicer::io::ImportedModel* activeModel() const noexcept;
+
+    /**
+     * @brief Provides read-only access to the session state.
+     *
+     * @return Reference to the state owned by this viewport.
+     *
+     * The session survives object replacement, deselection,
+     * pose restoration and OpenGL context recreation.
+     *
+     * The returned reference remains valid for the lifetime
+     * of the viewport.
+     *
+     * Time complexity: O(1).
+     */
+    [[nodiscard]] const slicer::scene::SceneState&
+    sceneState() const noexcept
+    {
+        return m_scene;
+    }
+
+    /**
+     * @brief Applies a complete set of print volume dimensions.
+     *
+     * @param dimensions Full X and Y spans and maximum Z
+     *        height in millimeters.
+     *
+     * @pre Must be called on the graphical interface thread.
+     *
+     * @throws std::invalid_argument If the dimensions are
+     *         non-positive, non-finite or have unsupported
+     *         horizontal half extents.
+     *
+     * Rejected input preserves the previous session limits.
+     * The camera, object pose and transformation history
+     * remain unchanged.
+     */
+    void applyPrintVolume(
+        slicer::math::Vector3 dimensions
+    );
+
+    /**
+     * @brief Removes the configured session limits.
+     *
+     * Preserves the active model, camera and pose history.
+     * Repeated calls are safe.
+     *
+     * @pre Must be called on the graphical interface thread.
+     */
+    void clearPrintVolume();
+
+    /**
+     * @brief Notifies observers after applying or clearing
+     *        the session print volume.
+     *
+     * Receivers must retrieve the current validated state
+     * through sceneState().
+     */
+    Q_SIGNAL void printVolumeChanged();
+
+    /** @brief A surface target was picked for a new support. */
+    Q_SIGNAL void supportPicked(
+        const slicer::scene::SupportAnchor& anchor
+    );
+
+    /**
+     * @brief Discards pending support input without
+     *        modifying committed items.
+     */
+    Q_SIGNAL void supportCancelled();
+
+    /**
+     * @brief Refreshes the support editor after
+     *        selection, editing or history restoration.
+     *
+     * @param openTab True when direct selection should
+     *        activate the support editor.
+     */
+    Q_SIGNAL void supportsChanged(bool openTab);
 
     /**
      * @brief Checks whether the active object is selected.
@@ -382,22 +462,19 @@ private:
     void handleCameraPress(QMouseEvent* event);
 
     /**
-     * @brief Updates object selection from viewport coordinates.
+     * @brief Selects the mesh or replaces the temporary
+     *        support preview.
      *
-     * @param position Cursor position in Qt logical pixels.
+     * @param position Cursor in Qt logical pixels.
+     * @param preview True for a noncommitting support click.
      *
-     * Converts the cursor to normalized device coordinates,
-     * constructs a world-space ray and tests the original
-     * indexed geometry in local coordinates.
-     *
-     * Empty-space clicks clear the selection.
-     *
-     * Numerical failures preserve the previous selection.
-     *
-     * Time complexity: O(F).
-     * Auxiliary space complexity: O(1).
+     * A preview never initiates a drag or changes
+     * the pose history.
      */
-    void selectObjectAt(const QPointF& position);
+    void selectObjectAt(
+        const QPointF& position,
+        bool preview = false
+    );
 
     /**
      * @brief Temporary state of an object manipulation.
@@ -562,6 +639,62 @@ private:
         const slicer::scene::ObjectState* object
     ) const;
 
+    // Session settings remain independent of imported model
+    // ownership, pose history and graphical resources.
+    slicer::scene::SceneState m_scene;
+
+    // Persistent manual support definitions.
+    // CPU geometry remains independent of the OpenGL context.
+    friend class SupportPanel;
+
+    // =========================================================
+    // SUPPORT MANIPULATION
+    // =========================================================
+
+    struct Grab
+    {
+        QPointF press;
+
+        std::optional<TransformGizmo::AxisDrag> axis;
+
+        slicer::math::Matrix4 view;
+        slicer::math::Matrix4 projection;
+
+        bool bad = false;
+    };
+
+    std::optional<Grab> m_grab;
+
+    /// Local half-space shared by model rendering and picking only.
+    std::array<float, 4> m_cut{};
+
+    std::size_t m_node = 0;
+
+    /**
+     * @brief Projects support control points and
+     *        updates the shared transformation gizmo.
+     */
+    bool syncSupport();
+
+    /**
+     * @brief Intercepts support gestures before
+     *        ordinary viewport event processing.
+     */
+    bool supportEvent(QEvent* event);
+
+    /**
+     * @brief Rebuilds the draft from the original
+     *        committed support definition.
+     *
+     * @param point Cursor position in logical pixels.
+     */
+    void moveSupport(QPointF point);
+
+    slicer::scene::SupportCollection m_supports;
+
+    // Temporary geometry independent of committed supports.
+    std::optional<slicer::scene::Support> m_supportPreview;
+
     // The original indexed mesh remains available
     // independently of the OpenGL context lifecycle.
     std::unique_ptr<const slicer::io::ImportedModel> m_model;
@@ -578,7 +711,7 @@ private:
 
     std::unique_ptr<Renderer> m_renderer;
 
-    std::unique_ptr<ReferenceRenderer> m_referenceRenderer;
+    std::unique_ptr<PlatformRenderer> m_referenceRenderer;
 
     slicer::camera::OrbitCamera m_camera;
 

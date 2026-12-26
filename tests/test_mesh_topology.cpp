@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "geometry/MeshTopology.hpp"
+#include "geometry/MeshPrimitives.hpp"
 
 using slicer::geometry::Mesh;
 using slicer::geometry::VertexIndex;
@@ -620,6 +621,35 @@ int main()
         square.vertices()[2].y == 1.0 &&
         square.vertices()[2].z == 0.0
     );
+
+    // =========================================================
+    // NESTED AND DISJOINT BOUNDARIES
+    // =========================================================
+
+    // Topology alone cannot distinguish a cavity from two solids.
+    const auto shells = [](bool nested)
+    {
+        auto outer = slicer::geometry::makeCube(10);
+        const auto inner = slicer::geometry::makeCube(4);
+        const auto offset = outer.vertexCount();
+        for (auto p : inner.vertices())
+        {
+            if (!nested) p.x += 12;
+            outer.addVertex(p);
+        }
+        for (const auto& face : inner.faces())
+        {
+            const auto& f = face.indices;
+            outer.addFace(offset + f[0], offset + f[nested ? 2 : 1],
+                          offset + f[nested ? 1 : 2]);
+        }
+        const auto report = analyzeTopology(outer);
+        return report.componentCount == 2 && report.boundaryEdgeCount == 0 &&
+               report.nonManifoldEdgeCount == 0 &&
+               report.inconsistentWindingEdgeCount == 0;
+    };
+    record("A nested inward boundary is a second closed component", shells(true));
+    record("Separate outward shells have the same edge counts", shells(false));
 
     // =========================================================
     // TEST SUMMARY

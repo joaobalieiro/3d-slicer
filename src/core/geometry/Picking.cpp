@@ -284,7 +284,9 @@ namespace slicer::geometry
         const Mesh& mesh,
         const math::Matrix4& inverseModel,
         const PickRay& ray,
-        const AABB* localBounds
+        const AABB* localBounds,
+        std::array<float, 4> cut,
+        const FaceTree* tree
     )
     {
         const auto origin = math::transformPoint(
@@ -342,7 +344,13 @@ namespace slicer::geometry
 
         double closest = ray.maxDistance;
 
-        for (std::size_t i = 0; i < faces.size(); ++i)
+        const auto overlaps = [&](const AABB& box)
+        {
+            return mayIntersectBounds(box, origin, direction, closest);
+        };
+
+        const bool twoSided = cut[0] || cut[1] || cut[2];
+        const auto test = [&](std::size_t i)
         {
             const auto& indices = faces[i].indices;
 
@@ -364,9 +372,9 @@ namespace slicer::geometry
 
             const auto p = math::cross(direction, ac);
 
-            const double det = checked(
-                math::dot(ab, p)
-            );
+            const double signedDet = checked(math::dot(ab, p));
+            const double det = std::abs(signedDet);
+            const bool front = signedDet > 0.0;
 
             const double threshold = checked(
                 PARALLEL_TOLERANCE *
@@ -375,12 +383,11 @@ namespace slicer::geometry
                 math::norm(ac)
             );
 
-            // Positive determinants match CCW front faces.
-            // Degenerate and nearly parallel triangles
-            // are also excluded.
-            if (det <= threshold)
+            // Match the renderer without changing the vertex order.
+
+            if (det <= threshold || (!front && !twoSided))
             {
-                continue;
+                return false;
             }
 
             // =================================================
@@ -390,24 +397,21 @@ namespace slicer::geometry
             // Compare barycentric numerators before dividing.
             const auto offset = math::subtract(origin, a);
 
-            const double u = checked(
-                math::dot(offset, p)
-            );
+            const double sign = front ? 1.0 : -1.0;
+            const double u = sign * checked(math::dot(offset, p));
 
             if (u < 0.0 || u > det)
             {
-                continue;
+                return false;
             }
 
             const auto q = math::cross(offset, ab);
 
-            const double v = checked(
-                math::dot(direction, q)
-            );
+            const double v = sign * checked(math::dot(direction, q));
 
             if (v < 0.0 || v > det - u)
             {
-                continue;
+                return false;
             }
 
             // =================================================
@@ -415,19 +419,39 @@ namespace slicer::geometry
             // =================================================
 
             const double t = checked(
-                math::dot(ac, q) / det
+                math::dot(ac, q) / signedDet
             );
 
-            if (t >= 0.0 && t < closest)
+            // Tree traversal can reorder equal-depth hits.
+            if (t >= 0.0 && (t < closest ||
+                (hit && t == closest && i < hit->faceIndex)))
             {
+                // Reject hidden hits before shortening the ray.
+                const math::Vector3 n{cut[0], cut[1], cut[2]};
+                const double side = checked(std::fma(
+                    t, math::dot(n, direction),
+                    math::dot(n, origin) + cut[3]
+                ));
+
+                if (side > 0.0)
+                {
+                    return false;
+                }
+
                 closest = t;
 
+                // u and v are the numerators for B and C.
+                // Match the edge test's subtraction order for A.
                 hit = PickHit{
                     i,
-                    t
+                    t,
+                    {((det - u) - v) / det, u / det, v / det},
+                    front
                 };
             }
-        }
+            return false;
+        };
+        FaceTree::visit(mesh, tree, overlaps, test);
 
         return hit;
     }

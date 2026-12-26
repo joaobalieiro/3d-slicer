@@ -15,7 +15,9 @@ bool Renderer::initialize(
         return false;
     }
 
-    if (!initializeBuffers(gl, data))
+    m_model.logUpload = true;
+
+    if (!m_model.initializeBuffers(gl, data))
     {
         return false;
     }
@@ -28,12 +30,55 @@ bool Renderer::initialize(
 void Renderer::renderMesh(
     QOpenGLFunctions_3_3_Core& gl,
     const slicer::render::MeshUniforms& uniforms,
-    bool selected
+    bool selected,
+    const std::shared_ptr<const slicer::geometry::Mesh>& support,
+    bool invalid,
+    std::array<float, 4> cut
 )
 {
-    if (m_vertexCount == 0)
+    Buffers* buffers = &m_model;
+
+    if (!support)
     {
-        return;
+        // The model is drawn once per frame
+        // with the OpenGL context current.
+        std::erase_if(
+            m_supportBuffers,
+            [](const auto& entry)
+            {
+                return entry.first.expired();
+            }
+        );
+    }
+    else
+    {
+        auto it = m_supportBuffers.find(support);
+
+        if (it == m_supportBuffers.end())
+        {
+            // Respect the actual Qt and OpenGL buffer limits
+            // before allocating the expanded CPU attributes.
+            const auto data =
+                slicer::render::buildRenderMesh(
+                    *support,
+                    (std::numeric_limits<int>::max)(),
+                    (std::numeric_limits<GLsizei>::max)()
+                );
+
+            auto gpu = std::make_unique<Buffers>();
+
+            if (!gpu->initializeBuffers(gl, data))
+            {
+                return;
+            }
+
+            it = m_supportBuffers.emplace(
+                Key{support},
+                std::move(gpu)
+            ).first;
+        }
+
+        buffers = it->second.get();
     }
 
     if (!m_shaderProgram.bind())
@@ -66,14 +111,46 @@ void Renderer::renderMesh(
         selected ? 1 : 0
     );
 
+    // Collision feedback is independent of selection
+    // and does not require a new vertex buffer.
+    m_shaderProgram.setUniformValue(
+        "uInvalid",
+        invalid ? 1 : 0
+    );
+
+    gl.glUniform4fv(m_shaderProgram.uniformLocation("uCut"), 1, cut.data());
+
+    // Select the material independently of geometry.
+    m_shaderProgram.setUniformValue(
+        "uSupport",
+        support ? 1 : 0
+    );
+
     {
-        QOpenGLVertexArrayObject::Binder vaoBinder(&m_vao);
+        QOpenGLVertexArrayObject::Binder vaoBinder(
+            &buffers->m_vao
+        );
+
+        // Only the cut model needs two-sided rendering.
+        const bool restoreCull =
+            !support && (cut[0] || cut[1] || cut[2]) &&
+            gl.glIsEnabled(GL_CULL_FACE) == GL_TRUE;
+
+        if (restoreCull)
+        {
+            gl.glDisable(GL_CULL_FACE);
+        }
 
         gl.glDrawArrays(
             GL_TRIANGLES,
             0,
-            m_vertexCount
+            buffers->m_vertexCount
         );
+
+        if (restoreCull)
+        {
+            gl.glEnable(GL_CULL_FACE);
+        }
     }
 
     m_shaderProgram.release();
@@ -141,7 +218,7 @@ bool Renderer::initializeShaders()
     return true;
 }
 
-bool Renderer::initializeBuffers(
+bool Renderer::Buffers::initializeBuffers(
     QOpenGLFunctions_3_3_Core& gl,
     const slicer::render::RenderMesh& data
 )
@@ -265,6 +342,12 @@ bool Renderer::initializeBuffers(
 
     m_vertexCount =
         static_cast<GLsizei>(data.vertexCount());
+
+    // Avoid logging every temporary support upload.
+    if (!logUpload)
+    {
+        return true;
+    }
 
     qInfo() << "VAO configured successfully.";
 

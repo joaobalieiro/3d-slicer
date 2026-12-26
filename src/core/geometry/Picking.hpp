@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <optional>
 
@@ -26,7 +27,7 @@ namespace slicer::geometry
     };
 
     /**
-     * @brief Nearest front-facing intersection with the original mesh.
+     * @brief Nearest visible intersection with the original mesh.
      *
      * The face index refers to the original indexed geometry,
      * independently of the expanded GPU vertex representation.
@@ -35,6 +36,18 @@ namespace slicer::geometry
     {
         std::size_t faceIndex;    ///< Index in Mesh::faces().
         double distance;          ///< World distance from the near point in mm.
+
+        /**
+         * @brief Dimensionless barycentric weights in original face order.
+         *
+         * weights[k] multiplies the local vertex referenced by
+         * Mesh::faces()[faceIndex].indices[k]. For a hit returned by
+         * pickFace(), the weights are nonnegative and sum to one
+         * up to floating-point rounding.
+         */
+        std::array<double, 3> weights{};
+
+        bool frontFacing = true; ///< False for a visible cutaway back face.
     };
 
     /**
@@ -71,13 +84,16 @@ namespace slicer::geometry
      * @param mesh Original indexed mesh in local coordinates.
      * @param inverseModel Validated world-to-local affine transformation.
      * @param ray World ray returned by makePickRay().
+     * @param tree Optional immutable local acceleration index.
+     * @param cut Local plane (nx, ny, nz, d) in model space.
+     *        Retain n dot p + d <= 0. Zero disables clipping.
      * @param localBounds Optional cached bounding box of the
      *        original mesh in local coordinates.
      *
      *        When provided, the bounding box must enclose
      *        every triangle of the original geometry.
      *
-     *        Passing nullptr disables broad-phase rejection
+     *        Passing nullptr disables the initial box test
      *        and preserves the direct intersection algorithm.
      *
      * @return Closest hit or std::nullopt.
@@ -86,8 +102,8 @@ namespace slicer::geometry
      * @pre The model preserves winding and has strictly positive scales.
      * @pre The ray has a normalized world-space direction.
      *
-     * Back-facing, degenerate and nearly parallel triangles
-     * are excluded from selection.
+     * An active cut makes both sides visible. Otherwise back faces
+     * are culled. Degenerate and nearly parallel faces are excluded.
      *
      * The original mesh and transformation remain unchanged.
      *
@@ -106,6 +122,8 @@ namespace slicer::geometry
         const Mesh& mesh,
         const math::Matrix4& inverseModel,
         const PickRay& ray,
-        const AABB* localBounds = nullptr
+        const AABB* localBounds = nullptr,
+        std::array<float, 4> cut = {},
+        const FaceTree* tree = nullptr
     );
 }

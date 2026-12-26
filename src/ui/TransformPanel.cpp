@@ -6,6 +6,7 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QLocale>
 #include <QPushButton>
 #include <QString>
 #include <QStringList>
@@ -331,9 +332,14 @@ TransformPanel::TransformPanel(
         connect(field, &QLineEdit::returnPressed, this, &TransformPanel::applyVolume);
         connect(field, &QLineEdit::textEdited, this, [this]()
         {
+            const bool configured =
+                m_viewport &&
+                m_viewport->sceneState().printVolume().has_value();
+
             m_volumeInfo->setText(
-                m_volume ? QStringLiteral("Pending changes. Previous limits remain active.")
-                         : QStringLiteral("Enter all dimensions and apply to enable checks.")
+                configured
+                    ? QStringLiteral("Pending changes. Previous limits remain active.")
+                    : QStringLiteral("Enter all dimensions and apply to enable checks.")
             );
         });
     }
@@ -349,7 +355,17 @@ TransformPanel::TransformPanel(
     layout->addWidget(volumeGroup);
     connect(applyLimits, &QPushButton::clicked, this, &TransformPanel::applyVolume);
     connect(clearLimits, &QPushButton::clicked, this, &TransformPanel::clearVolume);
-    clearVolume();
+
+    connect(
+        &viewport,
+        &Viewport::printVolumeChanged,
+        this,
+        &TransformPanel::syncVolumeFields
+    );
+
+    // Read the existing session instead of resetting its limits
+    // when constructing or recreating the numerical panel.
+    syncVolumeFields();
     layout->addStretch();
 
     setWidget(content);
@@ -856,6 +872,11 @@ void TransformPanel::resetPose()
 
 void TransformPanel::applyVolume()
 {
+    if (!m_viewport)
+    {
+        return;
+    }
+
     try
     {
         const slicer::math::Vector3 size{
@@ -864,15 +885,18 @@ void TransformPanel::applyVolume()
             readNumber(*m_volumeFields[2])
         };
 
-        // Construct first. A rejected edit leaves the previous limits intact.
-        m_volume = slicer::scene::PrintVolume(size);
-        m_volumeInfo->setText(QStringLiteral("Limits applied for this session."));
-        updateVolumeWarning();
+        // The session validates all dimensions before committing.
+        // A successful operation synchronizes the panel through
+        // the viewport's printVolumeChanged signal.
+        m_viewport->applyPrintVolume(size);
     }
     catch (const std::invalid_argument&)
     {
+        const bool configured =
+            m_viewport->sceneState().printVolume().has_value();
+
         m_volumeInfo->setText(
-            m_volume
+            configured
                 ? QStringLiteral("Enter three positive numbers. Previous limits remain active.")
                 : QStringLiteral("Enter three positive numbers. Checks remain off.")
         );
@@ -881,12 +905,66 @@ void TransformPanel::applyVolume()
 
 void TransformPanel::clearVolume()
 {
-    m_volume.reset();
-    for (auto* field : m_volumeFields)
+    if (m_viewport)
     {
-        field->clear();
+        m_viewport->clearPrintVolume();
     }
-    m_volumeInfo->setText(QStringLiteral("No limits configured."));
+}
+
+void TransformPanel::syncVolumeFields()
+{
+    if (!m_viewport)
+    {
+        return;
+    }
+
+    const auto& volume =
+        m_viewport->sceneState().printVolume();
+
+    if (volume)
+    {
+        const auto size = volume->dimensions();
+
+        const std::array<double, 3> dimensions{
+            size.x,
+            size.y,
+            size.z
+        };
+
+        // Preserve round-trip precision when the user reapplies
+        // an unchanged configuration or edits just one dimension.
+        const QLocale locale = QLocale::c();
+
+        for (std::size_t i = 0; i < dimensions.size(); ++i)
+        {
+            m_volumeFields[i]->setText(
+                locale.toString(
+                    dimensions[i],
+                    'g',
+                    QLocale::FloatingPointShortest
+                )
+            );
+
+            m_volumeFields[i]->setModified(false);
+        }
+
+        m_volumeInfo->setText(
+            QStringLiteral("Limits applied for this session.")
+        );
+    }
+    else
+    {
+        for (auto* field : m_volumeFields)
+        {
+            field->clear();
+            field->setModified(false);
+        }
+
+        m_volumeInfo->setText(
+            QStringLiteral("No limits configured.")
+        );
+    }
+
     updateVolumeWarning();
 }
 
@@ -894,18 +972,24 @@ void TransformPanel::updateVolumeWarning()
 {
     QString warning;
     QString result;
-    if (m_volume)
+
+    if (m_viewport && m_viewport->sceneState().printVolume())
     {
-        const auto size = m_volume->dimensions();
+        const auto& volume =
+            *m_viewport->sceneState().printVolume();
+
+        const auto size = volume.dimensions();
+
         result = QStringLiteral("Active (mm): %1 x %2 x %3")
             .arg(size.x, 0, 'g', DISPLAY_PRECISION)
             .arg(size.y, 0, 'g', DISPLAY_PRECISION)
             .arg(size.z, 0, 'g', DISPLAY_PRECISION);
 
-        const auto bounds = m_viewport ? m_viewport->surfaceBounds() : std::nullopt;
+        const auto bounds = m_viewport->surfaceBounds();
+
         if (bounds)
         {
-            const auto check = m_volume->check(*bounds);
+            const auto check = volume.check(*bounds);
             if (check.inside())
             {
                 result += QStringLiteral("\nInside print volume.");

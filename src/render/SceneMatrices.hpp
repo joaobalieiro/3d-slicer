@@ -8,6 +8,10 @@
 #include "GpuMatrix.hpp"
 #include "camera/OrbitCamera.hpp"
 #include "scene/ObjectState.hpp"
+#include "scene/SupportCollection.hpp"
+
+#include <memory>
+#include <vector>
 
 namespace slicer::render
 {
@@ -32,8 +36,200 @@ namespace slicer::render
     {
         math::Matrix4 view;
         math::Matrix4 projection;
+
         std::optional<MeshUniforms> mesh;
+
+        MeshUniforms world; ///< Meshes already expressed in world mm.
     };
+
+    /**
+     * @brief Visible geometry and shared clipping bounds
+     *        in world millimeters.
+     */
+    struct SupportFrame
+    {
+        struct Draw
+        {
+            std::shared_ptr<const geometry::Mesh> mesh;
+            bool selected;
+
+            scene::SupportId id{};
+
+            bool invalid{};
+        };
+
+        geometry::AABB bounds;
+
+        std::vector<Draw> draws;
+
+        /**
+         * @brief Finds the closest visible committed support.
+         *
+         * @param ray World-space picking ray.
+         * @param model Closest imported model intersection.
+         *
+         * @return Support ID strictly in front of the model,
+         *         or std::nullopt.
+         *
+         * Temporary previews are excluded from selection.
+         * Time is linear in the visible support faces.
+         */
+        [[nodiscard]] std::optional<scene::SupportId> pick(
+            const geometry::PickRay& ray,
+            const std::optional<geometry::PickHit>& model
+        ) const
+        {
+            auto best = model
+                ? model->distance
+                : ray.maxDistance;
+
+            std::optional<scene::SupportId> id;
+
+            for (const auto& draw : draws)
+            {
+                if (!draw.id)
+                {
+                    continue;
+                }
+
+                // Support geometry is already expressed
+                // in world coordinates.
+                const auto hit = geometry::pickFace(
+                    *draw.mesh,
+                    math::identity(),
+                    ray
+                );
+
+                if (hit && hit->distance < best)
+                {
+                    best = hit->distance;
+
+                    id = draw.id;
+                }
+            }
+
+            return id;
+        }
+    };
+
+    /**
+     * @brief Collects valid supports and an optional
+     *        uncommitted preview.
+     *
+     * @param references Initial world bounds in mm.
+     * @param object Current owner, or nullptr for an empty scene.
+     * @param scene Current print limits.
+     * @param supports Stored definitions.
+     * @param preview Temporary definition, or std::nullopt.
+     * @param replacing ID temporarily hidden during an edit preview.
+     *
+     * @return Draws and bounds for the shared camera projection.
+     *
+     * @throws std::bad_alloc On allocation failure.
+     *
+     * O(S log S) for cached items. New poses and drafts
+     * require the collision checks documented in SupportCollection.
+     */
+    [[nodiscard]] inline SupportFrame prepareSupportFrame(
+        geometry::AABB references,
+        const scene::ObjectState* object,
+        const scene::SceneState& scene,
+        const scene::SupportCollection& supports,
+        const std::optional<scene::Support>& preview,
+        std::optional<scene::SupportId> replacing = std::nullopt,
+        bool dragging = false)
+    {
+        SupportFrame frame{references, {}};
+
+        if (!object)
+        {
+            return frame;
+        }
+
+        const auto append = [&](
+            const scene::Support& item,
+            bool selected,
+            scene::SupportId id,
+            bool invalid)
+        {
+            const auto result = item.evaluate(
+                *object,
+                scene
+            );
+
+            if (result.ready())
+            {
+                frame.bounds.include(
+                    result.bounds.minimum
+                );
+
+                frame.bounds.include(
+                    result.bounds.maximum
+                );
+
+                frame.draws.push_back({
+                    result.mesh,
+                    selected,
+                    id,
+                    invalid
+                });
+            }
+        };
+
+        using Path = scene::Support::Approach;
+
+        const bool valid =
+            preview &&
+            supports.check(
+                *preview,
+                *object,
+                scene,
+                replacing
+            ) == Path::Clear;
+
+        // During direct manipulation, a geometrically
+        // drawable collision can be displayed in red.
+        const bool showPreview =
+            valid ||
+            (
+                dragging &&
+                preview &&
+                preview->evaluate(
+                    *object,
+                    scene
+                ).ready()
+            );
+
+        for (const auto& [id, item] : supports.items())
+        {
+            if ((!showPreview || replacing != id) &&
+                supports.status(
+                    id,
+                    *object,
+                    scene
+                ) == Path::Clear)
+            {
+                append(
+                    item,
+                    supports.selected() == id,
+                    id,
+                    false
+                );
+            }
+        }
+
+        if (showPreview)
+        {
+            append(
+                *preview,
+                false,
+                0,
+                !valid
+            );
+        }
+
+        return frame;
+    }
 
     /**
      * @brief Prepares a frame without accessing OpenGL resources.
@@ -102,13 +298,24 @@ namespace slicer::render
             planes.farPlane
         );
 
-        // Validate the reference renderer even in an empty scene.
-        (void)toGpuMatrix(
+        // Support vertices already include the object pose.
+        result.world.mvp = toGpuMatrix(
             math::multiply(
                 result.projection,
                 result.view
             )
         );
+
+        const auto view = toGpuMatrix(result.view);
+
+        for (std::size_t col = 0; col < 3; ++col)
+        {
+            for (std::size_t row = 0; row < 3; ++row)
+            {
+                result.world.normal[3 * col + row] =
+                    view[4 * col + row];
+            }
+        }
 
         if (!object)
         {

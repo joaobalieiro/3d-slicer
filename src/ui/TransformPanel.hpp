@@ -8,7 +8,6 @@
 #include <optional>
 
 #include "scene/PoseEdit.hpp"
-#include "scene/PrintVolume.hpp"
 
 class QLabel;
 class QLineEdit;
@@ -58,6 +57,18 @@ private:
 
     /** @brief Disables checking and removes all three dimensions. */
     void clearVolume();
+
+    /**
+     * @brief Synchronizes the volume editors with the applied
+     *        session configuration.
+     *
+     * Called during initialization and after a successful
+     * volume application or clearing operation.
+     *
+     * Ordinary pose and selection changes preserve pending
+     * volume input.
+     */
+    void syncVolumeFields();
 
     /** @brief Rechecks the active surface independently of selection. */
     void updateVolumeWarning();
@@ -156,10 +167,9 @@ private:
 
     QLabel* m_status = nullptr;
 
-    // Session settings survive deselection, pose edits and model replacement.
-    // Draft dimensions are independent of the last applied print volume.
+    // The panel owns editable text and presentation state.
+    // Applied dimensions belong to the viewport session.
     std::array<QLineEdit*, 3> m_volumeFields{};
-    std::optional<slicer::scene::PrintVolume> m_volume;
     QLabel* m_volumeInfo = nullptr;
     QLabel* m_volumeResult = nullptr;
     QString m_lastWarning;

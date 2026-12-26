@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.28)
 
 project(
     Slicer3D
-    VERSION 0.3.0
+    VERSION 0.4.0
     LANGUAGES CXX
 )
 
@@ -61,6 +61,7 @@ if(SLICER_BUILD_GUI)
         src/ui/ModelInformationPanel.cpp
         src/ui/TransformPanel.hpp
         src/ui/TransformPanel.cpp
+        src/ui/SupportPanel.hpp
         src/ui/GizmoDrag.hpp
         src/ui/TransformGizmo.hpp
         src/ui/Viewport.hpp
@@ -69,6 +70,8 @@ if(SLICER_BUILD_GUI)
         src/render/Renderer.cpp
         src/render/ReferenceRenderer.hpp
         src/render/ReferenceRenderer.cpp
+        src/render/PlatformRenderer.hpp
+        src/render/PlatformRenderer.cpp
     )
 
     # Enable Qt meta-object generation for graphical state signals.
@@ -85,6 +88,8 @@ if(SLICER_BUILD_GUI)
             src/render/shaders/basic.frag
             src/render/shaders/reference.vert
             src/render/shaders/reference.frag
+            src/render/shaders/grid.vert
+            src/render/shaders/grid.frag
     )
 
     target_include_directories(slicer PRIVATE

@@ -1,8 +1,8 @@
 #include "Viewport.hpp"
 #include "TransformGizmo.hpp"
 #include "render/Renderer.hpp"
-#include "render/ReferenceRenderer.hpp"
-#include "render/ReferenceGrid.hpp"
+#include "render/PlatformRenderer.hpp"
+#include "render/PlatformFrame.hpp"
 #include "render/SceneMatrices.hpp"
 #include "geometry/Picking.hpp"
 
@@ -77,6 +77,36 @@ const slicer::io::ImportedModel*
 Viewport::activeModel() const noexcept
 {
     return m_model.get();
+}
+
+// =============================================================
+// SESSION PRINT VOLUME
+// =============================================================
+
+void Viewport::applyPrintVolume(
+    slicer::math::Vector3 dimensions
+)
+{
+    // Commit the complete volume before notifying observers.
+    // Invalid dimensions leave the previous state untouched.
+    m_scene.applyPrintVolume(dimensions);
+
+    emit printVolumeChanged();
+
+    // Schedule a repaint without modifying camera framing,
+    // mesh buffers or the current transformation history.
+    update();
+}
+
+void Viewport::clearPrintVolume()
+{
+    // Clearing machine limits must remain independent of
+    // the imported model and its current transformation.
+    m_scene.clearPrintVolume();
+
+    emit printVolumeChanged();
+
+    update();
 }
 
 // =============================================================
@@ -207,7 +237,9 @@ void Viewport::placeSelectedObject(
 // OBJECT SELECTION
 // =============================================================
 
-void Viewport::selectObjectAt(const QPointF& position)
+void Viewport::selectObjectAt(
+    const QPointF& position,
+    bool preview)
 {
     if (
         !m_model ||
@@ -254,13 +286,23 @@ void Viewport::selectObjectAt(const QPointF& position)
         const double aspectRatio =
             viewportWidth / viewportHeight;
 
-        // Reuse the rendering projection, including adaptive
-        // clipping for the object and spatial references.
+        // Picking and rendering must share the same
+        // clipping interval.
+        const auto supportFrame =
+            slicer::render::prepareSupportFrame(
+                *m_referenceBounds,
+                m_object.get(),
+                m_scene,
+                m_supports,
+                m_supportPreview,
+                m_supports.selected()
+            );
+
         const auto matrices =
             slicer::render::prepareSceneMatrices(
                 m_camera,
                 aspectRatio,
-                *m_referenceBounds,
+                supportFrame.bounds,
                 m_object.get()
             );
 
@@ -272,13 +314,76 @@ void Viewport::selectObjectAt(const QPointF& position)
                 matrices.projection
             );
 
+        // =====================================================
+        // TEMPORARY SUPPORT PREVIEW
+        // =====================================================
+
+        if (preview)
+        {
+            using namespace slicer::scene;
+
+            const auto anchor = SupportAnchor::pick(
+                *m_object,
+                ray,
+                m_cut
+            );
+
+            if (anchor)
+            {
+                emit supportPicked(*anchor);
+            }
+            else
+            {
+                emit supportCancelled();
+            }
+
+            return;
+        }
+
+        // =====================================================
+        // REGULAR OBJECT SELECTION
+        // =====================================================
+
         const auto hit =
             slicer::geometry::pickFace(
                 m_model->imported.mesh,
                 m_object->transform().inverseMatrix(),
                 ray,
-                &m_model->bounds
+                &m_model->bounds,
+                m_cut,
+                m_object->faceTree()
             );
+
+        // =====================================================
+        // SUPPORT SELECTION
+        // =====================================================
+
+        const auto support = supportFrame.pick(
+            ray,
+            hit
+        );
+
+        if (support ||
+            m_supports.selected() ||
+            m_supportPreview)
+        {
+            m_supportPreview.reset();
+
+            m_supports.select(support);
+
+            m_node = 0;
+
+            emit supportsChanged(
+                support.has_value()
+            );
+
+            update();
+        }
+
+        if (support)
+        {
+            return;
+        }
 
         const bool selected = hit.has_value();
 
@@ -747,8 +852,562 @@ void Viewport::cancelObjectDrag()
 // INTERACTION EVENT MANAGEMENT
 // =============================================================
 
+// =============================================================
+// SUPPORT GIZMO SYNCHRONIZATION
+// =============================================================
+
+bool Viewport::syncSupport()
+{
+    const auto id = m_supports.selected();
+
+    if (!id ||
+        !m_object ||
+        (m_supportPreview && !m_grab))
+    {
+        return false;
+    }
+
+    try
+    {
+        const auto& s = m_supportPreview
+            ? *m_supportPreview
+            : m_supports.items().at(*id);
+
+        const auto placement =
+            slicer::scene::evaluateSupportBase(
+                s.anchor(),
+                *m_object,
+                s.base(),
+                s.profile().footRadius,
+                m_scene
+            );
+
+        if (!placement.axis)
+        {
+            return false;
+        }
+
+        // Ordered control points in world millimeters.
+        auto points = s.profile().bends;
+
+        points.insert(
+            points.begin(),
+            placement.axis->base
+        );
+
+        points.push_back(
+            placement.axis->contact
+        );
+
+        if (m_node >= points.size())
+        {
+            m_node = 0;
+        }
+
+        // Project with the same camera and logical
+        // viewport dimensions used by the object gizmo.
+        const auto view = m_camera.viewMatrix();
+
+        const auto f =
+            0.5 * height() /
+            std::tan(
+                m_camera.verticalFovRadians() / 2
+            );
+
+        std::vector<QPointF> screen;
+
+        for (const auto& p : points)
+        {
+            const auto q =
+                slicer::math::transformPoint(
+                    view,
+                    p
+                );
+
+            if (!(q.z < -1e-9))
+            {
+                return false;
+            }
+
+            screen.emplace_back(
+                width() * 0.5 - f * q.x / q.z,
+                height() * 0.5 + f * q.y / q.z
+            );
+        }
+
+        const bool bad = m_grab
+            ? m_grab->bad
+            : m_supports.status(
+                *id,
+                *m_object,
+                m_scene
+            ) != slicer::scene::Support::Approach::Clear;
+
+        // Reuse the original world-axis gizmo projection.
+        const slicer::scene::Transform pivot(
+            points[m_node]
+        );
+
+        m_transformGizmo->synchronize(
+            m_camera,
+            &pivot,
+            std::move(screen),
+            m_node,
+            bad
+        );
+
+        return true;
+    }
+    catch (const std::exception& e)
+    {
+        qWarning() << e.what();
+
+        return false;
+    }
+}
+
+// =============================================================
+// SUPPORT DRAG PREVIEW
+// =============================================================
+
+void Viewport::moveSupport(QPointF point)
+{
+    using namespace slicer;
+    using namespace slicer::scene;
+
+    auto& g = *m_grab;
+
+    m_supportPreview.reset();
+
+    g.bad = false;
+
+    update();
+
+    const auto delta = point - g.press;
+
+    // Distinguish selecting a control point from
+    // intentionally dragging it.
+    if (
+        delta.manhattanLength() <
+        QApplication::startDragDistance()
+    )
+    {
+        return;
+    }
+
+    g.bad = true;
+
+    if (!rect().contains(point.toPoint()))
+    {
+        return;
+    }
+
+    const auto id = m_supports.selected();
+
+    const auto& s =
+        m_supports.items().at(*id);
+
+    // Always start from the committed definition.
+    // This prevents cumulative cursor drift.
+    auto profile = s.profile();
+
+    auto base = s.base();
+
+    auto target = s.anchor();
+
+    const auto ray = [&](QPointF p)
+    {
+        return geometry::makePickRay(
+            2 * p.x() / width() - 1,
+            1 - 2 * p.y() / height(),
+            g.view,
+            g.projection
+        );
+    };
+
+    // =========================================================
+    // SURFACE-CONSTRAINED TIP
+    // =========================================================
+
+    if (m_node == profile.bends.size() + 1)
+    {
+        const auto hit = SupportAnchor::pick(
+            *m_object,
+            ray(point),
+            m_cut
+        );
+
+        if (!hit)
+        {
+            return;
+        }
+
+        // Preserve the original indexed mesh and
+        // construct a new barycentric binding.
+        target = *hit;
+    }
+    else
+    {
+        const auto placement = evaluateSupportBase(
+            target,
+            *m_object,
+            base,
+            profile.footRadius,
+            m_scene
+        );
+
+        if (!placement.axis)
+        {
+            return;
+        }
+
+        auto p = m_node
+            ? profile.bends.at(m_node - 1)
+            : placement.axis->base;
+
+        // =====================================================
+        // AXIS-CONSTRAINED TRANSLATION
+        // =====================================================
+
+        if (g.axis)
+        {
+            const auto d =
+                g.axis->displacementMm(delta);
+
+            if (!d || *d == 0)
+            {
+                return;
+            }
+
+            if (g.axis->axis == 0)
+            {
+                p.x += *d;
+            }
+
+            if (g.axis->axis == 1)
+            {
+                p.y += *d;
+            }
+
+            if (g.axis->axis == 2)
+            {
+                p.z += *d;
+            }
+        }
+        else
+        {
+            // =================================================
+            // PLANAR TRANSLATION AT CONSTANT HEIGHT
+            // =================================================
+
+            const auto a = ray(g.press);
+            const auto b = ray(point);
+
+            if (std::abs(a.direction.z) < MIN_DRAG_Z ||
+                std::abs(b.direction.z) < MIN_DRAG_Z)
+            {
+                return;
+            }
+
+            const auto xy = [&](
+                const geometry::PickRay& r
+            )
+            {
+                return math::add(
+                    r.origin,
+                    math::scale(
+                        r.direction,
+                        (p.z - r.origin.z) /
+                            r.direction.z
+                    )
+                );
+            };
+
+            const auto offset = math::subtract(
+                xy(b),
+                xy(a)
+            );
+
+            p.x += offset.x;
+            p.y += offset.y;
+        }
+
+        if (m_node)
+        {
+            profile.bends.at(m_node - 1) = p;
+        }
+        else
+        {
+            // Direct manipulation fixes the foot
+            // at its chosen bed coordinates.
+            base = FixedBase{p.x, p.y};
+        }
+    }
+
+    // =========================================================
+    // TEMPORARY GEOMETRY AND COLLISION VALIDATION
+    // =========================================================
+
+    m_supportPreview.emplace(
+        target,
+        base,
+        std::move(profile)
+    );
+
+    g.bad = m_supports.check(
+        *m_supportPreview,
+        *m_object,
+        m_scene,
+        id
+    ) != Support::Approach::Clear;
+}
+
+// =============================================================
+// SUPPORT EVENT DISPATCH
+// =============================================================
+
+bool Viewport::supportEvent(QEvent* event)
+{
+    const auto type = event->type();
+
+    const auto id = m_supports.selected();
+
+    const auto stop = [this]
+    {
+        m_grab.reset();
+
+        m_supportPreview.reset();
+
+        m_transformGizmo->setHighlightedAxis(
+            std::nullopt
+        );
+
+        update();
+    };
+
+    try
+    {
+        // =====================================================
+        // ACTIVE SUPPORT DRAG
+        // =====================================================
+
+        if (m_grab)
+        {
+            if (
+                type == QEvent::MouseMove ||
+                type == QEvent::MouseButtonRelease
+            )
+            {
+                auto* e =
+                    static_cast<QMouseEvent*>(event);
+
+                if (
+                    type == QEvent::MouseMove &&
+                    e->buttons() == Qt::LeftButton
+                )
+                {
+                    moveSupport(e->position());
+
+                    return true;
+                }
+
+                if (
+                    type == QEvent::MouseButtonRelease &&
+                    e->button() == Qt::LeftButton
+                )
+                {
+                    // Validate the final cursor position
+                    // before recording a single operation.
+                    moveSupport(e->position());
+
+                    const bool saved =
+                        !m_grab->bad &&
+                        m_supportPreview &&
+                        m_history.change(
+                            m_supports,
+                            std::move(m_supportPreview),
+                            *m_object,
+                            m_scene
+                        );
+
+                    stop();
+
+                    if (saved)
+                    {
+                        emit supportsChanged(false);
+                    }
+
+                    return true;
+                }
+
+                stop();
+            }
+            else if (
+                type == QEvent::FocusOut ||
+                type == QEvent::UngrabMouse ||
+                type == QEvent::Wheel ||
+                type == QEvent::Resize ||
+                type == QEvent::MouseButtonPress ||
+                type == QEvent::KeyPress
+            )
+            {
+                // Interruptions discard the temporary
+                // support without recording history.
+                stop();
+
+                if (type == QEvent::KeyPress)
+                {
+                    return true;
+                }
+            }
+        }
+
+        if (!id || !m_object || m_drag)
+        {
+            return false;
+        }
+
+        // =====================================================
+        // KEYBOARD REMOVAL
+        // =====================================================
+
+        if (type == QEvent::KeyPress)
+        {
+            auto* key =
+                static_cast<QKeyEvent*>(event);
+
+            if (
+                key->key() == Qt::Key_Delete &&
+                key->modifiers() == Qt::NoModifier
+            )
+            {
+                if (
+                    !key->isAutoRepeat() &&
+                    m_history.change(
+                        m_supports,
+                        std::nullopt,
+                        *m_object,
+                        m_scene
+                    )
+                )
+                {
+                    stop();
+
+                    emit supportsChanged(false);
+                }
+
+                return true;
+            }
+        }
+
+        // =====================================================
+        // CONTROL POINT AND AXIS PICKING
+        // =====================================================
+
+        if (
+            type != QEvent::MouseButtonPress ||
+            !m_referenceBounds ||
+            m_supportPreview ||
+            !width() ||
+            !height()
+        )
+        {
+            return false;
+        }
+
+        auto* e = static_cast<QMouseEvent*>(event);
+
+        if (
+            e->buttons() != Qt::LeftButton ||
+            e->modifiers() != Qt::NoModifier ||
+            !syncSupport()
+        )
+        {
+            return false;
+        }
+
+        const auto p = e->position();
+
+        const auto node =
+            m_transformGizmo->nodeAt(p);
+
+        auto axis =
+            m_transformGizmo->pickTranslationAxis(p);
+
+        // Explicit control points take precedence
+        // over overlapping translation arrows.
+        if (node)
+        {
+            m_node = *node;
+
+            axis.reset();
+        }
+        else if (!axis)
+        {
+            return false;
+        }
+
+        const auto frame =
+            slicer::render::prepareSupportFrame(
+                *m_referenceBounds,
+                m_object.get(),
+                m_scene,
+                m_supports,
+                std::nullopt
+            );
+
+        const auto matrices =
+            slicer::render::prepareSceneMatrices(
+                m_camera,
+                double(width()) / height(),
+                frame.bounds,
+                m_object.get()
+            );
+
+        setFocus(Qt::MouseFocusReason);
+
+        // Preserve the initial camera projection for
+        // the complete drag interaction.
+        m_grab = Grab{
+            p,
+            axis,
+            matrices.view,
+            matrices.projection
+        };
+
+        if (axis)
+        {
+            m_transformGizmo->setHighlightedAxis(
+                axis->axis
+            );
+        }
+
+        update();
+
+        return true;
+    }
+    catch (const std::exception& e)
+    {
+        stop();
+
+        qWarning()
+            << "Support interaction failed:"
+            << e.what();
+
+        return true;
+    }
+
+    return false;
+}
+
 bool Viewport::event(QEvent* event)
 {
+    if (supportEvent(event))
+    {
+        event->accept();
+
+        return true;
+    }
     // =========================================================
     // EXPLICIT INTERACTION CANCELLATION
     // =========================================================
@@ -852,6 +1511,20 @@ void Viewport::mousePressEvent(QMouseEvent* event)
     )
     {
         setFocus(Qt::MouseFocusReason);
+
+        // Shift-click requests a temporary support preview
+        // without starting a transformation gesture.
+        if (event->modifiers() == Qt::ShiftModifier)
+        {
+            selectObjectAt(
+                event->position(),
+                true
+            );
+
+            event->accept();
+
+            return;
+        }
 
         // Graphical manipulators take priority over
         // the underlying mesh geometry.
@@ -1031,6 +1704,16 @@ void Viewport::replaceModel(
 
     m_model = std::move(candidate->model);
 
+    // Invalidate geometry associated with the previous
+    // object only after successful model replacement.
+    m_grab.reset();
+
+    m_node = 0;
+
+    m_supports.modelReplaced();
+
+    m_supportPreview.reset();
+
     // Start a new transformation timeline only after
     // successful replacement of the imported model.
     //
@@ -1175,17 +1858,12 @@ void Viewport::initializeGL()
 
     try
     {
-        // Spatial references are available even when
-        // no printable model has been imported.
-        const auto references =
-            slicer::render::buildReferenceGrid();
-
+        // Spatial references remain available independently
+        // of imported geometry and configured machine dimensions.
         auto referenceRenderer =
-            std::make_unique<ReferenceRenderer>();
+            std::make_unique<PlatformRenderer>();
 
-        if (!referenceRenderer->initialize(
-                *m_gl,
-                references))
+        if (!referenceRenderer->initialize(*m_gl))
         {
             m_graphicsError = QStringLiteral(
                 "Reference renderer initialization failed. "
@@ -1200,7 +1878,13 @@ void Viewport::initializeGL()
         m_referenceRenderer =
             std::move(referenceRenderer);
 
-        m_referenceBounds = references.bounds;
+        // The procedural XY plane has no finite world-space bounds.
+        // Retain the world origin as the reference clipping anchor.
+        // Machine dimensions must never change automatic framing.
+        m_referenceBounds = slicer::geometry::AABB{
+            {0.0, 0.0, 0.0},
+            {0.0, 0.0, 0.0}
+        };
     }
     catch (const std::exception& error)
     {
@@ -1275,7 +1959,7 @@ void Viewport::paintGL()
     //
     // Only selected, renderable objects expose their
     // transformation controls.
-    if (m_transformGizmo)
+    if (m_transformGizmo && !syncSupport())
     {
         const bool gizmoVisible =
             m_functionsReady &&
@@ -1297,8 +1981,8 @@ void Viewport::paintGL()
         return;
     }
 
-    // Both mesh and reference rendering share
-    // the same depth testing configuration.
+    // Opaque geometry and the Z axis use depth testing.
+    // The procedural XY background temporarily disables it.
     m_gl->glEnable(GL_DEPTH_TEST);
     m_gl->glDepthFunc(GL_LESS);
     m_gl->glDepthMask(GL_TRUE);
@@ -1343,15 +2027,69 @@ void Viewport::paintGL()
             static_cast<double>(width()) /
             static_cast<double>(height());
 
-        // Prepare the camera and object transformations
-        // using a shared perspective clipping interval.
+        // Include support geometry in the shared clipping
+        // interval without changing automatic camera framing.
+        const auto supportFrame =
+            slicer::render::prepareSupportFrame(
+                *m_referenceBounds,
+                m_object.get(),
+                m_scene,
+                m_supports,
+                m_supportPreview,
+                m_supports.selected(),
+                m_grab.has_value()
+            );
+
         const auto matrices =
             slicer::render::prepareSceneMatrices(
                 m_camera,
                 aspectRatio,
-                *m_referenceBounds,
+                supportFrame.bounds,
                 m_object.get()
             );
+
+        // Query the physical OpenGL viewport instead of assuming
+        // that Qt logical pixels match framebuffer pixels.
+        GLint viewport[4]{};
+
+        m_gl->glGetIntegerv(
+            GL_VIEWPORT,
+            viewport
+        );
+
+        std::optional<slicer::render::PlatformFrame> platform;
+
+        if (viewport[2] > 0 && viewport[3] > 0)
+        {
+            try
+            {
+                platform = slicer::render::preparePlatformFrame(
+                    m_camera.position(),
+                    matrices.view,
+                    matrices.projection,
+                    m_camera.distance(),
+                    viewport[3],
+                    m_scene.printVolume()
+                );
+
+                // The background never writes depth. Coplanar mesh
+                // surfaces retain priority over visual references.
+                m_referenceRenderer->drawPlane(
+                    *m_gl,
+                    *platform
+                );
+            }
+            catch (const std::exception& error)
+            {
+                platform.reset();
+
+                // A failed visual reference must not prevent
+                // an otherwise valid model from being rendered.
+                qWarning()
+                    << "Platform frame preparation failed:"
+                    << error.what();
+            }
+        }
 
         // Object transformations affect only mesh uniforms.
         // The original vertex buffer remains unchanged.
@@ -1360,17 +2098,47 @@ void Viewport::paintGL()
             m_renderer->renderMesh(
                 *m_gl,
                 *matrices.mesh,
-                m_objectSelected
+                m_objectSelected,
+                {}, false, m_cut
             );
+
+            // ================================================
+            // MANUAL SUPPORTS AND TEMPORARY PREVIEW
+            // ================================================
+
+            for (const auto& draw : supportFrame.draws)
+            {
+                try
+                {
+                    m_renderer->renderMesh(
+                        *m_gl,
+                        matrices.world,
+                        draw.selected,
+                        draw.mesh,
+                        draw.invalid
+                    );
+                }
+                catch (const std::exception& error)
+                {
+                    // A failed support upload must preserve
+                    // the remaining visible scene.
+                    qWarning()
+                        << "Support upload failed:"
+                        << error.what();
+                }
+            }
         }
 
-        // Spatial references remain fixed in world space.
-        // Both renderers share the existing depth buffer.
-        m_referenceRenderer->render(
-            *m_gl,
-            matrices.view,
-            matrices.projection
-        );
+        // The positive Z axis is a three-dimensional reference.
+        // Visible mesh surfaces may occlude it.
+        if (platform && platform->zView)
+        {
+            m_referenceRenderer->drawZ(
+                *m_gl,
+                *platform->zView,
+                matrices.projection
+            );
+        }
     }
     catch (const std::exception& error)
     {
@@ -1708,7 +2476,7 @@ void Viewport::mouseMoveEvent(
         event->buttons() == Qt::NoButton
     )
     {
-        if (isObjectSelected())
+        if (isObjectSelected() || m_supports.selected())
         {
             m_transformGizmo->updateHover(
                 event->position()
@@ -1974,7 +2742,7 @@ bool Viewport::handleHistoryKey(
 {
     if (
         !hasFocus() ||
-        !isObjectSelected()
+        !m_object
     )
     {
         return false;
@@ -2034,11 +2802,21 @@ bool Viewport::handleHistoryKey(
                 // geometric and graphical validation path
                 // used by ordinary transformations.
                 installPose(pose);
-            }
+
+                m_supports.select(std::nullopt);
+
+                m_objectSelected = true;
+            },
+            &m_supports
         );
 
         if (restored)
         {
+            m_supportPreview.reset();
+
+            m_node = 0;
+
+            emit supportsChanged(false);
             // Notify observers only after both the object
             // transformation and history cursor have been
             // committed successfully.
@@ -2067,6 +2845,17 @@ void Viewport::keyPressEvent(
     QKeyEvent* event
 )
 {
+    // Cancel the temporary support without modifying
+    // the collection or object transformation history.
+    if (event->key() == Qt::Key_Escape)
+    {
+        emit supportCancelled();
+
+        event->accept();
+
+        return;
+    }
+
     // History commands take priority over ordinary object
     // manipulation and camera keyboard controls.
     if (handleHistoryKey(*event))

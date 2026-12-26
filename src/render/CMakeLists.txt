@@ -8,6 +8,11 @@ add_library(slicer_render_data STATIC
     RenderMesh.cpp
     ReferenceGrid.hpp
     ReferenceGrid.cpp
+    GridProjection.hpp
+    GridProjection.cpp
+    ReferenceLayout.hpp
+    ReferenceLayout.cpp
+    PlatformFrame.hpp
 )
 
 target_include_directories(slicer_render_data PUBLIC
