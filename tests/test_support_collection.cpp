@@ -1414,5 +1414,66 @@ int main()
                g.check(peer, owner, scene) == Approach::PeerHit;
     });
 
+    runner.run("Discarding redo releases unreachable support definitions", [&]
+    {
+        PoseHistory history;
+        SupportCollection group;
+        const auto token = object.identity();
+        const auto baseline = token.use_count();
+        if (!history.change(group, first, object, scene) ||
+            !history.change(group, second, object, scene) ||
+            !history.restore(D::Undo, [](auto) {}, &group) ||
+            !history.restore(D::Undo, [](auto) {}, &group)) return false;
+        auto pose = history.current();
+        pose.translation.x = 2;
+        history.record(pose);
+        return token.use_count() == baseline &&
+               !history.restore(D::Redo, [](auto) {}, &group);
+    });
+
+    runner.run("Advancing the history baseline releases its incoming edge", [&]
+    {
+        PoseHistory history;
+        SupportCollection group;
+        const auto token = object.identity();
+        const auto baseline = token.use_count();
+        if (!history.change(group, first, object, scene) ||
+            !history.change(group, std::nullopt, object, scene)) return false;
+        for (int i = 1; i <= 100; ++i)
+        {
+            auto pose = history.current();
+            pose.translation.x = i;
+            history.record(pose);
+        }
+        return token.use_count() == baseline;
+    });
+
+    runner.run("BVH retains an off-axis obstacle after an affine pose change", [&]
+    {
+        auto model = part;
+        for (int i = 0; i < 80; ++i)
+        {
+            const double x = i == 45 ? 4.3 : 100.0 + i;
+            const auto k = model.addVertex({x, 6, 6});
+            model.addVertex({x + 0.1, 6, 6});
+            model.addVertex({x, 6.1, 6});
+            model.addFace(k, k + 1, k + 2);
+        }
+        ObjectState part2(model, geometry::boundingBox(model).value());
+        const auto hit = SupportAnchor::pick(
+            part2, {{4, 6, 0}, {0, 0, 1}, 25}
+        ).value();
+        const Support body(hit, ProjectedBase{}, p);
+        auto pose = part2.transform().pose();
+        pose.rotation = math::Quaternion::fromAxisAngle({0, 0, 1}, 0.75);
+        pose.scale = {1.2, 0.7, 1};
+        pose.translation = {1, 3, 0};
+        part2.setPose(pose);
+        SceneState large;
+        large.applyPrintVolume({500, 500, 25});
+        return body.approach(part2, large) == Approach::Clear &&
+               body.clearance(part2, large) == Approach::ModelHit;
+    });
+
     return runner.finish();
 }

@@ -46,6 +46,22 @@ namespace slicer::scene
             return m_mesh;
         }
 
+        /** @return Borrowed local index or nullptr for a direct scan. O(1). */
+        [[nodiscard]] const geometry::FaceTree* faceTree() const noexcept
+        {
+            return m_tree.get();
+        }
+
+        /**
+         * @return Local surface bounds in mm or no value without faces.
+         * Excludes unreferenced positions from cut slider endpoints. O(1).
+         */
+        [[nodiscard]] std::optional<geometry::AABB> localSurfaceBounds() const noexcept
+        {
+            if (m_mesh.faceCount() == 0) return std::nullopt;
+            return m_referenced ? m_surfaceLocal : m_local;
+        }
+
         /** @return Cached bounds of all local vertices in millimeters. */
         [[nodiscard]] const geometry::AABB& localBounds() const noexcept
         {
@@ -64,8 +80,8 @@ namespace slicer::scene
          *         coordinates or inverted bounds.
          * @throws std::overflow_error for unrepresentable dimensions.
          *
-         * Construction visits faces once in O(V + F) time with O(V)
-         * temporary storage. Fully indexed meshes release the mask.
+         * Construction takes expected O(V + F log F) time and O(V + F)
+         * storage. Pose copies share the immutable acceleration structure.
          */
         ObjectState(
             const geometry::Mesh& mesh,
@@ -155,6 +171,8 @@ namespace slicer::scene
     private:
         const std::shared_ptr<const Identity> m_identity =
             std::make_shared<const Identity>();
+
+        std::shared_ptr<const geometry::FaceTree> m_tree;
 
         // Non-owning reference to the original indexed geometry.
         const geometry::Mesh& m_mesh;

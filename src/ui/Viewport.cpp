@@ -350,7 +350,8 @@ void Viewport::selectObjectAt(
                 m_object->transform().inverseMatrix(),
                 ray,
                 &m_model->bounds,
-                m_cut
+                m_cut,
+                m_object->faceTree()
             );
 
         // =====================================================

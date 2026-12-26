@@ -177,6 +177,21 @@ namespace slicer::scene
                 std::move(used)
             );
         }
+
+        // Build once during CPU import. Optional acceleration must not
+        // reject an otherwise usable mesh when storage is insufficient.
+        try
+        {
+            m_tree = std::make_shared<const geometry::FaceTree>(mesh);
+        }
+        catch (const std::bad_alloc&)
+        {
+            m_tree.reset();
+        }
+        catch (const std::length_error&)
+        {
+            m_tree.reset();
+        }
     }
 
     // =========================================================

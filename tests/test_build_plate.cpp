@@ -1,7 +1,7 @@
 #include <limits>
 
 #include "ImportTestSupport.hpp"
-#include "scene/BuildPlate.hpp"
+#include "scene/PrintVolume.hpp"
 
 int main()
 {

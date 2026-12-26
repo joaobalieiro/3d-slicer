@@ -9,6 +9,7 @@
 #include <QKeySequence>
 #include <QLabel>
 #include <QLineEdit>
+#include <QLocale>
 #include <QPushButton>
 #include <QPlainTextEdit>
 #include <QStringList>
@@ -100,7 +101,9 @@ public:
             v.m_cut = {};
             if (mode > 0 && v.m_object)
             {
-                const auto& box = v.m_object->localBounds();
+                const auto box = v.m_object->localSurfaceBounds().value_or(
+                    v.m_object->localBounds()
+                );
                 const auto a = box.minimum;
                 const auto b = box.maximum;
                 const double lo[]{a.x, a.y, a.z};
@@ -450,6 +453,16 @@ public:
     }
 
 private:
+    /**
+     * @brief Formats a finite millimeter value for decimal round trips.
+     * @param value Dimension or coordinate in mm.
+     * @return Shortest representation accepted by the C-locale parser.
+     */
+    static QString millimeters(double value)
+    {
+        return QLocale::c().toString(value, 'g', QLocale::FloatingPointShortest);
+    }
+
     Profile lastProfile{
         1.8,
         0.55,
@@ -506,9 +519,9 @@ private:
         for (const auto& b : p.bends)
         {
             lines <<
-                QString::number(b.x, 'g', 17) + " " +
-                QString::number(b.y, 'g', 17) + " " +
-                QString::number(b.z, 'g', 17);
+                millimeters(b.x) + " " +
+                millimeters(b.y) + " " +
+                millimeters(b.z);
         }
 
         joints->setPlainText(
@@ -528,7 +541,7 @@ private:
         for (std::size_t i = 0; i < 7; ++i)
         {
             fields[i]->setText(
-                QString::number(values[i], 'g', 17)
+                millimeters(values[i])
             );
         }
 
@@ -551,11 +564,11 @@ private:
                     anchor->worldPoint(*v.m_object))
             {
                 fields[8]->setText(
-                    QString::number(point->x, 'g', 17)
+                    millimeters(point->x)
                 );
 
                 fields[9]->setText(
-                    QString::number(point->y, 'g', 17)
+                    millimeters(point->y)
                 );
             }
         }
@@ -753,11 +766,11 @@ private:
             fixed->setChecked(true);
 
             fields[8]->setText(
-                QString::number(xy->x, 'g', 17)
+                millimeters(xy->x)
             );
 
             fields[9]->setText(
-                QString::number(xy->y, 'g', 17)
+                millimeters(xy->y)
             );
         }
         else
@@ -975,11 +988,11 @@ private:
                 fixed->setChecked(true);
 
                 fields[8]->setText(
-                    QString::number(xy.x, 'g', 17)
+                    millimeters(xy.x)
                 );
 
                 fields[9]->setText(
-                    QString::number(xy.y, 'g', 17)
+                    millimeters(xy.y)
                 );
 
                 // Publish the preview only after the editor

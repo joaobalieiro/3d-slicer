@@ -219,4 +219,66 @@ namespace slicer::geometry
 
         return count;
     }
+
+    FaceTree::FaceTree(const Mesh& mesh)
+        : m_owner(&mesh), m_order(mesh.faceCount())
+    {
+        if (m_order.empty()) return;
+        std::iota(m_order.begin(), m_order.end(), std::size_t{0});
+        const auto& vertices = mesh.vertices();
+        const auto& faces = mesh.faces();
+
+        // The leaf size trades node storage for exact triangle tests.
+        // Every face occurs once, including zero-area triangles.
+        constexpr std::size_t leafSize = 12;
+        const auto split = [&](auto&& recurse, std::size_t first,
+                               std::size_t end) -> void
+        {
+            const auto p = vertices[faces[m_order[first]].indices[0]];
+            AABB box{p, p};
+            for (auto i = first; i < end; ++i)
+            {
+                for (auto v : faces[m_order[i]].indices)
+                {
+                    box.include(vertices[v]);
+                }
+            }
+            const auto index = m_nodes.size();
+            m_nodes.push_back({box});
+            if (end - first <= leafSize)
+            {
+                m_nodes[index].first = first;
+                m_nodes[index].end = end;
+            }
+            else
+            {
+                const auto d = math::subtract(box.maximum, box.minimum);
+                const auto coord = d.x >= d.y && d.x >= d.z
+                    ? &math::Vector3::x
+                    : d.y >= d.z ? &math::Vector3::y : &math::Vector3::z;
+                const auto key = [&](std::size_t id)
+                {
+                    const auto& f = faces[id].indices;
+                    const double x = vertices[f[0]].*coord;
+                    const double y = vertices[f[1]].*coord;
+                    const double z = vertices[f[2]].*coord;
+                    return std::midpoint((std::min)({x, y, z}),
+                                         (std::max)({x, y, z}));
+                };
+                const auto mid = first + (end - first) / 2;
+                auto begin = m_order.begin();
+                std::nth_element(begin + first, begin + mid, begin + end,
+                    [&](auto a, auto b)
+                    {
+                        const double x = key(a), y = key(b);
+                        return x == y ? a < b : x < y;
+                    });
+                recurse(recurse, first, mid);
+                recurse(recurse, mid, end);
+            }
+            // Child allocation may have invalidated node references.
+            m_nodes[index].skip = m_nodes.size();
+        };
+        split(split, 0, m_order.size());
+    }
 }

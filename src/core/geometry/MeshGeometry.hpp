@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <optional>
+#include <vector>
 
 #include "Mesh.hpp"
 
@@ -208,4 +209,75 @@ namespace slicer::geometry
         const Mesh& mesh,
         double areaToleranceMm2
     );
+
+    /**
+     * @brief Immutable, flat bounding volume hierarchy over original face IDs.
+     *
+     * Nodes are stored in preorder. Skipping a subtree needs no stack.
+     * @pre The input mesh must remain alive, unmoved and unmodified.
+     * All box coordinates are local millimeters. Construction uses O(F)
+     * storage and expected O(F log F) time for F faces.
+     */
+    class FaceTree final
+    {
+    public:
+        /**
+         * @param mesh Borrowed local geometry.
+         * @throws std::bad_alloc or std::length_error on storage failure.
+         */
+        explicit FaceTree(const Mesh& mesh);
+        FaceTree(const Mesh&&) = delete;
+        FaceTree(const FaceTree&) = delete;
+        FaceTree& operator=(const FaceTree&) = delete;
+
+        /**
+         * @brief Enumerates conservative candidates without allocating.
+         * @param mesh Mesh being queried.
+         * @param tree Optional index. A different owner forces a full scan.
+         * @param overlaps Predicate that may reject an entire local box.
+         * @param test Exact test taking an original face ID, true to stop.
+         * @return True on early termination. Callback exceptions propagate.
+         * O(F) worst-case time for constant-cost callbacks, O(1) extra space.
+         */
+        template<class Overlaps, class Test>
+        static bool visit(const Mesh& mesh, const FaceTree* tree,
+                          Overlaps overlaps, Test test)
+        {
+            if (!tree || tree->m_owner != &mesh)
+            {
+                for (std::size_t i = 0; i < mesh.faceCount(); ++i)
+                {
+                    if (test(i)) return true;
+                }
+                return false;
+            }
+
+            for (std::size_t i = 0; i < tree->m_nodes.size();)
+            {
+                const auto& node = tree->m_nodes[i];
+                if (!overlaps(node.box))
+                {
+                    i = node.skip;
+                    continue;
+                }
+                for (auto j = node.first; j < node.end; ++j)
+                {
+                    if (test(tree->m_order[j])) return true;
+                }
+                ++i;
+            }
+            return false;
+        }
+
+    private:
+        struct Node
+        {
+            AABB box;
+            std::size_t first{}, end{}, skip{};
+        };
+
+        const Mesh* m_owner;
+        std::vector<std::size_t> m_order;
+        std::vector<Node> m_nodes;
+    };
 }

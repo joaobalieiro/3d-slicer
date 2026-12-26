@@ -41,7 +41,8 @@ namespace slicer::scene
                 object.transform().inverseMatrix(),
                 ray,
                 &object.localBounds(),
-                cut
+                cut,
+                object.faceTree()
             );
 
             if (!hit || !hit->frontFacing)
@@ -50,6 +51,26 @@ namespace slicer::scene
             }
 
             return SupportAnchor(object, *hit);
+        }
+
+        /**
+         * @brief Transforms the oriented unit normal by the inverse transpose.
+         * @param object Current owner or pose preview.
+         * @return A unit world vector, or no value for a stale or flat face.
+         * @throws std::overflow_error On unrepresentable calculations.
+         * Time and extra space are O(1).
+         */
+        [[nodiscard]] std::optional<math::Vector3> worldNormal(
+            const ObjectState& object) const
+        {
+            if (!m_owner || m_owner != object.identity()) return std::nullopt;
+            const auto n = geometry::faceUnitNormal(object.mesh(), m_face);
+            if (!n) return std::nullopt;
+            const auto w = math::transform(
+                math::transpose(object.transform().inverseMatrix()),
+                {n->x, n->y, n->z, 0}
+            );
+            return math::normalize({w.x, w.y, w.z});
         }
 
         /** @return Original triangle index in the owning mesh. */

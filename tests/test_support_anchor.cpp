@@ -299,5 +299,119 @@ int main()
                ).value().faceIndex() == 0;
     });
 
+    runner.run("World normals use the inverse transpose and guard ownership", [&]
+    {
+        geometry::Mesh slope;
+        slope.addVertex({0, 0, 0});
+        slope.addVertex({6, 0, 6});
+        slope.addVertex({0, 6, 0});
+        slope.addFace(0, 1, 2);
+        ObjectState part(slope, geometry::boundingBox(slope).value());
+        const auto target = SupportAnchor::pick(part, ray).value();
+        auto pose = part.transform().pose();
+        pose.scale = {2, 1, 3};
+        part.setPose(pose);
+        return at(target.worldNormal(part), math::normalize({-3, 0, 2}).value()) &&
+               !target.worldNormal(object);
+    });
+
+    geometry::Mesh tiles;
+    for (int i = 0; i < 96; ++i)
+    {
+        const auto x = static_cast<double>((i * 37) % 32);
+        const auto z = static_cast<double>(i / 32);
+        const auto id = tiles.addVertex({x, 0, z});
+        tiles.addVertex({x + 1, 0, z});
+        tiles.addVertex({x, 1, z});
+        if (i >= 64) tiles.addFace(id, id + 2, id + 1);
+        else tiles.addFace(id, id + 1, id + 2);
+    }
+    ObjectState tiled(tiles, geometry::boundingBox(tiles).value());
+
+    runner.run("BVH agrees with direct picking under cuts, rotations and scale", [&]
+    {
+        auto moved = tiled;
+        auto pose = moved.transform().pose();
+        pose.rotation = math::Quaternion::fromEuler({0.3, -0.4, 0.7});
+        pose.translation = {5, 7, -3};
+        pose.scale = {0.7, 2, 3};
+        moved.setPose(pose);
+        if (!tiled.faceTree() || moved.faceTree() != tiled.faceTree()) return false;
+        const auto& model = moved.transform().modelMatrix();
+        const auto& inv = moved.transform().inverseMatrix();
+        const auto dir = math::normalize(
+            math::transformDirection(model, {0, 0, -1})
+        ).value();
+        for (int i = -1; i <= 32; ++i)
+        {
+            const geometry::PickRay probe{
+                math::transformPoint(model, {i + 0.25, 0.25, 5}), dir, 30
+            };
+            for (float z : {-3.f, -1.5f, -0.5f, 1.f})
+            {
+                const std::array<float, 4> cut{0, 0, 1, z};
+                const auto direct = geometry::pickFace(tiles, inv, probe, nullptr, cut);
+                const auto fast = geometry::pickFace(
+                    tiles, inv, probe, nullptr, cut, moved.faceTree()
+                );
+                if (bool(direct) != bool(fast)) return false;
+                if (fast && (direct->distance != fast->distance ||
+                    direct->faceIndex != fast->faceIndex ||
+                    direct->frontFacing != fast->frontFacing ||
+                    direct->weights != fast->weights)) return false;
+            }
+        }
+        return true;
+    });
+
+    runner.run("An unrelated BVH falls back to the original mesh", [&]
+    {
+        const auto hit = geometry::pickFace(
+            mesh, math::identity(), ray, nullptr, {}, tiled.faceTree()
+        );
+        return hit && hit->faceIndex == 0 && hit->distance == 10;
+    });
+
+    runner.run("Equal-depth candidates keep original order across BVH leaves", [&]
+    {
+        geometry::Mesh overlap;
+        for (int i = 0; i < 48; ++i)
+        {
+            const double x = i == 0 ? 100 : -100;
+            const auto k = overlap.addVertex({-120 + x, -20, 0});
+            overlap.addVertex({120 + x, -20, 0});
+            overlap.addVertex({0, 20, 0});
+            overlap.addFace(k, k + 1, k + 2);
+        }
+        const ObjectState part(overlap, geometry::boundingBox(overlap).value());
+        return SupportAnchor::pick(part, ray).value().faceIndex() == 0;
+    });
+
+    runner.run("A narrow ray prunes unrelated leaves on a planar grid", [&]
+    {
+        std::size_t visited = 0;
+        geometry::FaceTree::visit(tiles, tiled.faceTree(),
+            [](const auto& bounds)
+            {
+                return bounds.minimum.x <= 0.25 && bounds.maximum.x >= 0.25;
+            },
+            [&](std::size_t) { ++visited; return false; });
+        return visited >= 3 && visited < tiles.faceCount();
+    });
+
+    runner.run("Unused OBJ positions do not stretch the cut range", [&]
+    {
+        auto extra = mesh;
+        extra.addVertex({1000000, 1000000, 1000000});
+        ObjectState part(extra, geometry::boundingBox(extra).value());
+        auto pose = part.transform().pose();
+        pose.translation = {10, 20, 30};
+        part.setPose(pose);
+        const auto local = part.localSurfaceBounds();
+        return local && local->maximum.x == 6 && local->maximum.z == 0 &&
+               part.localBounds().maximum.x == 1000000 &&
+               part.surfaceBounds().value().maximum.z == 30;
+    });
+
     return runner.finish();
 }

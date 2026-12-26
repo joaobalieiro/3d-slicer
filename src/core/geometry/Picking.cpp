@@ -285,7 +285,8 @@ namespace slicer::geometry
         const math::Matrix4& inverseModel,
         const PickRay& ray,
         const AABB* localBounds,
-        std::array<float, 4> cut
+        std::array<float, 4> cut,
+        const FaceTree* tree
     )
     {
         const auto origin = math::transformPoint(
@@ -343,7 +344,13 @@ namespace slicer::geometry
 
         double closest = ray.maxDistance;
 
-        for (std::size_t i = 0; i < faces.size(); ++i)
+        const auto overlaps = [&](const AABB& box)
+        {
+            return mayIntersectBounds(box, origin, direction, closest);
+        };
+
+        const bool twoSided = cut[0] || cut[1] || cut[2];
+        const auto test = [&](std::size_t i)
         {
             const auto& indices = faces[i].indices;
 
@@ -377,11 +384,10 @@ namespace slicer::geometry
             );
 
             // Match the renderer without changing the vertex order.
-            const bool twoSided = cut[0] || cut[1] || cut[2];
 
             if (det <= threshold || (!front && !twoSided))
             {
-                continue;
+                return false;
             }
 
             // =================================================
@@ -396,7 +402,7 @@ namespace slicer::geometry
 
             if (u < 0.0 || u > det)
             {
-                continue;
+                return false;
             }
 
             const auto q = math::cross(offset, ab);
@@ -405,7 +411,7 @@ namespace slicer::geometry
 
             if (v < 0.0 || v > det - u)
             {
-                continue;
+                return false;
             }
 
             // =================================================
@@ -416,7 +422,9 @@ namespace slicer::geometry
                 math::dot(ac, q) / signedDet
             );
 
-            if (t >= 0.0 && t < closest)
+            // Tree traversal can reorder equal-depth hits.
+            if (t >= 0.0 && (t < closest ||
+                (hit && t == closest && i < hit->faceIndex)))
             {
                 // Reject hidden hits before shortening the ray.
                 const math::Vector3 n{cut[0], cut[1], cut[2]};
@@ -427,7 +435,7 @@ namespace slicer::geometry
 
                 if (side > 0.0)
                 {
-                    continue;
+                    return false;
                 }
 
                 closest = t;
@@ -441,7 +449,9 @@ namespace slicer::geometry
                     front
                 };
             }
-        }
+            return false;
+        };
+        FaceTree::visit(mesh, tree, overlaps, test);
 
         return hit;
     }

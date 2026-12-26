@@ -2,7 +2,7 @@
 
 ## 1. Overview
 
-This document covers the Phase 2 implementation in [v0.3.0](../README.md#download-for-windows), built from [`663df89`](https://github.com/joaobalieiro/3d-slicer/commit/663df8944e54d7d3017a0eb2baf8ddc2f6555a53). The C++20 core keeps geometry and object state independent of Qt and OpenGL. The graphical application edits one model at a time. The [Phase 1 audit](#13-phase-1-technical-audit) records the original viewer, and the [Phase 2 audit](#15-phase-2-technical-audit) covers object manipulation.
+The current source adds [Phase 3 manual supports](#16-phase-3-technical-audit) to the Phase 2 implementation in [v0.3.0](../README.md#download-for-windows), built from [`663df89`](https://github.com/joaobalieiro/3d-slicer/commit/663df8944e54d7d3017a0eb2baf8ddc2f6555a53). The C++20 core keeps geometry and object state independent of Qt and OpenGL. The graphical application edits one model at a time. The [Phase 1 audit](#13-phase-1-technical-audit) records the original viewer, and the [Phase 2 audit](#15-phase-2-technical-audit) covers object manipulation.
 
 See the [usage guide](../README.md#using-the-application) for interactive controls and the [testing strategy](#11-testing-strategy) for the current regression inventory.
 
@@ -13,8 +13,8 @@ See the [usage guide](../README.md#using-the-application) for interactive contro
 | app | Startup, background import and CPU preparation of replacement candidates |
 | core | Independent domain logic |
 | core/math | Vector operations, homogeneous matrices, matrix inversion and unit quaternion rotations |
-| core/scene | Object state, pose edits, history, world and surface bounds, placement and volume checks |
-| core/geometry | Indexed meshes, primitives, geometric analysis, topology and ray picking |
+| core/scene | Object state, pose edits, history, world and surface bounds, placement, plate limits and support validation |
+| core/geometry | Indexed meshes, primitives, geometric analysis, topology, face hierarchy and ray picking |
 | core/camera | Orbital camera, scene framing and adaptive perspective clipping |
 | io | STL and OBJ mesh import, polygon triangulation and imported model metadata |
 | ui | Main window, fixed sidebar, camera input, selection, gizmo and scene transactions |
@@ -73,13 +73,7 @@ transformation.
 
 The fragment shader combines ambient and Lambert diffuse terms in view space. The light points toward the upper right of the view. The `uSelected` uniform changes the material from blue to orange without rebuilding vertex attributes.
 
-Depth testing resolves surface visibility.
-Back-face culling is enabled for imported triangular
-meshes using counterclockwise front-face winding.
-
-The original face winding is preserved during import.
-Open surfaces and incorrectly oriented faces may
-therefore disappear when viewed from the back.
+Depth testing resolves surface visibility. Standard rendering culls back faces under counterclockwise winding. A local cut disables culling only for the object draw, reverses the lighting normal on the back side and restores the previous state. Supports use orange materials. A drawable invalid drag preview uses red.
 
 The object starts with an identity pose. `prepareSceneMatrices` in `src/render/SceneMatrices.hpp` prepares camera matrices and, when an object is present, its `MeshUniforms`. For a rigid view matrix V, model matrix M and projection P, the uploaded position and normal transforms are
 
@@ -108,6 +102,15 @@ aspect ratio and adaptive clipping planes.
 Changing pose or selection updates uniforms. Geometry remains in local coordinates in the existing mesh VBO.
 
 ### Spatial Reference Rendering
+
+The active viewport uses a procedural XY grid. `GridProjection` derives eye rays and `ReferenceLayout` chooses spacing and clips axis spans. `PlatformFrame` converts the optional plate and camera data to relative GPU coordinates. `PlatformRenderer` draws a screen-space grid, the optional visual plate and build envelope, then the positive Z reference after the mesh pass. The XY background does not write depth. This gives a coplanar mesh priority over the grid. AUD-10 still requires a graphical check at shallow angles on the target hardware.
+
+The plate extends visually below Z = 0 by six percent of the smaller horizontal span. The printable bed stays at zero. See [Build Plate](#6-build-plate) for session limits.
+
+<details>
+<summary>Historical Phase 2 line-grid implementation, retained for comparison</summary>
+
+The following description refers to the released Phase 2 renderer. Its fixed extents apply only to that earlier implementation.
 
 The spatial reference subsystem provides a fixed
 Cartesian grid and colored coordinate axes.
@@ -419,6 +422,8 @@ Coplanar reference lines and mesh surfaces may
 produce depth-buffer artifacts.
 
 Import preserves the file coordinates. Centering and bed alignment are explicit, reversible placement commands.
+
+</details>
 
 ### Interactive Orbital Camera
 
@@ -1729,7 +1734,7 @@ of the OpenGL resource lifecycle.
 
 #### Fixed sidebar and source metadata
 
-A horizontal `QSplitter` permits width adjustment while keeping the viewport and sidebar visible. The `QTabWidget` contains **Information** and **Transformations** in a fixed order. Tabs cannot be detached, closed or rearranged. Switching tabs preserves the scene and camera.
+A horizontal `QSplitter` permits width adjustment while keeping the viewport and sidebar visible. The `QTabWidget` contains **Information**, **Transformations** and **Supports** in a fixed order. Tabs cannot be detached, closed or rearranged. Switching tabs preserves the scene and camera.
 
 `ModelInformationPanel` displays the imported data. Its dimensions stay in local coordinates even after a rotation changes the world bounds.
 
@@ -1806,7 +1811,7 @@ failures occurring before initializeGL is invoked.
 
 #### Current Limitations
 
-The active scene holds one editable model. The grid remains fixed even when session limits are active. Support generation and slicing remain future work.
+The active scene holds one editable model. The visual platform follows the applied limits. This phase supports manual placement only. Mesh repair and layer processing remain future work.
 
 The worker cannot interrupt an individual parser call. GPU upload, scene installation and context restoration still use the GUI thread. A large transfer can delay event processing.
 
@@ -1827,7 +1832,7 @@ mesh and orbital camera state.
 Physical GPU loss and driver failure recovery
 have not been independently validated.
 
-The current mesh renderer uses a single VBO.
+The mesh renderer uses a separate VBO per uploaded mesh.
 Its capacity is constrained by QOpenGLBuffer
 allocation and OpenGL draw count interfaces.
 
@@ -1844,12 +1849,12 @@ Future workspaces should reuse the sidebar and keep the viewport alive.
 | Module | Responsibility |
 |---|---|
 | scene collection | Stable object identities, independent poses and joint preparation of multiple models |
-| supports | Support generation and validation |
+| automatic supports | Contact discovery, routing and process-specific validation |
 | slicing | Geometric slicing and layer generation |
 | optimization | Automatic support optimization |
 | export | Printer-specific file generation |
 
-The current **Information** and **Transformations** tabs share one persistent viewport. Future tools for support placement, optimization and export should follow that arrangement. Navigation must preserve the selection and camera.
+The three sidebar tabs share a persistent viewport. Future optimization and export tools should preserve camera and selection.
 
 ### Multiple models by Phase 5
 
@@ -1935,7 +1940,7 @@ A warning remains visible across tabs until the surface returns inside or the li
 
 ### Visual plate in Phase 3
 
-The current 100 × 100 mm XY grid is a fixed reference. Phase 3 should draw a light-gray plate only within the configured footprint, extend a dark-gray grid across the visible XY plane during pan and zoom, and extend the axes while preserving their colors. These references must stay outside the printable mesh. Imported STL and OBJ coordinates are interpreted in millimeters.
+`SceneState` owns an optional validated `PrintVolume`. Its footprint helper `buildPlateBounds` lives with that type. The platform uses the same dimensions for display, pose checks and full support footprints. A missing volume disables confirmation and hides stored geometry until limits are restored. The procedural grid remains visible wherever forward eye rays intersect the bed plane. Axes and display thickness are visual references only.
 
 ## 7. Object Transformations
 
@@ -2224,7 +2229,7 @@ Let V be the number of stored vertices and F the number of triangular faces.
 | Pose validation | O(1) | O(1) |
 | Model matrix construction | O(1) | O(1) |
 | Inverse matrix construction | O(1) | O(1) |
-| ObjectState construction including face membership | O(V + F) | O(V) |
+| ObjectState with membership and optional BVH | Expected O(V + F log F) | O(V + F) |
 | Pure translation | O(1) | O(1) |
 | Rotation with updated world bounds | O(V) | O(1) |
 | Scaling with updated world bounds | O(V) | O(1) |
@@ -2233,7 +2238,7 @@ Let V be the number of stored vertices and F the number of triangular faces.
 | Picking after a local box hit | O(F) | O(1) |
 | Placement from face vertices | O(F) | O(1) |
 | Volume check using cached surface bounds | O(1) | O(1) |
-| History bookkeeping excluding pose installation | O(1) | O(1) |
+| History with up to 100 edits and J joints per definition | O(1) for pose entries, O(J) for support copies | O(1 + J) per entry |
 
 The original mesh storage is excluded from
 auxiliary space complexity because it is owned
@@ -2243,7 +2248,7 @@ by the imported model and remains unchanged.
 
 An isolated left press tests the selected object's gizmo before testing the mesh. For viewport dimensions W and H in logical pixels, the cursor maps to OpenGL coordinates as `x_ndc = 2x/W − 1` and `y_ndc = 1 − 2y/H`. `makePickRay` unprojects the cursor with the current view and projection. The ray begins at the near plane and excludes the far endpoint.
 
-The inverse model matrix maps the origin as a point and the unit world direction as a vector. Keeping the transformed direction unnormalized preserves the ray parameter in world millimeters under non-uniform scale. A local bounding-box miss avoids the triangle traversal. After a box hit, the nearest front-facing Möller–Trumbore intersection determines selection. The source face index belongs to the original indexed mesh. An empty click clears the selection.
+The inverse model matrix maps the origin as a point and the unit world direction as a vector. Keeping the transformed direction unnormalized preserves the ray parameter in world millimeters under non-uniform scale. A local bounding-box miss avoids the triangle traversal. After a box hit, the face hierarchy filters candidates for Möller–Trumbore intersection. With the cut disabled, selection uses front faces. A cut retains both orientations on the visible side of the plane. Equal distances favor the lowest original face ID. The source face index belongs to the original indexed mesh. An empty click clears the selection.
 
 | Gesture | Computation | Guard |
 |---|---|---|
@@ -2267,9 +2272,9 @@ While the viewport has focus, Left/Right, Down/Up and Page Down/Page Up change X
 
 `Viewport::installPose` validates a candidate state against the current camera, clipping and GPU coefficient ranges before swapping it into the viewport. The renderer and the source VBO stay in place. A failed installation leaves the active pose unchanged.
 
-`PoseHistory` uses a circular buffer of 101 poses for up to 100 reversible changes. It stores no mesh or GPU data. A changed pose after undo discards redo. A no-op keeps redo available. Translation and scale compare exactly. Rotation matrix entries may differ by up to 16 times double-precision machine epsilon. The restore callback must succeed before the history cursor moves.
+`PoseHistory` uses a circular buffer of 101 poses for up to 100 reversible changes. It stores no mesh or GPU data. A changed pose after undo discards redo. An unchanged pose keeps redo available. Translation and scale compare exactly. Rotation matrix entries may differ by up to 16 times double-precision machine epsilon. The restore callback must succeed before the history cursor moves.
 
-With the model selected and the viewport focused, use Ctrl+Z to undo and Ctrl+Y or Ctrl+Shift+Z to redo. History covers poses only. Camera navigation, selection and volume settings are separate. A successful replacement begins a new timeline.
+With viewport focus, use Ctrl+Z to undo and Ctrl+Y or Ctrl+Shift+Z to redo. Support commands share pose history and retain definitions without generated meshes. Camera navigation, selection and volume settings are separate. A successful replacement begins a new timeline.
 
 ## 8. Mathematical Core
 
@@ -2948,10 +2953,10 @@ and shared GPU matrix conversion.
 GpuMatrix.hpp provides a header-only numerical
 utility independent of Qt and OpenGL.
 
-The Renderer and ReferenceRenderer classes belong
+The Renderer, ReferenceRenderer and PlatformRenderer classes belong
 to the graphical application target.
 
-Both basic mesh shaders and reference line shaders
+Mesh, grid and reference line shaders
 are embedded as Qt resources.
 
 Mesh import is compiled as a separate static
@@ -2973,7 +2978,7 @@ When `SLICER_BUILD_GUI` or `BUILD_TESTING` is enabled, CMake also builds `slicer
 | ON | OFF | `slicer_import` and the `slicer` application |
 | ON | ON | `slicer_import`, `slicer` and the CTest executables |
 
-The graphical target owns `MainWindow`, `Viewport`, both sidebar pages, the gizmo widget and both OpenGL renderers. Qt AUTOMOC supplies the required meta-object code. Qt Widgets, OpenGL and OpenGLWidgets are required only for GUI builds. See [Windows build instructions](../README.md#build-from-source-on-windows) and the [headless build](../README.md#headless-build-without-qt).
+The graphical target owns `MainWindow`, `Viewport`, three sidebar pages, the gizmo widget and the OpenGL renderers. Qt AUTOMOC supplies the required meta-object code. Qt Widgets, OpenGL and OpenGLWidgets are required only for GUI builds. See [Windows build instructions](../README.md#build-from-source-on-windows) and the [headless build](../README.md#headless-build-without-qt).
 
 ## 11. Testing Strategy
 
@@ -2989,23 +2994,31 @@ The current test executables are:
 | vector_tests | Fundamental vector operations | 69 |
 | mesh_tests | Indexed mesh structural integrity | 25 |
 | mesh_geometry_tests | Geometric calculations | 63 |
-| mesh_topology_tests | Edge incidence and connectivity | 35 |
+| mesh_topology_tests | Edge incidence and connectivity | 37 |
 | matrix_tests | Homogeneous transformations, transposition and matrix inversion | 86 |
 | quaternion_tests | Unit quaternion rotations, composition and Euler conversions | 8 |
 | transform_tests | Poses, pivoted transformations, Euler edits and history | 22 |
 | object_state_tests | Bounds, placement, volume checks and transactional updates | 29 |
-| picking_tests | Ray clipping, local bounds and transformed triangle selection | 12 |
+| build_plate_tests | Plate dimensions and boundary conventions | 5 |
+| scene_state_tests | Optional session limits and transactional updates | 10 |
+| support_anchor_tests | Anchors, cut visibility, normals and indexed picking | 19 |
+| support_base_tests | Footprints and fixed or projected placement | 16 |
+| support_body_tests | Profile geometry, closed topology and volumes | 29 |
+| support_collection_tests | Route checks, collisions and shared history | 51 |
+| picking_tests | Ray clipping, local bounds and transformed triangle selection | 22 |
 | mesh_primitives_tests | Primitive mesh construction | 28 |
-| render_mesh_tests | CPU attributes, capacity, scene matrices and GPU conversion | 31 |
+| render_mesh_tests | CPU attributes, capacity, scene matrices and GPU conversion | 45 |
 | stl_reader_tests | ASCII and binary STL import | 64 |
 | obj_reader_tests | OBJ import and polygon triangulation | 93 |
 | mesh_loader_tests | Common mesh loading interface and default metadata initialization | 28 |
 | orbit_camera_tests | Orbital camera mathematics and additional reference clipping | 83 |
 | reference_grid_tests | Spatial reference geometry and attribute validation | 21 |
+| grid_projection_tests | Ray projection and bed intersections | 10 |
+| reference_layout_tests | Grid spacing, plate data and axis clipping | 15 |
 | imported_model_tests | Imported model metadata and module integration | 28 |
 | model_import_tests | Single-request import, cancellation, failure, reuse and shutdown | 7 |
 | gizmo_drag_tests | Axis displacement, pivot stability and rotation tracking | 10 |
-| Total | 19 executables | 742 |
+| Total | 27 executables | 923 |
 
 Each executable reports individual test results
 and returns a nonzero exit code if any test fails.
@@ -3393,7 +3406,7 @@ introduced during the Phase 1 audit validate:
 Temporary diagnostic modifications used during
 manual validation are removed from production code.
 
-The Phase 1 baseline comprised 604 cases in 13 executables. Phase 2 brings the inventory to 742 cases in 19 executables, a net increase of 138 cases. CTest reports executable totals. Run `ctest --test-dir build -V` to see each program's own counts.
+The Phase 1 baseline comprised 604 cases in 13 executables. Phase 2 brought the inventory to 742 cases in 19 executables. Phase 3 reached 912 cases at `de3ae5a`. The audit adds eleven regression cases to those 27 executables. CTest reports executable totals. Run `ctest --test-dir build -V` to see each program's own counts.
 
 Transform regression coverage includes:
 
@@ -3577,4 +3590,37 @@ The external `.zip.sha256` file covers the complete ZIP. The hash in `BUILD.txt`
 
 ### Remaining scope
 
-The next visual milestone is the [Phase 3 plate and grid](#visual-plate-in-phase-3). The [multi-model acceptance scenario](#multiple-models-by-phase-5) is due by Phase 5. Both are planned work.
+The [Phase 3 plate and grid](#visual-plate-in-phase-3) followed this release. The [multi-model acceptance scenario](#multiple-models-by-phase-5) remains due by Phase 5.
+
+## 16. Phase 3 Technical Audit
+
+### Surface identity, supports and route validity
+
+The audit baseline is [de3ae5a](https://github.com/joaobalieiro/3d-slicer/commit/de3ae5a651150738ff12ba16327138ef74f19bb0). A support retains a session identity, an original triangle index and barycentric weights in original vertex order. It resolves the contact through the current pivoted transform. The unit world normal comes from the inverse transpose of the linear transformation. A successful import invalidates previous bindings. A failed import leaves the existing model in place.
+
+A projected foot follows the contact in XY. A fixed foot and manual joints keep world coordinates. Every foot lies on Z = 0. The code checks the full circular footprint and the bounds of the generated mesh. A move or rotation can invalidate a stored support. The panel reports the reason and keeps it available for editing or deletion. Undo restores definitions by stable ID under current limits. Dropping a redo branch or advancing the oldest state releases unreachable joint arrays.
+
+Standard profiles join horizontal rings in ascending Z. Spatial profiles add two automatic elbows with straight stock of twice the shaft radius. The foot leaves the plate vertically and the tip follows the outward face normal. Bisector cuts join adjacent shaft sections. Manual joints may rise or descend. The projected control polygon shows editable points. The mesh also includes the automatic elbows. The sampled search tries up to 24 one-joint detours. Failure leaves the manual editor available.
+
+The axis is traced in both directions. The volume check clips candidate triangles against the convex bands of the generated polygonal support. Only the terminal band may contact the anchor plane within the bounded tip region. Non-neighboring sections are checked for spatial self-contact. Other valid supports are checked as independent meshes. A plane contact does not establish a robust mesh union or guarantee adhesion. Numerical tolerances do not specify resin clearance.
+
+### Query acceleration and precision
+
+`FaceTree` partitions original face IDs along the longest local box dimension. The median split balances face counts. Leaves hold up to twelve triangles. This is a traversal parameter with no input size limit. The preorder skip index permits allocation-free traversal. A mesh identity mismatch, absent tree or allocation failure during optional index creation uses a direct scan. Pose copies share the immutable index, separate from the identity token held by stale anchors. The mesh must remain alive and immutable.
+
+Picking intersects local boxes and preserves the original world-ray parameter. For support collision, the eight transformed corners conservatively enclose the local node. Overflow in a synthetic corner keeps that node eligible. Candidate triangles still undergo the original tests. Worst-case traversal remains linear in face count and the index adds linear memory. The candidate search, other-support loop and transformed surface bounds still have their own costs.
+
+A local cut tracks the face-referenced bounds even if an OBJ contains unused positions. The shader and CPU picking use the same half-space. Float conversion and rasterization can disagree at a boundary. A visible back face occludes deeper hits and cannot accept an anchor. A true cavity surface with outward winding toward the cavity can accept one if the whole route is free. The view plane never removes collision triangles.
+
+### Material and cavities for Phase 4
+
+STL and OBJ describe triangle boundaries. The current viewport neither caps a cut nor computes printable layer masks. The appearance of the back side of a tooth gives no evidence of a hollow print. A watertight, consistently oriented outer shell with no inner boundary is a candidate for a filled section. An enclosed void requires an inner boundary or an explicit hollowing operation. Open cavities can belong to the same connected surface as the exterior.
+
+The topology regressions use nested cubes with opposite orientation and two separated cubes with outward orientation. Both examples have two closed components and no edge-incidence errors. Those counts alone cannot determine material. Phase 4 must reconstruct ordered contours, distinguish containment from separate parts, preserve holes and islands, and report open or ambiguous boundaries. Union the material regions of the part and each support per layer after classification. Applying a single parity operation to overlapping solids can incorrectly remove their overlap. Layer construction, automatic hollowing, drainage and printer export are outside Phase 3.
+
+### Evidence and remaining checks
+
+- The [baseline CI run](https://github.com/joaobalieiro/3d-slicer/actions/runs/51953094263) passed Windows MSVC, Linux GCC and Linux sanitizers before the audit patch.
+- A separate Linux GCC run exercised 923 cases in 27 programs at debug and optimized settings and with AddressSanitizer and UndefinedBehaviorSanitizer. Leak detection was disabled. A separate comparison of 15,000 seeded rays found no mismatch between indexed and direct picking. These measurements do not establish performance on Windows.
+- In an optimized synthetic grid with 204,800 triangles, the median of eleven fresh support checks was about 28.65 ms before indexing and 0.062 ms after indexing. Object construction took about 119 ms with the tree. The benchmark excludes parsing, GPU draw time and a full scene edit. Distributed triangles or many overlapping boxes can give different results.
+- The operator confirmed cutaway back-face visibility on the baseline. Repeat camera, grid, cut, support dragging, cancellation, undo, replacement and numeric-entry checks in a clean Qt build. Verify the new CI revision separately. Windows packaging and release approval remain pending.

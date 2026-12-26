@@ -84,6 +84,7 @@ namespace slicer::geometry
      * @param mesh Original indexed mesh in local coordinates.
      * @param inverseModel Validated world-to-local affine transformation.
      * @param ray World ray returned by makePickRay().
+     * @param tree Optional immutable local acceleration index.
      * @param cut Local plane (nx, ny, nz, d) in model space.
      *        Retain n dot p + d <= 0. Zero disables clipping.
      * @param localBounds Optional cached bounding box of the
@@ -92,7 +93,7 @@ namespace slicer::geometry
      *        When provided, the bounding box must enclose
      *        every triangle of the original geometry.
      *
-     *        Passing nullptr disables broad-phase rejection
+     *        Passing nullptr disables the initial box test
      *        and preserves the direct intersection algorithm.
      *
      * @return Closest hit or std::nullopt.
@@ -122,6 +123,7 @@ namespace slicer::geometry
         const math::Matrix4& inverseModel,
         const PickRay& ray,
         const AABB* localBounds = nullptr,
-        std::array<float, 4> cut = {}
+        std::array<float, 4> cut = {},
+        const FaceTree* tree = nullptr
     );
 }

@@ -24,19 +24,7 @@ namespace slicer::scene
             const SupportAxis& ends, const SupportAnchor& anchor,
             const ObjectState& object, const SupportProfile& p)
         {
-            const auto n = geometry::faceUnitNormal(
-                object.mesh(), anchor.faceIndex()
-            );
-            if (!n)
-            {
-                throw std::overflow_error("Missing contact normal.");
-            }
-
-            const auto w = math::transform(
-                math::transpose(object.transform().inverseMatrix()),
-                {n->x, n->y, n->z, 0}
-            );
-            const auto outward = math::normalize({w.x, w.y, w.z});
+            const auto outward = anchor.worldNormal(object);
             if (!outward)
             {
                 throw std::overflow_error("Invalid contact normal.");
@@ -171,7 +159,8 @@ namespace slicer::scene
             const geometry::Mesh& mesh,
             const math::Matrix4* model = nullptr,
             const Contact* allowed = nullptr,
-            bool self = false
+            bool self = false,
+            const geometry::FaceTree* tree = nullptr
         )
         {
             const auto& solid = *body.mesh;
@@ -249,8 +238,38 @@ namespace slicer::scene
             std::vector<V> poly;
             std::vector<V> out;
 
-            for (const auto& face : mesh.faces())
+            const auto overlaps = [&](const Box& local)
             {
+                if (!model) return !apart(local, box);
+
+                // Affine extrema occur at corners. Use the same transform
+                // as the exact tests, including for a rotated/scaled pose.
+                // A synthetic corner can overflow even if all vertices fit.
+                try
+                {
+                    const auto a = local.minimum;
+                    const auto b = local.maximum;
+                    const auto p = math::transformPoint(*model, a);
+                    Box world{p, p};
+                    for (unsigned mask = 1; mask < 8; ++mask)
+                    {
+                        world.include(math::transformPoint(*model, {
+                            mask & 1u ? b.x : a.x,
+                            mask & 2u ? b.y : a.y,
+                            mask & 4u ? b.z : a.z
+                        }));
+                    }
+                    return !apart(world, box);
+                }
+                catch (const std::overflow_error&)
+                {
+                    return true;
+                }
+            };
+
+            const auto test = [&](std::size_t faceId)
+            {
+                const auto& face = mesh.faces()[faceId];
                 const auto point = [&](std::size_t k)
                 {
                     const auto p =
@@ -274,7 +293,7 @@ namespace slicer::scene
                 // any polygon clipping.
                 if (apart(box, bounds))
                 {
-                    continue;
+                    return false;
                 }
 
                 for (
@@ -292,9 +311,7 @@ namespace slicer::scene
                     {
                         // Per angular column, the two caps precede
                         // the paired triangles of each lateral band.
-                        const auto index = static_cast<std::size_t>(
-                            &face - mesh.faces().data()
-                        ) % (2 * rings);
+                        const auto index = faceId % (2 * rings);
                         const auto band = index == 0 ? 0 :
                             index == 1 ? rings - 2 : index / 2 - 1;
                         if (j <= band + 1 && band <= j + 1)
@@ -349,9 +366,9 @@ namespace slicer::scene
                         }
                     }
                 }
-            }
-
-            return false;
+                return false;
+            };
+            return geometry::FaceTree::visit(mesh, tree, overlaps, test);
         }
     }
 
@@ -441,25 +458,8 @@ namespace slicer::scene
                 return Path::SelfHit;
             }
 
-            const auto n = geometry::faceUnitNormal(
-                object.mesh(),
-                m_anchor.faceIndex()
-            ).value();
-
             const auto& t = object.transform();
-
-            // Normals transform by the inverse transpose,
-            // including under non-uniform scaling.
-            const auto w = math::transform(
-                math::transpose(t.inverseMatrix()),
-                {n.x, n.y, n.z, 0}
-            );
-
-            const auto normal = math::normalize({
-                w.x,
-                w.y,
-                w.z
-            });
+            const auto normal = m_anchor.worldNormal(object);
 
             if (!normal)
             {
@@ -479,7 +479,7 @@ namespace slicer::scene
                 m_profile.segments,
                 object.mesh(),
                 &t.modelMatrix(),
-                &tip
+                &tip, false, object.faceTree()
             )
                 ? Path::ModelHit
                 : Path::Clear;
@@ -668,39 +668,20 @@ namespace slicer::scene
         // WORLD-SPACE SURFACE NORMAL
         // =====================================================
 
-        const auto n = geometry::faceUnitNormal(
-            object.mesh(),
-            anchor.faceIndex()
-        );
-
-        if (!n)
+        const auto unit = anchor.worldNormal(object);
+        if (!unit)
         {
             return std::nullopt;
         }
 
-        const auto w = math::transform(
-            math::transpose(
-                object.transform().inverseMatrix()
-            ),
-            {n->x, n->y, n->z, 0}
-        );
-
-        const double angle =
-            (w.x == 0 && w.y == 0)
-                ? 0
-                : std::atan2(w.y, w.x);
+        const double angle = (unit->x == 0 && unit->y == 0)
+            ? 0 : std::atan2(unit->y, unit->x);
 
         // =====================================================
         // INITIAL JOINT HEIGHT AND SEARCH DISTANCE
         // =====================================================
 
         const double reach = p.tipHeight + p.tipTaperHeight + 2 * p.shaftRadius;
-        const auto unit = math::normalize({w.x, w.y, w.z});
-        if (!unit)
-        {
-            return std::nullopt;
-        }
-
         const double z = p.spatial
             ? point->z + reach * unit->z
             : high - (std::min)(
@@ -865,7 +846,7 @@ namespace slicer::scene
                     object.mesh(),
                     object.transform().inverseMatrix(),
                     {origin, direction, length},
-                    &object.localBounds()
+                    &object.localBounds(), {}, object.faceTree()
                 ).has_value();
             };
 
@@ -957,7 +938,7 @@ namespace slicer::scene
                 mesh,
                 inv,
                 {origin, dir, limit},
-                &object.localBounds()
+                &object.localBounds(), {}, object.faceTree()
             ).has_value();
         };
 

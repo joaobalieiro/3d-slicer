@@ -10,7 +10,7 @@
 #include "GridProjection.hpp"
 #include "ReferenceLayout.hpp"
 #include "geometry/MeshGeometry.hpp"
-#include "scene/BuildPlate.hpp"
+#include "scene/PrintVolume.hpp"
 
 namespace slicer::render
 {

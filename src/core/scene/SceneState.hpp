@@ -2,7 +2,7 @@
 
 #include <optional>
 
-#include "BuildPlate.hpp"
+#include "PrintVolume.hpp"
 
 namespace slicer::scene
 {

@@ -221,11 +221,20 @@ namespace slicer::scene
                 return;
             }
 
+            // A new branch makes all later commands unreachable. Release
+            // their joint vectors now, including entries across the wrap.
+            for (auto i = m_cursor + 1; i <= m_last; ++i)
+            {
+                m_changes[(m_first + i) % CAPACITY].reset();
+            }
+
             // Advance the circular storage origin when
             // all available history slots are occupied.
             if (m_cursor == CAPACITY - 1)
             {
                 m_first = (m_first + 1) % CAPACITY;
+                // The new baseline has no incoming reversible edge.
+                m_changes[m_first].reset();
             }
             else
             {
@@ -247,6 +256,7 @@ namespace slicer::scene
          * @brief Restores a previous or subsequent pose.
          *
          * @param direction Requested history direction.
+         * @param group Collection receiving support transitions, if any.
          * @param apply Callback responsible for validating
          *        and committing the candidate transformation.
          *
