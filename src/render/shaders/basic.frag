@@ -6,6 +6,7 @@ flat in vec3 vViewNormal;
 // rebuilding the original vertex attributes.
 uniform bool uSelected;
 uniform bool uSupport;
+uniform bool uInvalid;
 
 out vec4 fragColor;
 
@@ -55,7 +56,11 @@ void main()
     float intensity =
         ambientStrength + diffuseStrength * diffuse;
 
-    vec3 color = baseColor * intensity;
+    // Invalid interactive previews remain visible
+    // even on poorly illuminated surfaces.
+    vec3 color = uInvalid
+        ? vec3(1.0, 0.05, 0.035) * (0.55 + 0.45 * intensity)
+        : baseColor * intensity;
 
     fragColor = vec4(color, 1.0);
 }

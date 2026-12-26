@@ -176,6 +176,15 @@ public:
     Q_SIGNAL void supportCancelled();
 
     /**
+     * @brief Refreshes the support editor after
+     *        selection, editing or history restoration.
+     *
+     * @param openTab True when direct selection should
+     *        activate the support editor.
+     */
+    Q_SIGNAL void supportsChanged(bool openTab);
+
+    /**
      * @brief Checks whether the active object is selected.
      *
      * @return True when an imported object exists and
@@ -637,6 +646,46 @@ private:
     // Persistent manual support definitions.
     // CPU geometry remains independent of the OpenGL context.
     friend class SupportPanel;
+
+    // =========================================================
+    // SUPPORT MANIPULATION
+    // =========================================================
+
+    struct Grab
+    {
+        QPointF press;
+
+        std::optional<TransformGizmo::AxisDrag> axis;
+
+        slicer::math::Matrix4 view;
+        slicer::math::Matrix4 projection;
+
+        bool bad = false;
+    };
+
+    std::optional<Grab> m_grab;
+
+    std::size_t m_node = 0;
+
+    /**
+     * @brief Projects support control points and
+     *        updates the shared transformation gizmo.
+     */
+    bool syncSupport();
+
+    /**
+     * @brief Intercepts support gestures before
+     *        ordinary viewport event processing.
+     */
+    bool supportEvent(QEvent* event);
+
+    /**
+     * @brief Rebuilds the draft from the original
+     *        committed support definition.
+     *
+     * @param point Cursor position in logical pixels.
+     */
+    void moveSupport(QPointF point);
 
     slicer::scene::SupportCollection m_supports;
 

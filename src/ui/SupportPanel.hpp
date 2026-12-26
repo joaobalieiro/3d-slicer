@@ -202,6 +202,23 @@ public:
 
         setWidget(page);
 
+        // Synchronize the numerical editor after direct
+        // manipulation and history restoration.
+        connect(
+            &v,
+            &Viewport::supportsChanged,
+            this,
+            [this](bool open)
+            {
+                rebuild();
+
+                if (open && tabs)
+                {
+                    tabs->setCurrentWidget(this);
+                }
+            }
+        );
+
         // Select an existing support or start a new one.
         connect(
             list,
@@ -263,11 +280,29 @@ public:
             this,
             [this]
             {
-                if (const auto id = v.m_supports.selected())
+                try
                 {
-                    v.m_supports.erase(*id);
+                    if (
+                        v.m_object &&
+                        v.m_supports.selected() &&
+                        v.m_history.change(
+                            v.m_supports,
+                            std::nullopt,
+                            *v.m_object,
+                            v.m_scene
+                        )
+                    )
+                    {
+                        rebuild();
 
-                    rebuild();
+                        v.setFocus();
+                    }
+                }
+                catch (const std::exception& e)
+                {
+                    discard(
+                        QString::fromUtf8(e.what())
+                    );
                 }
             }
         );
@@ -587,9 +622,22 @@ private:
      */
     void load(std::optional<Id> id)
     {
+        if (id != v.m_supports.selected())
+        {
+            v.m_node = 0;
+        }
+
         if (!v.m_supports.select(id))
         {
             return;
+        }
+
+        // A selected support owns the active gizmo.
+        if (id && v.m_objectSelected)
+        {
+            v.m_objectSelected = false;
+
+            emit v.transformStateChanged();
         }
 
         anchor.reset();
@@ -989,36 +1037,21 @@ private:
                 return;
             }
 
-            auto id = v.m_supports.selected();
-
-            if (id)
-            {
-                if (!v.m_supports.edit(
-                        *id,
-                        base,
-                        profile,
-                        owner,
-                        v.m_scene
-                    ))
-                {
-                    return discard("Edit rejected.");
-                }
-            }
-            else
-            {
-                id = v.m_supports.insert(
+            // Numerical and graphical operations share
+            // the same transactional history.
+            if (!v.m_history.change(
+                    v.m_supports,
                     std::move(draft),
                     owner,
                     v.m_scene
+                ))
+            {
+                return discard(
+                    "Support change rejected."
                 );
-
-                if (!id)
-                {
-                    return discard("Insertion rejected.");
-                }
-
-                v.m_supports.select(id);
             }
+
+            v.setFocus();
 
             // Reuse geometric dimensions for the next
             // insertion without copying world-space joints.

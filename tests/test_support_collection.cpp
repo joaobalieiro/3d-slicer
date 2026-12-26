@@ -3,6 +3,7 @@
 
 #include "ImportTestSupport.hpp"
 #include "scene/SupportCollection.hpp"
+#include "scene/PoseHistory.hpp"
 
 int main()
 {
@@ -1117,6 +1118,166 @@ int main()
                    ) &&
                    group.selected() == a &&
                    group.items().size() == 2;
+        }
+    );
+
+    // =========================================================
+    // SHARED SCENE HISTORY
+    // =========================================================
+
+    using D = PoseHistory::Direction;
+
+    runner.run(
+        "Pose and support operations share one timeline",
+        [&]
+        {
+            auto owner = object;
+
+            PoseHistory h;
+
+            SupportCollection g;
+
+            h.reset(owner.transform().pose());
+
+            const auto step = [&](D d)
+            {
+                return h.restore(
+                    d,
+                    [&](const auto& pose)
+                    {
+                        owner.setPose(pose);
+                    },
+                    &g
+                );
+            };
+
+            if (!h.change(g, first, owner, scene))
+            {
+                return false;
+            }
+
+            const auto id = g.selected().value();
+
+            auto pose = h.current();
+
+            pose.translation.z = 2;
+
+            owner.setPose(pose);
+
+            h.record(pose);
+
+            return h.change(g, second, owner, scene) &&
+                   h.change(
+                       g,
+                       std::nullopt,
+                       owner,
+                       scene
+                   ) &&
+                   g.items().empty() &&
+                   step(D::Undo) &&
+                   g.selected() == id &&
+                   g.items().at(id).anchor().weights() ==
+                       second.anchor().weights() &&
+                   step(D::Undo) &&
+                   g.items().at(id).anchor().weights() ==
+                       first.anchor().weights() &&
+                   step(D::Undo) &&
+                   owner.transform().pose().translation.z == 0 &&
+                   step(D::Undo) &&
+                   g.items().empty() &&
+                   !step(D::Undo) &&
+                   step(D::Redo) &&
+                   step(D::Redo) &&
+                   step(D::Redo) &&
+                   owner.transform().pose().translation.z == 2 &&
+                   step(D::Redo) &&
+                   g.items().empty();
+        }
+    );
+
+    runner.run(
+        "Rejected edit preserves redo and a new branch keeps unique IDs",
+        [&]
+        {
+            PoseHistory h;
+
+            SupportCollection g;
+
+            const auto step = [&](D d)
+            {
+                return h.restore(
+                    d,
+                    [](auto) {},
+                    &g
+                );
+            };
+
+            const Support bad(
+                first.anchor(),
+                FixedBase{16, 0},
+                p
+            );
+
+            return h.change(g, first, object, scene) &&
+                   step(D::Undo) &&
+                   !h.change(g, bad, object, scene) &&
+                   step(D::Redo) &&
+                   step(D::Undo) &&
+                   h.change(g, second, object, scene) &&
+                   g.selected().value() == 2 &&
+                   !step(D::Redo);
+        }
+    );
+
+    runner.run(
+        "Support history wraps at 100 operations and resets on import",
+        [&]
+        {
+            PoseHistory h;
+
+            SupportCollection g;
+
+            for (int i = 0; i < 110; ++i)
+            {
+                if (!h.change(
+                        g,
+                        i % 2 ? second : first,
+                        object,
+                        scene
+                    ))
+                {
+                    return false;
+                }
+            }
+
+            for (int i = 0; i < 100; ++i)
+            {
+                if (!h.restore(
+                        D::Undo,
+                        [](auto) {},
+                        &g
+                    ))
+                {
+                    return false;
+                }
+            }
+
+            if (h.restore(
+                    D::Undo,
+                    [](auto) {},
+                    &g
+                ))
+            {
+                return false;
+            }
+
+            h.reset({});
+
+            return !h.restore(
+                D::Redo,
+                [](auto) {},
+                &g
+            );
         }
     );
 

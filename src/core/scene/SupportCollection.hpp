@@ -393,6 +393,8 @@ namespace slicer::scene
         void modelReplaced() noexcept;
 
     private:
+        friend class PoseHistory;
+
         std::map<SupportId, Support> m_items;
 
         std::optional<SupportId> m_selected;

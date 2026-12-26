@@ -31,7 +31,8 @@ void Renderer::renderMesh(
     QOpenGLFunctions_3_3_Core& gl,
     const slicer::render::MeshUniforms& uniforms,
     bool selected,
-    const std::shared_ptr<const slicer::geometry::Mesh>& support
+    const std::shared_ptr<const slicer::geometry::Mesh>& support,
+    bool invalid
 )
 {
     Buffers* buffers = &m_model;
@@ -107,6 +108,13 @@ void Renderer::renderMesh(
     gl.glUniform1i(
         m_selectedLocation,
         selected ? 1 : 0
+    );
+
+    // Collision feedback is independent of selection
+    // and does not require a new vertex buffer.
+    m_shaderProgram.setUniformValue(
+        "uInvalid",
+        invalid ? 1 : 0
     );
 
     // Select the material independently of geometry.

@@ -1,6 +1,9 @@
 #pragma once
 
 #include "Transform.hpp"
+#include "SupportCollection.hpp"
+
+#include <utility>
 
 #include <array>
 #include <cmath>
@@ -22,8 +25,9 @@ namespace slicer::scene
      * No mesh buffers, object pointers or graphical
      * resources are retained.
      *
-     * All history management operations use constant time
-     * and fixed storage, excluding external callbacks.
+     * Each support edit keeps only its old and new definitions.
+     * Pose entries use constant space. Joint storage is linear
+     * in the number of joints in the edited definitions.
      */
     class PoseHistory final
     {
@@ -54,6 +58,8 @@ namespace slicer::scene
             m_last = 0;
 
             m_states[0] = initial;
+
+            m_changes.fill(nullptr);
         }
 
         /**
@@ -94,7 +100,123 @@ namespace slicer::scene
          */
         void record(const Pose& pose)
         {
-            if (samePose(at(m_cursor), pose))
+            push(pose, {});
+        }
+
+        /**
+         * @brief Inserts, replaces or deletes a support.
+         *
+         * @param group Active support collection.
+         * @param draft Proposed definition, or std::nullopt
+         *        to delete the selected support.
+         * @param object Current support owner.
+         * @param scene Current print limits.
+         *
+         * @return False on rejection, preserving history
+         *         and committed definitions.
+         *
+         * @throws std::bad_alloc On allocation failure.
+         *
+         * Uses the collection collision checks and copies
+         * one pair of support definitions.
+         */
+        bool change(
+            SupportCollection& group,
+            std::optional<Support> draft,
+            const ObjectState& object,
+            const SceneState& scene
+        )
+        {
+            auto id = group.selected();
+
+            if (!id && !draft)
+            {
+                return false;
+            }
+
+            auto op = std::make_shared<Change>();
+
+            // Preserve the original definition without
+            // retaining generated geometry.
+            if (id)
+            {
+                op->before = group.items().at(*id);
+
+                op->before->releaseMesh();
+            }
+
+            if (draft)
+            {
+                op->after = *draft;
+
+                op->after->releaseMesh();
+
+                if (id)
+                {
+                    // Replacement may also change the
+                    // surface anchor during tip dragging.
+                    if (group.check(
+                            *draft,
+                            object,
+                            scene,
+                            id
+                        ) != Support::Approach::Clear)
+                    {
+                        return false;
+                    }
+
+                    group.m_items.at(*id) =
+                        std::move(*draft);
+
+                    group.m_status.clear();
+                }
+                else
+                {
+                    id = group.insert(
+                        std::move(*draft),
+                        object,
+                        scene
+                    );
+
+                    if (!id)
+                    {
+                        return false;
+                    }
+
+                    group.select(id);
+                }
+            }
+            else
+            {
+                group.erase(*id);
+            }
+
+            op->id = *id;
+
+            push(current(), std::move(op));
+
+            return true;
+        }
+
+    private:
+        struct Change
+        {
+            SupportId id{};
+
+            std::optional<Support> before;
+            std::optional<Support> after;
+        };
+
+        /**
+         * @brief Appends a pose or support operation
+         *        to the shared circular timeline.
+         */
+        void push(
+            const Pose& pose,
+            std::shared_ptr<const Change> op
+        )
+        {
+            if (!op && samePose(at(m_cursor), pose))
             {
                 return;
             }
@@ -114,8 +236,13 @@ namespace slicer::scene
             m_last = m_cursor;
 
             at(m_cursor) = pose;
+
+            m_changes[
+                (m_first + m_cursor) % CAPACITY
+            ] = std::move(op);
         }
 
+    public:
         /**
          * @brief Restores a previous or subsequent pose.
          *
@@ -137,7 +264,8 @@ namespace slicer::scene
         template<class Apply>
         bool restore(
             Direction direction,
-            Apply apply
+            Apply apply,
+            SupportCollection* group = nullptr
         )
         {
             const bool undo =
@@ -159,7 +287,48 @@ namespace slicer::scene
             // transformation validation.
             const Pose target = at(next);
 
-            apply(target);
+            // A support command belongs to the transition
+            // ending at its newly committed state.
+            const auto& op = m_changes[
+                (m_first + (undo ? m_cursor : next)) %
+                CAPACITY
+            ];
+
+            if (op)
+            {
+                if (!group)
+                {
+                    return false;
+                }
+
+                auto value = undo
+                    ? op->before
+                    : op->after;
+
+                if (value)
+                {
+                    group->m_items.insert_or_assign(
+                        op->id,
+                        std::move(*value)
+                    );
+
+                    group->select(op->id);
+                }
+                else
+                {
+                    group->erase(op->id);
+
+                    group->select(std::nullopt);
+                }
+
+                // Reevaluate restored definitions under
+                // the current print limits and pose.
+                group->m_status.clear();
+            }
+            else
+            {
+                apply(target);
+            }
 
             // Commit cursor movement only after success.
             m_cursor = next;
@@ -176,6 +345,11 @@ namespace slicer::scene
         static constexpr std::size_t CAPACITY = 101;
 
         std::array<Pose, CAPACITY> m_states{};
+
+        std::array<
+            std::shared_ptr<const Change>,
+            CAPACITY
+        > m_changes{};
 
         // Physical index of the oldest reachable pose.
         std::size_t m_first = 0;

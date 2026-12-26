@@ -17,6 +17,8 @@
 #include <exception>
 #include <numbers>
 #include <optional>
+#include <vector>
+#include <utility>
 
 #include "GizmoDrag.hpp"
 #include "camera/OrbitCamera.hpp"
@@ -80,9 +82,26 @@ public:
      */
     void synchronize(
         const slicer::camera::OrbitCamera& camera,
-        const slicer::scene::Transform* transform
+        const slicer::scene::Transform* transform,
+        std::vector<QPointF> nodes = {},
+        std::size_t active = 0,
+        bool invalid = false
     )
     {
+        // Empty control-point storage selects the original
+        // rigid-object manipulation mode.
+        if (nodes != m_nodes ||
+            active != m_active ||
+            invalid != m_invalid)
+        {
+            m_nodes = std::move(nodes);
+
+            m_active = active;
+
+            m_invalid = invalid;
+
+            update();
+        }
         if (parentWidget() &&
             geometry() != parentWidget()->rect())
         {
@@ -271,7 +290,7 @@ public:
 
         double closestDistance = AXIS_PICK_RADIUS;
 
-        for (std::size_t axis = 0; axis < 3; ++axis)
+        for (std::size_t axis = 0; axis < axes(); ++axis)
         {
             // Reuse the exact graphical projection.
             const QPointF endpoint = frame.project(
@@ -584,6 +603,14 @@ public:
             return;
         }
 
+        // Support control points expose translation only.
+        if (!m_nodes.empty())
+        {
+            setHighlightedAxis(std::nullopt);
+
+            return;
+        }
+
         const auto rotation =
             pickRotationRing(position);
 
@@ -598,6 +625,51 @@ public:
         }
 
         setHighlightedAxis(std::nullopt);
+    }
+
+    /**
+     * @brief Finds the nearest projected support control point.
+     *
+     * @param p Cursor position in logical pixels.
+     *
+     * @return Control-point index, or std::nullopt
+     *         outside the picking radius.
+     *
+     * Index zero identifies the base.
+     * The last index identifies the surface contact.
+     *
+     * Time O(B) for B intermediate joints.
+     */
+    [[nodiscard]]
+    std::optional<std::size_t> nodeAt(QPointF p) const
+    {
+        std::optional<std::size_t> result;
+
+        double best = 81.0;
+
+        if (m_frame)
+        {
+            for (
+                std::size_t i = 0;
+                i < m_nodes.size();
+                ++i
+            )
+            {
+                const auto d = p - m_nodes[i];
+
+                const auto d2 =
+                    QPointF::dotProduct(d, d);
+
+                if (d2 < best)
+                {
+                    result = i;
+
+                    best = d2;
+                }
+            }
+        }
+
+        return result;
     }
 
 protected:
@@ -628,8 +700,12 @@ protected:
 
         const auto& frame = *m_frame;
 
-        // Rotation rings.
-        for (std::size_t axis = 0; axis < 3; ++axis)
+        // Only rigid objects expose rotation rings.
+        for (
+            std::size_t axis = 0;
+            m_nodes.empty() && axis < 3;
+            ++axis
+        )
         {
             drawRotationRing(
                 painter,
@@ -638,13 +714,84 @@ protected:
         }
 
         // Translation arrows.
-        for (std::size_t axis = 0; axis < 3; ++axis)
+        for (std::size_t axis = 0; axis < axes(); ++axis)
         {
             drawTranslationAxis(
                 painter,
                 frame,
                 axis
             );
+        }
+
+        // =====================================================
+        // SUPPORT CONTROL POINTS
+        // =====================================================
+
+        if (!m_nodes.empty())
+        {
+            const QColor color = m_invalid
+                ? QColor(255, 50, 40)
+                : QColor(255, 145, 24);
+
+            painter.setPen(
+                QPen(color, 2, Qt::DashLine)
+            );
+
+            // Display the editable trajectory.
+            for (
+                std::size_t i = 1;
+                i < m_nodes.size();
+                ++i
+            )
+            {
+                painter.drawLine(
+                    m_nodes[i - 1],
+                    m_nodes[i]
+                );
+            }
+
+            for (
+                std::size_t i = 0;
+                i < m_nodes.size();
+                ++i
+            )
+            {
+                painter.setPen(
+                    QPen(QColor(35, 35, 35), 1.5)
+                );
+
+                painter.setBrush(
+                    i == m_active
+                        ? QColor(255, 255, 255)
+                        : color
+                );
+
+                const double r =
+                    i == m_active ? 7 : 5;
+
+                painter.drawEllipse(
+                    m_nodes[i],
+                    r,
+                    r
+                );
+
+                painter.setPen(
+                    QPen(color, 1)
+                );
+
+                painter.drawText(
+                    m_nodes[i] + QPointF(8, -8),
+                    i == 0
+                        ? QStringLiteral("Base")
+                        : i + 1 == m_nodes.size()
+                            ? QStringLiteral("Tip")
+                            : QString::number(
+                                static_cast<qulonglong>(i)
+                            )
+                );
+            }
+
+            return;
         }
 
         // Central transformation pivot.
@@ -667,6 +814,33 @@ private:
     // =========================================================
     // VISUAL CONFIGURATION
     // =========================================================
+
+    std::vector<QPointF> m_nodes;
+
+    std::size_t m_active = 0;
+
+    bool m_invalid = false;
+
+    /**
+     * @brief Determines translation constraints for
+     *        the currently selected control point.
+     *
+     * @return Number of enabled world axes.
+     */
+    std::size_t axes() const noexcept
+    {
+        if (m_nodes.empty())
+        {
+            return 3;
+        }
+
+        if (m_active + 1 == m_nodes.size())
+        {
+            return 0;
+        }
+
+        return m_active == 0 ? 2 : 3;
+    }
 
     static constexpr double AXIS_LENGTH = 82.0;
 

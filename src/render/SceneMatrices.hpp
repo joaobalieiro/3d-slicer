@@ -52,11 +52,64 @@ namespace slicer::render
         {
             std::shared_ptr<const geometry::Mesh> mesh;
             bool selected;
+
+            scene::SupportId id{};
+
+            bool invalid{};
         };
 
         geometry::AABB bounds;
 
         std::vector<Draw> draws;
+
+        /**
+         * @brief Finds the closest visible committed support.
+         *
+         * @param ray World-space picking ray.
+         * @param model Closest imported model intersection.
+         *
+         * @return Support ID strictly in front of the model,
+         *         or std::nullopt.
+         *
+         * Temporary previews are excluded from selection.
+         * Time is linear in the visible support faces.
+         */
+        [[nodiscard]] std::optional<scene::SupportId> pick(
+            const geometry::PickRay& ray,
+            const std::optional<geometry::PickHit>& model
+        ) const
+        {
+            auto best = model
+                ? model->distance
+                : ray.maxDistance;
+
+            std::optional<scene::SupportId> id;
+
+            for (const auto& draw : draws)
+            {
+                if (!draw.id)
+                {
+                    continue;
+                }
+
+                // Support geometry is already expressed
+                // in world coordinates.
+                const auto hit = geometry::pickFace(
+                    *draw.mesh,
+                    math::identity(),
+                    ray
+                );
+
+                if (hit && hit->distance < best)
+                {
+                    best = hit->distance;
+
+                    id = draw.id;
+                }
+            }
+
+            return id;
+        }
     };
 
     /**
@@ -83,7 +136,8 @@ namespace slicer::render
         const scene::SceneState& scene,
         const scene::SupportCollection& supports,
         const std::optional<scene::Support>& preview,
-        std::optional<scene::SupportId> replacing = std::nullopt)
+        std::optional<scene::SupportId> replacing = std::nullopt,
+        bool dragging = false)
     {
         SupportFrame frame{references, {}};
 
@@ -94,7 +148,9 @@ namespace slicer::render
 
         const auto append = [&](
             const scene::Support& item,
-            bool selected)
+            bool selected,
+            scene::SupportId id,
+            bool invalid)
         {
             const auto result = item.evaluate(
                 *object,
@@ -113,14 +169,16 @@ namespace slicer::render
 
                 frame.draws.push_back({
                     result.mesh,
-                    selected
+                    selected,
+                    id,
+                    invalid
                 });
             }
         };
 
         using Path = scene::Support::Approach;
 
-        const bool showPreview =
+        const bool valid =
             preview &&
             supports.check(
                 *preview,
@@ -128,6 +186,19 @@ namespace slicer::render
                 scene,
                 replacing
             ) == Path::Clear;
+
+        // During direct manipulation, a geometrically
+        // drawable collision can be displayed in red.
+        const bool showPreview =
+            valid ||
+            (
+                dragging &&
+                preview &&
+                preview->evaluate(
+                    *object,
+                    scene
+                ).ready()
+            );
 
         for (const auto& [id, item] : supports.items())
         {
@@ -138,13 +209,23 @@ namespace slicer::render
                     scene
                 ) == Path::Clear)
             {
-                append(item, supports.selected() == id);
+                append(
+                    item,
+                    supports.selected() == id,
+                    id,
+                    false
+                );
             }
         }
 
         if (showPreview)
         {
-            append(*preview, false);
+            append(
+                *preview,
+                false,
+                0,
+                !valid
+            );
         }
 
         return frame;

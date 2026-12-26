@@ -75,7 +75,8 @@ public:
         QOpenGLFunctions_3_3_Core& gl,
         const slicer::render::MeshUniforms& uniforms,
         bool selected,
-        const std::shared_ptr<const slicer::geometry::Mesh>& support = {}
+        const std::shared_ptr<const slicer::geometry::Mesh>& support = {},
+        bool invalid = false
     );
 
 private:

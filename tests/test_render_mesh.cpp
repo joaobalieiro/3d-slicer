@@ -825,6 +825,50 @@ int main()
             group.items().size() == 1
         );
 
+        // =====================================================
+        // VISIBLE SUPPORT PICKING
+        // =====================================================
+
+        const slicer::geometry::PickRay ray{
+            {-20, 0, 0.5},
+            {1, 0, 0},
+            40
+        };
+
+        slicer::geometry::PickHit closer{};
+
+        closer.distance = 1;
+
+        record(
+            "Pick the visible support and respect model occlusion",
+            collect().pick(ray, std::nullopt) == id &&
+            !collect().pick(ray, closer) &&
+            !first.pick(ray, std::nullopt)
+        );
+
+        // =====================================================
+        // INVALID INTERACTIVE PREVIEW
+        // =====================================================
+
+        const auto rejected =
+            slicer::render::prepareSupportFrame(
+                {},
+                &owner,
+                scene,
+                group,
+                preview,
+                std::nullopt,
+                true
+            );
+
+        record(
+            "Only interactive dragging displays a rejected draft",
+            rejected.draws.size() == 2 &&
+            rejected.draws.back().invalid &&
+            !rejected.draws.front().invalid &&
+            group.items().size() == 1
+        );
+
         const auto originalPreview = preview;
 
         preview.emplace(
