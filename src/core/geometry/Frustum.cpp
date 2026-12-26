@@ -119,6 +119,17 @@ namespace slicer::geometry
 
             normal = {0, 0, 1};
         }
+        else if (plane == RingPlane::Mitered)
+        {
+            const auto first = math::normalize(
+                math::subtract(rings[1].center, base)
+            );
+            if (!first)
+            {
+                throw std::invalid_argument("Invalid first segment.");
+            }
+            normal = *first;
+        }
         else if (plane != RingPlane::NormalToAxis)
         {
             throw std::invalid_argument(
@@ -190,6 +201,8 @@ namespace slicer::geometry
             mesh.addVertex(p);
         };
 
+        auto topNormal = normal;
+
         // Store all rings for each angle.
         // Wrap to the first column at the seam.
         const double step =
@@ -201,18 +214,44 @@ namespace slicer::geometry
             const double angle =
                 step * static_cast<double>(i);
 
-            const auto radial = math::add(
+            auto radial = math::add(
                 math::scale(u, std::cos(angle)),
                 math::scale(v, std::sin(angle))
             );
 
-            for (const auto& ring : rings)
+            auto axis = normal;
+            for (std::size_t j = 0; j < k; ++j)
             {
-                ringPoint(
-                    ring.center,
-                    radial,
-                    ring.radius
-                );
+                const auto& ring = rings[j];
+                auto offset = radial;
+
+                if (plane == RingPlane::Mitered && j && j + 1 < k)
+                {
+                    const auto next = math::normalize(
+                        math::subtract(rings[j + 1].center, ring.center)
+                    );
+                    const auto mid = next
+                        ? math::normalize(math::add(axis, *next))
+                        : std::nullopt;
+
+                    if (!mid || !(math::dot(axis, *mid) > 0))
+                    {
+                        throw std::domain_error("Collapsed shaft turn.");
+                    }
+
+                    // Intersect the incoming generator with the
+                    // bisector plane. Reflect its radial direction
+                    // to keep the outgoing polygon in phase.
+                    const double d = math::dot(radial, *mid);
+                    offset = math::subtract(radial, math::scale(
+                        axis, d / math::dot(axis, *mid)
+                    ));
+                    radial = math::subtract(radial, math::scale(*mid, 2 * d));
+                    axis = *next;
+                    topNormal = axis;
+                }
+
+                ringPoint(ring.center, offset, ring.radius);
             }
         }
 
@@ -268,7 +307,7 @@ namespace slicer::geometry
                 end,
                 a + k - 1,
                 b + k - 1,
-                normal
+                topNormal
             );
 
             // Adjacent bands share a ring,

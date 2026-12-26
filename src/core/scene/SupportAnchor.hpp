@@ -24,7 +24,8 @@ namespace slicer::scene
          * @brief Binds the closest visible hit to the object that produced it.
          * @param object Active object with its current validated pose.
          * @param ray World ray in mm with a unit direction.
-         * @return A contact or std::nullopt if no visible face was hit.
+         * @param cut Optional local clipping plane as in pickFace().
+         * @return A contact only if the closest visible hit is front-facing.
          * @throws std::invalid_argument For invalid picking inputs.
          * @throws std::overflow_error For non-finite geometric calculations.
          *
@@ -32,16 +33,18 @@ namespace slicer::scene
          */
         [[nodiscard]] static std::optional<SupportAnchor> pick(
             const ObjectState& object,
-            const geometry::PickRay& ray)
+            const geometry::PickRay& ray,
+            std::array<float, 4> cut = {})
         {
             const auto hit = geometry::pickFace(
                 object.mesh(),
                 object.transform().inverseMatrix(),
                 ray,
-                &object.localBounds()
+                &object.localBounds(),
+                cut
             );
 
-            if (!hit)
+            if (!hit || !hit->frontFacing)
             {
                 return std::nullopt;
             }

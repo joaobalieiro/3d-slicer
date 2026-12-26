@@ -1,6 +1,7 @@
 #version 330 core
 
 flat in vec3 vViewNormal;
+in float vSide;
 
 // Selection changes the material color without
 // rebuilding the original vertex attributes.
@@ -12,6 +13,9 @@ out vec4 fragColor;
 
 void main()
 {
+    if (vSide > 0.0)
+        discard;
+
     const vec3 defaultColor = vec3(0.25, 0.55, 0.95);
     const vec3 selectedColor = vec3(1.0, 0.62, 0.12);
 
@@ -46,6 +50,11 @@ void main()
     if (largest > 0.0)
     {
         vec3 normal = normalize(vViewNormal / largest);
+
+        if (!gl_FrontFacing)
+        {
+            normal = -normal;
+        }
 
         diffuse = max(
             dot(normal, normalize(lightDirection)),

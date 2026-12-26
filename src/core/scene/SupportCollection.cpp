@@ -18,6 +18,42 @@ namespace slicer::scene
         using Box = geometry::AABB;
         using Path = Support::Approach;
 
+        // Two shaft radii of straight stock leave room for a
+        // right-angle miter without cutting either taper.
+        std::vector<V> spatialJoints(
+            const SupportAxis& ends, const SupportAnchor& anchor,
+            const ObjectState& object, const SupportProfile& p)
+        {
+            const auto n = geometry::faceUnitNormal(
+                object.mesh(), anchor.faceIndex()
+            );
+            if (!n)
+            {
+                throw std::overflow_error("Missing contact normal.");
+            }
+
+            const auto w = math::transform(
+                math::transpose(object.transform().inverseMatrix()),
+                {n->x, n->y, n->z, 0}
+            );
+            const auto outward = math::normalize({w.x, w.y, w.z});
+            if (!outward)
+            {
+                throw std::overflow_error("Invalid contact normal.");
+            }
+
+            const double lead = 2 * p.shaftRadius;
+            auto joints = p.bends;
+            joints.insert(joints.begin(), V{
+                ends.base.x, ends.base.y,
+                p.footHeight + p.footTaperHeight + lead
+            });
+            joints.push_back(math::add(ends.contact, math::scale(
+                *outward, p.tipHeight + p.tipTaperHeight + lead
+            )));
+            return joints;
+        }
+
         // =====================================================
         // BROAD-PHASE REJECTION
         // =====================================================
@@ -134,7 +170,8 @@ namespace slicer::scene
             std::size_t sides,
             const geometry::Mesh& mesh,
             const math::Matrix4* model = nullptr,
-            const Contact* allowed = nullptr
+            const Contact* allowed = nullptr,
+            bool self = false
         )
         {
             const auto& solid = *body.mesh;
@@ -158,29 +195,32 @@ namespace slicer::scene
                     hi.z
                 });
 
-            // Each pair of consecutive horizontal rings
-            // defines one convex section.
-            const auto rings =
-                solid.faceCount() / 2 / sides;
+            const auto rings = solid.faceCount() / 2 / sides;
+            std::vector<std::vector<Plane>> bands(rings - 1);
+            std::vector<Box> boxes;
 
-            std::vector<std::vector<Plane>> bands(
-                rings - 1
-            );
+            // Sample well-separated vertices in ring order.
+            const auto cap = [&](std::size_t j)
+            {
+                const auto a = v[2 + j];
+                const auto stride = rings * (sides / 3);
+                const auto n = math::normalize(math::cross(
+                    math::subtract(v[2 + j + stride], a),
+                    math::subtract(v[2 + j + 2 * stride], a)
+                ));
+                if (!n)
+                {
+                    throw std::overflow_error("Invalid section plane.");
+                }
+                return *n;
+            };
 
             for (std::size_t j = 0; j < bands.size(); ++j)
             {
                 auto& planes = bands[j];
-
-                // Horizontal lower and upper boundaries.
-                planes.push_back({
-                    v[2 + j],
-                    {0, 0, -1}
-                });
-
-                planes.push_back({
-                    v[3 + j],
-                    {0, 0, 1}
-                });
+                planes.push_back({v[2 + j], math::scale(cap(j), -1)});
+                planes.push_back({v[3 + j], cap(j + 1)});
+                boxes.push_back({v[2 + j], v[2 + j]});
 
                 // One outward plane for each lateral side.
                 for (
@@ -189,6 +229,9 @@ namespace slicer::scene
                     ++i
                 )
                 {
+                    boxes.back().include(v[2 + rings * i + j]);
+                    boxes.back().include(v[3 + rings * i + j]);
+
                     const auto f =
                         2 * (rings * i + 1 + j);
 
@@ -240,12 +283,24 @@ namespace slicer::scene
                     ++j
                 )
                 {
-                    // Reject sections outside the triangle's
-                    // vertical interval.
-                    if (bounds.maximum.z < v[2 + j].z ||
-                        bounds.minimum.z > v[3 + j].z)
+                    if (apart(boxes[j], bounds))
                     {
                         continue;
+                    }
+
+                    if (self)
+                    {
+                        // Per angular column, the two caps precede
+                        // the paired triangles of each lateral band.
+                        const auto index = static_cast<std::size_t>(
+                            &face - mesh.faces().data()
+                        ) % (2 * rings);
+                        const auto band = index == 0 ? 0 :
+                            index == 1 ? rings - 2 : index / 2 - 1;
+                        if (j <= band + 1 && band <= j + 1)
+                        {
+                            continue;
+                        }
                     }
 
                     poly = {a, b, c};
@@ -301,6 +356,53 @@ namespace slicer::scene
     }
 
     // =========================================================
+    // SPATIAL PROFILE
+    // =========================================================
+
+    geometry::Mesh spatialBody(
+        const SupportAxis& axis, const SupportAnchor& anchor,
+        const ObjectState& object, const SupportProfile& p)
+    {
+        const double foot = p.footHeight + p.footTaperHeight;
+        const double tip = p.tipHeight + p.tipTaperHeight;
+        if (!(p.footHeight > 0 && foot > p.footHeight &&
+              p.tipHeight > 0 && tip > p.tipHeight &&
+              std::isfinite(foot) && std::isfinite(tip) &&
+              p.validBends(axis.contact.z)))
+        {
+            throw std::invalid_argument("Invalid spatial profile.");
+        }
+
+        const auto joints = spatialJoints(axis, anchor, object, p);
+        const auto n = math::normalize(
+            math::subtract(joints.back(), axis.contact)
+        );
+        if (!n)
+        {
+            throw std::domain_error("Collapsed tip.");
+        }
+
+        const auto b = axis.base;
+        const auto t = axis.contact;
+        std::vector<geometry::ProfileRing> rings{
+            {b, p.footRadius},
+            {{b.x, b.y, p.footHeight}, p.footRadius},
+            {{b.x, b.y, foot}, p.shaftRadius}
+        };
+        for (const auto& q : joints)
+        {
+            rings.push_back({q, p.shaftRadius});
+        }
+        rings.push_back({math::add(t, math::scale(*n, tip)), p.shaftRadius});
+        rings.push_back({math::add(t, math::scale(*n, p.tipHeight)), p.tipRadius});
+        rings.push_back({t, p.tipRadius});
+
+        return geometry::makeRingMesh(
+            rings, p.segments, geometry::RingPlane::Mitered
+        );
+    }
+
+    // =========================================================
     // SUPPORT AGAINST IMPORTED MODEL
     // =========================================================
 
@@ -332,6 +434,13 @@ namespace slicer::scene
 
         try
         {
+            if (m_profile.spatial && intersects(
+                    body, m_profile.segments, *body.mesh, nullptr, nullptr, true))
+            {
+                m_trace->solid = Path::SelfHit;
+                return Path::SelfHit;
+            }
+
             const auto n = geometry::faceUnitNormal(
                 object.mesh(),
                 m_anchor.faceIndex()
@@ -543,7 +652,7 @@ namespace slicer::scene
             point->z - p.tipHeight - p.tipTaperHeight;
 
         if (!(low > 0 &&
-              low < high &&
+              (p.spatial || low < high) &&
               p.tipHeight > 0 &&
               p.tipTaperHeight > 0 &&
               p.tipRadius > 0 &&
@@ -585,8 +694,16 @@ namespace slicer::scene
         // INITIAL JOINT HEIGHT AND SEARCH DISTANCE
         // =====================================================
 
-        const double z =
-            high - (std::min)(
+        const double reach = p.tipHeight + p.tipTaperHeight + 2 * p.shaftRadius;
+        const auto unit = math::normalize({w.x, w.y, w.z});
+        if (!unit)
+        {
+            return std::nullopt;
+        }
+
+        const double z = p.spatial
+            ? point->z + reach * unit->z
+            : high - (std::min)(
                 p.tipHeight,
                 (high - low) / 2
             );
@@ -599,7 +716,7 @@ namespace slicer::scene
 
         const double step = (std::max)(
             p.footRadius,
-            (point->z - z) * slope
+            p.spatial ? reach + p.shaftRadius : (point->z - z) * slope
         );
 
         // =====================================================
@@ -719,7 +836,11 @@ namespace slicer::scene
 
         auto start = ends.base;
 
-        for (const auto& bend : m_profile.bends)
+        const auto spatial = m_profile.spatial
+            ? spatialJoints(ends, m_anchor, object, m_profile)
+            : std::vector<V>{};
+
+        for (const auto& bend : (m_profile.spatial ? spatial : m_profile.bends))
         {
             const auto delta = math::subtract(
                 bend,
@@ -885,10 +1006,10 @@ namespace slicer::scene
                    a.z == b.z;
         };
 
-        // A profile edit creates a fresh definition.
-        // Within this definition, exact endpoint equality
-        // is enough to reuse the world-space mesh.
+        // A rotation can change the tip normal at a fixed contact.
+        const auto& pose = object.transform().modelMatrix();
         if (m_cache &&
+            (!m_profile.spatial || m_cache->pose.elements() == pose.elements()) &&
             same(m_cache->axis.base, axis.base) &&
             same(m_cache->axis.contact, axis.contact))
         {
@@ -936,6 +1057,7 @@ namespace slicer::scene
             // and bounding box calculation.
             m_cache = Cache{
                 axis,
+                pose,
                 bounds,
                 mesh
             };

@@ -24,7 +24,8 @@ namespace slicer::geometry
     enum class RingPlane
     {
         NormalToAxis,
-        ParallelToBed
+        ParallelToBed,
+        Mitered
     };
 
     /**
@@ -44,6 +45,9 @@ namespace slicer::geometry
      * @param n Number of sides per ring, at least three.
      * @param plane Bed-parallel rings require strictly increasing Z.
      *        NormalToAxis accepts exactly two distinct centers.
+     *        Mitered cuts a constant-radius shaft at angle
+     *        bisectors. Only straight sections may taper.
+     *        Does not detect nonadjacent self-intersections.
      *
      * @return Closed indexed mesh with K*N + 2 vertices
      *         and 2*K*N faces.

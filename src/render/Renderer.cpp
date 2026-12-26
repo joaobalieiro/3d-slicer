@@ -32,7 +32,8 @@ void Renderer::renderMesh(
     const slicer::render::MeshUniforms& uniforms,
     bool selected,
     const std::shared_ptr<const slicer::geometry::Mesh>& support,
-    bool invalid
+    bool invalid,
+    std::array<float, 4> cut
 )
 {
     Buffers* buffers = &m_model;
@@ -117,6 +118,8 @@ void Renderer::renderMesh(
         invalid ? 1 : 0
     );
 
+    gl.glUniform4fv(m_shaderProgram.uniformLocation("uCut"), 1, cut.data());
+
     // Select the material independently of geometry.
     m_shaderProgram.setUniformValue(
         "uSupport",
@@ -128,11 +131,26 @@ void Renderer::renderMesh(
             &buffers->m_vao
         );
 
+        // Only the cut model needs two-sided rendering.
+        const bool restoreCull =
+            !support && (cut[0] || cut[1] || cut[2]) &&
+            gl.glIsEnabled(GL_CULL_FACE) == GL_TRUE;
+
+        if (restoreCull)
+        {
+            gl.glDisable(GL_CULL_FACE);
+        }
+
         gl.glDrawArrays(
             GL_TRIANGLES,
             0,
             buffers->m_vertexCount
         );
+
+        if (restoreCull)
+        {
+            gl.glEnable(GL_CULL_FACE);
+        }
     }
 
     m_shaderProgram.release();

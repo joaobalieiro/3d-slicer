@@ -121,13 +121,19 @@ namespace slicer::scene
          */
         std::vector<math::Vector3> bends{};
 
+        /** @brief Use a vertical foot and a face-normal tip.
+         *  In this mode tip lengths are axial distances in mm.
+         *  User joints may rise, run horizontally or descend.
+         */
+        bool spatial{};
+
         /**
          * @brief Validates the intermediate shaft joints.
          *
          * @param height Contact height in world millimeters.
          *
-         * @return True if every joint lies strictly inside
-         *         the shaft span in increasing Z order.
+         * @return True for finite joints above the bed. Standard
+         *         routes also require increasing Z between tapers.
          *
          * Time O(B) for B joints.
          * Auxiliary space O(1).
@@ -146,7 +152,8 @@ namespace slicer::scene
             {
                 if (!std::isfinite(b.x) ||
                     !std::isfinite(b.y) ||
-                    !(previous < b.z && b.z < upper))
+                    !std::isfinite(b.z) ||
+                    !(spatial ? b.z > 0 : previous < b.z && b.z < upper))
                 {
                     return false;
                 }
@@ -157,6 +164,24 @@ namespace slicer::scene
             return true;
         }
     };
+
+    /**
+     * @brief Builds a spatial sweep with two additional elbows.
+     * @param axis Validated world endpoints in mm.
+     * @param anchor Original binding on object.
+     * @param object Current owner and pose.
+     * @param p Spatial profile with validated radii and resolution.
+     * @return Closed mesh before volume and collision checks.
+     * @throws std::invalid_argument For invalid dimensions.
+     * @throws std::domain_error For collapsed or reversed sections.
+     * @throws std::overflow_error For unrepresentable geometry.
+     * @throws std::length_error For excessive storage.
+     * @throws std::bad_alloc On allocation failure.
+     * O(K*N) time and space for K rings and N sides.
+     */
+    [[nodiscard]] geometry::Mesh spatialBody(
+        const SupportAxis& axis, const SupportAnchor& anchor,
+        const ObjectState& object, const SupportProfile& p);
 
     /**
      * @brief Builds a closed mesh with one extra ring per shaft joint.
@@ -228,6 +253,17 @@ namespace slicer::scene
 
         const auto& start = axis.base;
         const auto& end = axis.contact;
+
+        if (p.spatial)
+        {
+            auto mesh = spatialBody(axis, anchor, object, p);
+            const auto box = geometry::boundingBox(mesh).value();
+            if (!scene.printVolume()->check(box).inside())
+            {
+                throw std::out_of_range("Support exceeds the print volume.");
+            }
+            return mesh;
+        }
 
         const double h = end.z;
 

@@ -257,5 +257,47 @@ int main()
         return !stale.worldPoint(object);
     });
 
+    runner.run("Cutaway back faces occlude but cannot anchor", [&]
+    {
+        auto layers = mesh;
+        layers.addVertex({0, 0, 4});
+        layers.addVertex({0, 6, 4});
+        layers.addVertex({6, 0, 4});
+        layers.addFace(3, 4, 5);
+
+        const ObjectState owner(
+            layers,
+            geometry::boundingBox(layers).value()
+        );
+
+        const std::array<float, 4> cut{0, 0, 1, -5};
+
+        const auto hit = geometry::pickFace(
+            layers,
+            math::identity(),
+            ray,
+            nullptr,
+            cut
+        );
+
+        return hit &&
+               !hit->frontFacing &&
+               hit->faceIndex == 1 &&
+               hit->distance == 6 &&
+               std::abs(
+                   hit->weights[1] - 1.0 / 3.0
+               ) < 1e-12 &&
+               !SupportAnchor::pick(owner, ray, cut) &&
+               SupportAnchor::pick(
+                   owner,
+                   ray
+               ).value().faceIndex() == 0 &&
+               SupportAnchor::pick(
+                   owner,
+                   ray,
+                   {0, 0, 1, -2}
+               ).value().faceIndex() == 0;
+    });
+
     return runner.finish();
 }

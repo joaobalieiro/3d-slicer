@@ -284,7 +284,8 @@ namespace slicer::geometry
         const Mesh& mesh,
         const math::Matrix4& inverseModel,
         const PickRay& ray,
-        const AABB* localBounds
+        const AABB* localBounds,
+        std::array<float, 4> cut
     )
     {
         const auto origin = math::transformPoint(
@@ -364,9 +365,9 @@ namespace slicer::geometry
 
             const auto p = math::cross(direction, ac);
 
-            const double det = checked(
-                math::dot(ab, p)
-            );
+            const double signedDet = checked(math::dot(ab, p));
+            const double det = std::abs(signedDet);
+            const bool front = signedDet > 0.0;
 
             const double threshold = checked(
                 PARALLEL_TOLERANCE *
@@ -375,10 +376,10 @@ namespace slicer::geometry
                 math::norm(ac)
             );
 
-            // Positive determinants match CCW front faces.
-            // Degenerate and nearly parallel triangles
-            // are also excluded.
-            if (det <= threshold)
+            // Match the renderer without changing the vertex order.
+            const bool twoSided = cut[0] || cut[1] || cut[2];
+
+            if (det <= threshold || (!front && !twoSided))
             {
                 continue;
             }
@@ -390,9 +391,8 @@ namespace slicer::geometry
             // Compare barycentric numerators before dividing.
             const auto offset = math::subtract(origin, a);
 
-            const double u = checked(
-                math::dot(offset, p)
-            );
+            const double sign = front ? 1.0 : -1.0;
+            const double u = sign * checked(math::dot(offset, p));
 
             if (u < 0.0 || u > det)
             {
@@ -401,9 +401,7 @@ namespace slicer::geometry
 
             const auto q = math::cross(offset, ab);
 
-            const double v = checked(
-                math::dot(direction, q)
-            );
+            const double v = sign * checked(math::dot(direction, q));
 
             if (v < 0.0 || v > det - u)
             {
@@ -415,11 +413,23 @@ namespace slicer::geometry
             // =================================================
 
             const double t = checked(
-                math::dot(ac, q) / det
+                math::dot(ac, q) / signedDet
             );
 
             if (t >= 0.0 && t < closest)
             {
+                // Reject hidden hits before shortening the ray.
+                const math::Vector3 n{cut[0], cut[1], cut[2]};
+                const double side = checked(std::fma(
+                    t, math::dot(n, direction),
+                    math::dot(n, origin) + cut[3]
+                ));
+
+                if (side > 0.0)
+                {
+                    continue;
+                }
+
                 closest = t;
 
                 // u and v are the numerators for B and C.
@@ -427,7 +437,8 @@ namespace slicer::geometry
                 hit = PickHit{
                     i,
                     t,
-                    {((det - u) - v) / det, u / det, v / det}
+                    {((det - u) - v) / det, u / det, v / det},
+                    front
                 };
             }
         }

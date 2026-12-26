@@ -64,6 +64,8 @@ public:
      * @pre Uniforms must contain valid GPU coefficients.
      *
      * @param support Optional immutable support mesh in world mm.
+     * @param invalid Draw a rejected preview in red.
+     * @param cut Local plane for the model only, zero disables it.
      *
      * Draw the model first to discard expired buffers.
      * New support uploads cost O(F).
@@ -76,7 +78,8 @@ public:
         const slicer::render::MeshUniforms& uniforms,
         bool selected,
         const std::shared_ptr<const slicer::geometry::Mesh>& support = {},
-        bool invalid = false
+        bool invalid = false,
+        std::array<float, 4> cut = {}
     );
 
 private:

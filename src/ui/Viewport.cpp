@@ -324,7 +324,8 @@ void Viewport::selectObjectAt(
 
             const auto anchor = SupportAnchor::pick(
                 *m_object,
-                ray
+                ray,
+                m_cut
             );
 
             if (anchor)
@@ -348,7 +349,8 @@ void Viewport::selectObjectAt(
                 m_model->imported.mesh,
                 m_object->transform().inverseMatrix(),
                 ray,
-                &m_model->bounds
+                &m_model->bounds,
+                m_cut
             );
 
         // =====================================================
@@ -1030,7 +1032,8 @@ void Viewport::moveSupport(QPointF point)
     {
         const auto hit = SupportAnchor::pick(
             *m_object,
-            ray(point)
+            ray(point),
+            m_cut
         );
 
         if (!hit)
@@ -2094,7 +2097,8 @@ void Viewport::paintGL()
             m_renderer->renderMesh(
                 *m_gl,
                 *matrices.mesh,
-                m_objectSelected
+                m_objectSelected,
+                {}, false, m_cut
             );
 
             // ================================================

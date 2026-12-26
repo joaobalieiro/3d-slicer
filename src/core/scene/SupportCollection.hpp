@@ -140,7 +140,8 @@ namespace slicer::scene
             WrongSide,
             Blocked,
             ModelHit,
-            PeerHit
+            PeerHit,
+            SelfHit
         };
 
         /**
@@ -155,7 +156,7 @@ namespace slicer::scene
          *
          * @throws std::bad_alloc On allocation failure.
          *
-         * O(F*K*N*N) worst case for F faces, K rings and N sides.
+         * O((F + K*N)*K*N*N) worst case including self checks.
          * O(K*N) auxiliary space.
          *
          * Cached per pose. Requires consistent
@@ -172,7 +173,8 @@ namespace slicer::scene
          * @param scene Current print limits.
          * @return Contact direction and centerline status.
          * Numeric overflow returns Invalid. Excludes the contact endpoint.
-         * O(1) on a pose cache hit, otherwise O(K*F) time and O(1) space.
+         * O(1) on a pose cache hit, otherwise O(K*F) time
+         * and O(K) space for spatial joints.
          */
         [[nodiscard]] Approach approach(
             const ObjectState& object, const SceneState& scene) const;
@@ -205,6 +207,7 @@ namespace slicer::scene
         struct Cache
         {
             SupportAxis axis;
+            math::Matrix4 pose;
 
             geometry::AABB bounds;
 

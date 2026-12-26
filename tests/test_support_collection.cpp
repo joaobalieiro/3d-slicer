@@ -4,6 +4,7 @@
 #include "ImportTestSupport.hpp"
 #include "scene/SupportCollection.hpp"
 #include "scene/PoseHistory.hpp"
+#include "geometry/MeshTopology.hpp"
 
 int main()
 {
@@ -1280,6 +1281,138 @@ int main()
             );
         }
     );
+
+    const auto layers = [](double roof)
+    {
+        geometry::Mesh mesh;
+        for (double z : {10.0, roof})
+        {
+            const auto i = mesh.addVertex({-4, -4, z});
+            mesh.addVertex({4, -4, z});
+            mesh.addVertex({0, 4, z});
+            mesh.addFace(i, i + 1, i + 2);
+        }
+        return mesh;
+    };
+
+    const auto stack = layers(18);
+    const ObjectState owner(stack, geometry::boundingBox(stack).value());
+    const geometry::PickRay ray{{0, 0, 22}, {0, 0, -1}, 30};
+    const auto target = SupportAnchor::pick(owner, ray, {0, 0, 1, -12}).value();
+
+    SupportProfile route = p;
+    route.spatial = true;
+    route.bends = {{10, 0, 15}};
+    const FixedBase foot{10, 0};
+    const Support spatial(target, foot, route);
+
+    runner.run("Cutaway keeps original face IDs and includes its boundary", [&]
+    {
+        return SupportAnchor::pick(owner, ray).value().faceIndex() == 1 &&
+               target.faceIndex() == 0 && target.worldPoint(owner).value().z == 10 &&
+               SupportAnchor::pick(owner, ray, {0, 0, 1, -10}).value().faceIndex() == 0 &&
+               !SupportAnchor::pick(owner, ray, {0, 0, 1, -9});
+    });
+
+    runner.run("Horizontal bridge and descending tip form one closed body", [&]
+    {
+        const auto body = spatial.evaluate(owner, scene);
+        if (!body.ready() || spatial.clearance(owner, scene) != Approach::Clear)
+        {
+            return false;
+        }
+        const auto report = geometry::analyzeTopology(*body.mesh);
+        return report.componentCount == 1 && !report.boundaryEdgeCount &&
+               !report.nonManifoldEdgeCount && !report.inconsistentWindingEdgeCount &&
+               body.bounds.minimum.z == 0 && body.bounds.maximum.z == 16;
+    });
+
+    runner.run("Hidden roof still blocks a spatial support", [&]
+    {
+        const auto roof = layers(13);
+        const ObjectState part2(roof, geometry::boundingBox(roof).value());
+        const auto hit = SupportAnchor::pick(part2, ray, {0, 0, 1, -12}).value();
+        const Support bad(hit, foot, route);
+        return bad.clearance(part2, scene) == Approach::Blocked;
+    });
+
+    runner.run("Spatial suggestion passes the full collision check", [&]
+    {
+        SupportCollection g;
+        const Support seed(target, ProjectedBase{}, route);
+        const auto found = g.suggest(seed, owner, scene);
+        return found && g.insert(*found, owner, scene).has_value();
+    });
+
+    runner.run("A folded shaft cannot pass through its own upright", [&]
+    {
+        auto loop = route;
+        loop.bends = {{10, 0, 13}, {5, 0, 13}, {5, 0, 8},
+                      {14, 0, 8}, {14, 0, 15}};
+        const Support bad(target, foot, loop);
+        return bad.clearance(owner, scene) == Approach::SelfHit;
+    });
+
+    runner.run("Repeated joints and nonfinite coordinates are rejected", [&]
+    {
+        auto bad = route;
+        bad.bends.push_back(bad.bends.front());
+        const Support duplicate(target, foot, bad);
+        bad.bends.back().z = std::numeric_limits<double>::infinity();
+        return !duplicate.evaluate(owner, scene).ready() &&
+               !Support(target, foot, bad).evaluate(owner, scene).ready();
+    });
+
+    runner.run("A hidden off-axis roof hits the bridge wall", [&]
+    {
+        const auto roof = layers(15.5);
+        const ObjectState part2(roof, geometry::boundingBox(roof).value());
+        const auto hit = SupportAnchor::pick(part2, ray, {0, 0, 1, -12}).value();
+        const Support bad(hit, foot, route);
+        return bad.approach(part2, scene) == Approach::Clear &&
+               bad.clearance(part2, scene) == Approach::ModelHit;
+    });
+
+    runner.run("Rotating about the contact invalidates the spatial mesh", [&]
+    {
+        auto copy = object;
+        auto local = route;
+        local.bends = {{-6, 8, 7}};
+        const Support s(pick(8, 8), FixedBase{-6, 8}, local);
+        const auto before = s.evaluate(copy, scene);
+        auto pose = copy.transform().pose();
+        pose.rotation = math::Quaternion::fromAxisAngle({0, 1, 0}, 0.2);
+        copy.setPose(pose);
+        const auto after = s.evaluate(copy, scene);
+        return before.ready() && after.ready() && before.mesh != after.mesh;
+    });
+
+    runner.run("A lateral contact accepts a horizontal tip", [&]
+    {
+        geometry::Mesh wall;
+        wall.addVertex({0, -6, 4});
+        wall.addVertex({0, 6, 4});
+        wall.addVertex({0, 0, 16});
+        wall.addFace(0, 1, 2);
+        const ObjectState side(wall, geometry::boundingBox(wall).value());
+        const auto hit = SupportAnchor::pick(side, {{2, 0, 10}, {-1, 0, 0}, 4}).value();
+        auto lateral = route;
+        lateral.bends = {{10, 0, 10}};
+        return Support(hit, foot, lateral).clearance(side, scene) == Approach::Clear;
+    });
+
+    runner.run("A spatial bridge cannot cross another support", [&]
+    {
+        SupportCollection g;
+        auto other = route;
+        other.bends = {{5, 10, 15}, {5, -2.5, 15}};
+        const auto hit = SupportAnchor::pick(
+            owner, {{0, -2.5, 12}, {0, 0, -1}, 5}
+        ).value();
+        const Support peer(hit, FixedBase{5, 10}, other);
+        return g.insert(spatial, owner, scene) &&
+               g.check(peer, owner, scene) == Approach::PeerHit;
+    });
 
     return runner.finish();
 }

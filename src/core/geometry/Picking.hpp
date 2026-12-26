@@ -27,7 +27,7 @@ namespace slicer::geometry
     };
 
     /**
-     * @brief Nearest front-facing intersection with the original mesh.
+     * @brief Nearest visible intersection with the original mesh.
      *
      * The face index refers to the original indexed geometry,
      * independently of the expanded GPU vertex representation.
@@ -46,6 +46,8 @@ namespace slicer::geometry
          * up to floating-point rounding.
          */
         std::array<double, 3> weights{};
+
+        bool frontFacing = true; ///< False for a visible cutaway back face.
     };
 
     /**
@@ -82,6 +84,8 @@ namespace slicer::geometry
      * @param mesh Original indexed mesh in local coordinates.
      * @param inverseModel Validated world-to-local affine transformation.
      * @param ray World ray returned by makePickRay().
+     * @param cut Local plane (nx, ny, nz, d) in model space.
+     *        Retain n dot p + d <= 0. Zero disables clipping.
      * @param localBounds Optional cached bounding box of the
      *        original mesh in local coordinates.
      *
@@ -97,8 +101,8 @@ namespace slicer::geometry
      * @pre The model preserves winding and has strictly positive scales.
      * @pre The ray has a normalized world-space direction.
      *
-     * Back-facing, degenerate and nearly parallel triangles
-     * are excluded from selection.
+     * An active cut makes both sides visible. Otherwise back faces
+     * are culled. Degenerate and nearly parallel faces are excluded.
      *
      * The original mesh and transformation remain unchanged.
      *
@@ -117,6 +121,7 @@ namespace slicer::geometry
         const Mesh& mesh,
         const math::Matrix4& inverseModel,
         const PickRay& ray,
-        const AABB* localBounds = nullptr
+        const AABB* localBounds = nullptr,
+        std::array<float, 4> cut = {}
     );
 }

@@ -13,6 +13,7 @@
 #include <QPlainTextEdit>
 #include <QStringList>
 #include <QScrollArea>
+#include <QSlider>
 #include <QShortcut>
 #include <QTabWidget>
 #include <QVariant>
@@ -82,6 +83,51 @@ public:
 
         layout->addLayout(form);
 
+        auto* cut = new QComboBox;
+        cut->addItems({"Off", "Hide +X", "Hide -X", "Hide +Y",
+                       "Hide -Y", "Hide +Z", "Hide -Z"});
+        auto* depth = new QSlider(Qt::Horizontal);
+        depth->setRange(0, 1000);
+        depth->setValue(500);
+        depth->setEnabled(false);
+        form->addRow("Model cut (local)", cut);
+        form->addRow("Cut position", depth);
+
+        const auto updateCut = [this, cut, depth]
+        {
+            const int mode = cut->currentIndex();
+            depth->setEnabled(mode > 0);
+            v.m_cut = {};
+            if (mode > 0 && v.m_object)
+            {
+                const auto& box = v.m_object->localBounds();
+                const auto a = box.minimum;
+                const auto b = box.maximum;
+                const double lo[]{a.x, a.y, a.z};
+                const double hi[]{b.x, b.y, b.z};
+                const int axis = (mode - 1) / 2;
+                const float sign = mode % 2 ? 1.0f : -1.0f;
+                const double x = std::lerp(lo[axis], hi[axis], depth->value() / 1000.0);
+                if (std::abs(x) <= (std::numeric_limits<float>::max)())
+                {
+                    v.m_cut[axis] = sign;
+                    v.m_cut[3] = -sign * static_cast<float>(x);
+                }
+                else
+                {
+                    cut->setCurrentIndex(0);
+                }
+            }
+            v.update();
+        };
+        connect(cut, &QComboBox::currentIndexChanged, this, updateCut);
+        connect(depth, &QSlider::valueChanged, this, updateCut);
+        connect(&v, &Viewport::modelReplaced, this, [cut, depth]
+        {
+            cut->setCurrentIndex(0);
+            depth->setValue(500);
+        });
+
         const char* labels[]{
             "Foot radius",
             "Shaft radius",
@@ -139,11 +185,22 @@ public:
         // INTERMEDIATE JOINT EDITOR
         // =====================================================
 
+        spatial = new QCheckBox("Spatial route");
+        form->addRow(spatial);
+        connect(spatial, &QCheckBox::toggled, this, [this](bool enabled)
+        {
+            if (!anchor)
+            {
+                lastProfile.spatial = enabled;
+            }
+            discard("Route mode changed. Preview before saving.");
+        });
+
         joints = new QPlainTextEdit;
 
         joints->setPlaceholderText(
-            "One X Y Z per line, increasing Z. "
-            "Empty = straight."
+            "One X Y Z per line. Increasing Z in standard mode. "
+            "Spatial mode adds foot and tip elbows."
         );
 
         joints->setMaximumHeight(100);
@@ -409,6 +466,7 @@ private:
 
     QComboBox* list;
     QCheckBox* fixed;
+    QCheckBox* spatial;
 
     QPlainTextEdit* joints;
 
@@ -442,6 +500,7 @@ private:
      */
     void write(const Profile& p)
     {
+        spatial->setChecked(p.spatial);
         QStringList lines;
 
         for (const auto& b : p.bends)
@@ -575,6 +634,10 @@ private:
                 else if (path == Approach::ModelHit)
                 {
                     label += " - model collision";
+                }
+                else if (path == Approach::SelfHit)
+                {
+                    label += " - self collision";
                 }
                 else if (path == Approach::PeerHit)
                 {
@@ -793,6 +856,7 @@ private:
                 number(6),
                 static_cast<std::size_t>(n)
             };
+            profile.spatial = spatial->isChecked();
 
             // =================================================
             // MANUAL JOINT COORDINATES
@@ -854,7 +918,7 @@ private:
             // =================================================
 
             const auto rings =
-                6 + (suggest ? 1 : profile.bends.size());
+                (profile.spatial ? 8 : 6) + (suggest ? 1 : profile.bends.size());
 
             if (n > (std::numeric_limits<int>::max)()
                     / bytes / 2 / rings)
@@ -943,7 +1007,8 @@ private:
                 !profile.validBends(point->z))
             {
                 return discard(
-                    "Use increasing Z between the two tapers."
+                    profile.spatial ? "Use finite joints above the bed."
+                                    : "Use increasing Z between the two tapers."
                 );
             }
 
@@ -980,8 +1045,7 @@ private:
                 }
 
                 return discard(
-                    "Check the contact height, radii "
-                    "and section heights."
+                    "Check dimensions and leave enough room between turns."
                 );
             }
 
@@ -991,6 +1055,11 @@ private:
                 v.m_scene,
                 v.m_supports.selected()
             );
+
+            if (path == Support::Approach::SelfHit)
+            {
+                return discard("Self collision. Separate the shaft sections.");
+            }
 
             if (path == Support::Approach::ModelHit)
             {

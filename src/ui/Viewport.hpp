@@ -665,6 +665,9 @@ private:
 
     std::optional<Grab> m_grab;
 
+    /// Local half-space shared by model rendering and picking only.
+    std::array<float, 4> m_cut{};
+
     std::size_t m_node = 0;
 
     /**

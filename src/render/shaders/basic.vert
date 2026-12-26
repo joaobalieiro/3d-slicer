@@ -7,6 +7,8 @@ uniform mat3 uNormalMatrix;
 uniform mat4 uMVP;
 
 flat out vec3 vViewNormal;
+uniform vec4 uCut;
+out float vSide;
 
 void main()
 {
@@ -15,5 +17,6 @@ void main()
     vViewNormal = uNormalMatrix * aNormal;
 
     // Object pose, camera view and perspective projection.
+    vSide = dot(uCut, vec4(aPosition, 1.0));
     gl_Position = uMVP * vec4(aPosition, 1.0);
 }
