@@ -287,6 +287,20 @@ add_test(
     COMMAND planar_arrangement_tests
 )
 
+add_executable(boolean_regions_tests
+    ImportTestSupport.hpp
+    test_boolean_regions.cpp
+)
+
+target_link_libraries(boolean_regions_tests PRIVATE
+    slicer_core
+)
+
+add_test(
+    NAME boolean_regions_tests
+    COMMAND boolean_regions_tests
+)
+
 add_executable(picking_tests
     test_picking.cpp
 )

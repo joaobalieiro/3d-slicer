@@ -154,6 +154,7 @@ namespace slicer::slicing
             for (Id i = 0; i < s.size(); ++i)
             {
                 Id prev = vertex(2 * i, s[i].from);
+                out.starts.push_back(prev);
                 const auto advance = [&](Id v)
                 {
                     if (prev == v)

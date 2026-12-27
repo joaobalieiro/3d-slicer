@@ -22,6 +22,9 @@ namespace slicer::slicing
         std::vector<PlanarEdge> edges;
         std::vector<EdgeUse> uses;
 
+        /// Exact vertex ID of each input segment's start.
+        std::vector<std::size_t> starts;
+
         /// Half-edge 2*i follows edge i. Its twin is (2*i + 1).
         /// next[h] continues around the face on the left of h.
         std::vector<std::size_t> next;
