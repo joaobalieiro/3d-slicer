@@ -169,19 +169,27 @@ namespace slicer::slicing
             // triangle seam. Reject possible backtracking.
             if (shared)
             {
-                const bool pointBox =
-                    low == high &&
-                    (std::max)(
-                        left(a),
-                        left(b)
-                    ) ==
-                    (std::min)(
-                        right(a),
-                        right(b)
-                    );
+                const auto alongX = [](const SectionSegment& edge)
+                {
+                    return std::abs(edge.to.x - edge.from.x) >=
+                           std::abs(edge.to.y - edge.from.y);
+                };
+
+                const bool splitX =
+                    (std::max)(left(a), left(b)) ==
+                    (std::min)(right(a), right(b));
+
+                const bool splitY = low == high;
+
+                // Consecutive edges strictly separated on their
+                // major axis can only meet at the shared endpoint.
+                const bool separated =
+                    (splitX && splitY) ||
+                    (splitX && alongX(a) && alongX(b)) ||
+                    (splitY && !alongX(a) && !alongX(b));
 
                 if (
-                    pointBox ||
+                    separated ||
                     u ||
                     v ||
                     w ||

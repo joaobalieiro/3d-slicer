@@ -29,6 +29,8 @@ add_library(slicer_core STATIC
     slicing/Contours.cpp
     slicing/Regions.hpp
     slicing/Regions.cpp
+    slicing/SegmentRelation.hpp
+    slicing/SegmentRelation.cpp
     geometry/Mesh.hpp
     geometry/Mesh.cpp
     geometry/Frustum.hpp

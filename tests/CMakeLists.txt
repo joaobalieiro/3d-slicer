@@ -245,6 +245,20 @@ add_test(
     COMMAND regions_tests
 )
 
+add_executable(segment_relation_tests
+    ImportTestSupport.hpp
+    test_segment_relation.cpp
+)
+
+target_link_libraries(segment_relation_tests PRIVATE
+    slicer_core
+)
+
+add_test(
+    NAME segment_relation_tests
+    COMMAND segment_relation_tests
+)
+
 add_executable(picking_tests
     test_picking.cpp
 )

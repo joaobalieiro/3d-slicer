@@ -3,6 +3,7 @@
 #include "slicing/Contours.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
 
 using namespace slicer;
@@ -330,6 +331,57 @@ int main()
                    issue.issue == ContourIssue::Crossing &&
                    issue.segment == 0 &&
                    issue.other == 2;
+        }
+    );
+
+    run.run(
+        "Near-axis seams remain connected across roundoff",
+        [&]
+        {
+            MeshSection s{{7}, 2};
+            const double eps = std::numeric_limits<double>::epsilon();
+
+            addLoop(s, {
+                a,
+                {2, eps, {4, 4}},
+                b,
+                {std::nextafter(4.0, 0.0), 2, {5, 5}},
+                c,
+                d
+            });
+
+            const auto r = buildContours(s);
+
+            return r.clean() && r.loops.size() == 1 &&
+                   tests::matchesScalar(signedArea(r, r.loops[0]), 16);
+        }
+    );
+
+    run.run(
+        "An almost reversed edge remains ambiguous",
+        [&]
+        {
+            MeshSection s{{7}, 2};
+            const double eps = std::numeric_limits<double>::epsilon();
+
+            addLoop(s, {
+                a,
+                {4, eps, {1, 1}},
+                {2, 2 * eps, {2, 2}},
+                d
+            });
+
+            const auto r = buildContours(s);
+
+            return std::any_of(
+                r.diagnostics.begin(),
+                r.diagnostics.end(),
+                [](const ContourDiagnostic& issue)
+                {
+                    return issue.issue == ContourIssue::ContactOrAmbiguity &&
+                           issue.segment == 0 && issue.other == 1;
+                }
+            );
         }
     );
 
