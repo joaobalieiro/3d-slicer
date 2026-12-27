@@ -231,6 +231,20 @@ add_test(
     COMMAND contours_tests
 )
 
+add_executable(regions_tests
+    ImportTestSupport.hpp
+    test_regions.cpp
+)
+
+target_link_libraries(regions_tests PRIVATE
+    slicer_core
+)
+
+add_test(
+    NAME regions_tests
+    COMMAND regions_tests
+)
+
 add_executable(picking_tests
     test_picking.cpp
 )
