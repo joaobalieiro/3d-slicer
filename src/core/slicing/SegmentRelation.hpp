@@ -55,7 +55,16 @@ namespace slicer::slicing
         Point2 point;             ///< Rounded world XY in mm.
         SegmentRelation relation;
         std::size_t rank = 0;     ///< Exact local order, starting at zero.
+        std::size_t contact = 0;  ///< Shared by the two records of one contact.
     };
+
+    /**
+     * @brief Exact orientation sign for stored XY coordinates in mm.
+     * @return +1 on the left, -1 on the right, 0 on the line.
+     * @throws std::invalid_argument for invalid input.
+     * Same floating-point requirements as classifySegments(). O(1).
+     */
+    [[nodiscard]] int orient2D(const Segment2& s, Point2 p);
 
     /**
      * @brief Construct and order contacts for candidate pairs of edges.

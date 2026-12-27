@@ -273,6 +273,20 @@ add_test(
     COMMAND segment_cuts_tests
 )
 
+add_executable(planar_arrangement_tests
+    ImportTestSupport.hpp
+    test_planar_arrangement.cpp
+)
+
+target_link_libraries(planar_arrangement_tests PRIVATE
+    slicer_core
+)
+
+add_test(
+    NAME planar_arrangement_tests
+    COMMAND planar_arrangement_tests
+)
+
 add_executable(picking_tests
     test_picking.cpp
 )

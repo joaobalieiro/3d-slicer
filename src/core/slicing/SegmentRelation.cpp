@@ -186,6 +186,14 @@ namespace slicer::slicing
         }
     }
 
+    int orient2D(const Segment2& s, Point2 p)
+    {
+        if (!valid(s) || !std::isfinite(p.x) || !std::isfinite(p.y))
+            throw std::invalid_argument("Invalid orientation input.");
+
+        return side(s.from, s.to, p);
+    }
+
     SegmentRelation classifySegments(const Segment2& a, const Segment2& b)
     {
         using R = SegmentRelation;
@@ -368,8 +376,9 @@ namespace slicer::slicing
 
             const auto emitCut = [&](Point2 p)
             {
-                cuts.push_back({i, j, p, type});
-                cuts.push_back({j, i, p, type});
+                const auto id = cuts.size() / 2;
+                cuts.push_back({i, j, p, type, 0, id});
+                cuts.push_back({j, i, p, type, 0, id});
             };
 
             if (type == SegmentRelation::Crossing)
@@ -401,7 +410,13 @@ namespace slicer::slicing
             if (a.edge != b.edge)
                 return a.edge < b.edge;
             const int d = order(edges, a, b);
-            return d ? d < 0 : a.other < b.other;
+            if (d)
+                return d < 0;
+            if (a.other != b.other)
+                return a.other < b.other;
+
+            // Keep the same occurrence on both sides of a repeated pair.
+            return a.contact < b.contact;
         });
 
         const auto end = std::unique(cuts.begin(), cuts.end(),
