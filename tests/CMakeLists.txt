@@ -189,6 +189,20 @@ add_test(
     COMMAND support_collection_tests
 )
 
+add_executable(slice_scene_tests
+    ImportTestSupport.hpp
+    test_slice_scene.cpp
+)
+
+target_link_libraries(slice_scene_tests PRIVATE
+    slicer_core
+)
+
+add_test(
+    NAME slice_scene_tests
+    COMMAND slice_scene_tests
+)
+
 add_executable(picking_tests
     test_picking.cpp
 )

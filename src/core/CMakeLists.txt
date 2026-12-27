@@ -21,6 +21,8 @@ add_library(slicer_core STATIC
     scene/SupportBody.hpp
     scene/SupportCollection.hpp
     scene/SupportCollection.cpp
+    slicing/SliceScene.hpp
+    slicing/SliceScene.cpp
     geometry/Mesh.hpp
     geometry/Mesh.cpp
     geometry/Frustum.hpp
