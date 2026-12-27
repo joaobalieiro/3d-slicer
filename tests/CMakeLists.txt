@@ -203,6 +203,20 @@ add_test(
     COMMAND slice_scene_tests
 )
 
+add_executable(mesh_section_tests
+    ImportTestSupport.hpp
+    test_mesh_section.cpp
+)
+
+target_link_libraries(mesh_section_tests PRIVATE
+    slicer_core
+)
+
+add_test(
+    NAME mesh_section_tests
+    COMMAND mesh_section_tests
+)
+
 add_executable(picking_tests
     test_picking.cpp
 )
