@@ -1,0 +1,503 @@
+#include "ImportTestSupport.hpp"
+#include "geometry/MeshPrimitives.hpp"
+#include "slicing/Contours.hpp"
+
+#include <algorithm>
+#include <limits>
+
+using namespace slicer;
+using namespace slicer::slicing;
+
+namespace
+{
+    // =========================================================
+    // TEST FIXTURES
+    // =========================================================
+
+    void addLoop(
+        MeshSection& s,
+        std::vector<SectionPoint> points
+    )
+    {
+        for (
+            std::size_t i = 0;
+            i < points.size();
+            ++i
+        )
+        {
+            s.segments.push_back({
+                points[i],
+                points[(i + 1) % points.size()],
+                s.segments.size()
+            });
+        }
+    }
+
+    bool has(
+        const ContourSet& r,
+        ContourIssue issue
+    )
+    {
+        for (const auto& d : r.diagnostics)
+        {
+            if (d.issue == issue)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    // Independent check of continuity and winding
+    // for these fixtures.
+    double signedArea(
+        const ContourSet& r,
+        const Contour& loop
+    )
+    {
+        const auto& edges =
+            r.section.segments;
+
+        double sum = 0;
+
+        for (
+            std::size_t i = 0;
+            i < loop.size();
+            ++i
+        )
+        {
+            const auto& e =
+                edges.at(loop[i]);
+
+            const auto& next =
+                edges.at(
+                    loop[(i + 1) % loop.size()]
+                );
+
+            if (e.to.key != next.from.key)
+            {
+                throw std::logic_error(
+                    "Broken loop."
+                );
+            }
+
+            sum +=
+                e.from.x * e.to.y -
+                e.from.y * e.to.x;
+        }
+
+        return sum / 2;
+    }
+}
+
+int main()
+{
+    tests::TestRunner run;
+
+    // =========================================================
+    // REFERENCE SQUARE
+    // =========================================================
+
+    const SectionPoint a{
+        0, 0, {0, 0}
+    };
+
+    const SectionPoint b{
+        4, 0, {1, 1}
+    };
+
+    const SectionPoint c{
+        4, 4, {2, 2}
+    };
+
+    const SectionPoint d{
+        0, 4, {3, 3}
+    };
+
+    MeshSection square{
+        {7, 2},
+        1.5
+    };
+
+    addLoop(square, {a, b, c, d});
+
+    // =========================================================
+    // VALID SECTIONS
+    // =========================================================
+
+    run.run(
+        "Empty sections stay empty",
+        []
+        {
+            const auto r =
+                buildContours({{7}, 2});
+
+            return r.clean() &&
+                   r.loops.empty();
+        }
+    );
+
+    run.run(
+        "A cube keeps all eight oriented triangle fragments",
+        []
+        {
+            const auto mesh =
+                std::make_shared<const geometry::Mesh>(
+                    geometry::makeCube(10)
+                );
+
+            const SliceSolid cube{
+                {8},
+                mesh,
+                geometry::boundingBox(*mesh).value()
+            };
+
+            const auto r =
+                buildContours(
+                    sectionMesh(cube, 0.75)
+                );
+
+            return r.clean() &&
+                   r.loops.size() == 1 &&
+                   r.loops[0].size() == 8 &&
+                   tests::matchesScalar(
+                       signedArea(r, r.loops[0]),
+                       100
+                   );
+        }
+    );
+
+    run.run(
+        "Shuffling the segments preserves the start and face order",
+        [&]
+        {
+            auto s = square;
+
+            std::reverse(
+                s.segments.begin(),
+                s.segments.end()
+            );
+
+            const auto r = buildContours(s);
+
+            const auto& loop = r.loops.at(0);
+
+            for (
+                std::size_t i = 0;
+                i < loop.size();
+                ++i
+            )
+            {
+                if (
+                    r.section.segments.at(
+                        loop[i]
+                    ).face != i
+                )
+                {
+                    return false;
+                }
+            }
+
+            return r.clean() &&
+                   loop.size() == 4 &&
+                   r.section.z == 1.5 &&
+                   r.section.origin == SliceOrigin{7, 2};
+        }
+    );
+
+    run.run(
+        "Nested loops retain opposite winding",
+        [&]
+        {
+            auto s = square;
+
+            addLoop(s, {
+                {1, 1, {4, 4}},
+                {1, 3, {5, 5}},
+                {3, 3, {6, 6}},
+                {3, 1, {7, 7}}
+            });
+
+            const auto r = buildContours(s);
+
+            return r.clean() &&
+                   r.loops.size() == 2 &&
+                   signedArea(r, r.loops[0]) == 16 &&
+                   signedArea(r, r.loops[1]) == -4;
+        }
+    );
+
+    run.run(
+        "Two disjoint islands are separate cycles",
+        [&]
+        {
+            auto s = square;
+
+            addLoop(s, {
+                {5, 0, {4, 4}},
+                {6, 0, {5, 5}},
+                {5, 1, {6, 6}}
+            });
+
+            const auto r = buildContours(s);
+
+            return r.clean() &&
+                   r.loops.size() == 2;
+        }
+    );
+
+    // =========================================================
+    // CONNECTIVITY DIAGNOSTICS
+    // =========================================================
+
+    run.run(
+        "Both ends of an open chain are reported",
+        [&]
+        {
+            auto s = square;
+
+            s.segments.pop_back();
+
+            const auto r = buildContours(s);
+
+            return r.loops.empty() &&
+                   r.diagnostics.size() == 2 &&
+                   has(r, ContourIssue::OpenEnd) &&
+                   r.diagnostics[0].node == a.key &&
+                   r.diagnostics[1].node == d.key;
+        }
+    );
+
+    run.run(
+        "A branch cannot choose a continuation",
+        [&]
+        {
+            auto s = square;
+
+            s.segments.push_back({
+                a,
+                {-1, -1, {4, 4}},
+                4
+            });
+
+            const auto r = buildContours(s);
+
+            return r.loops.empty() &&
+                   has(r, ContourIssue::Branch);
+        }
+    );
+
+    run.run(
+        "A reversed edge is not automatically repaired",
+        [&]
+        {
+            auto s = square;
+
+            std::swap(
+                s.segments[1].from,
+                s.segments[1].to
+            );
+
+            const auto r = buildContours(s);
+
+            return r.loops.empty() &&
+                   has(r, ContourIssue::WrongDirection);
+        }
+    );
+
+    // =========================================================
+    // GEOMETRIC CONFLICTS
+    // =========================================================
+
+    run.run(
+        "A bow tie identifies both crossing segments",
+        [&]
+        {
+            MeshSection s{
+                {7},
+                2
+            };
+
+            addLoop(s, {a, c, b, d});
+
+            const auto r = buildContours(s);
+
+            const auto& issue =
+                r.diagnostics.at(0);
+
+            return r.loops.empty() &&
+                   issue.issue == ContourIssue::Crossing &&
+                   issue.segment == 0 &&
+                   issue.other == 2;
+        }
+    );
+
+    run.run(
+        "Overlapping adjacent edges are rejected",
+        [&]
+        {
+            MeshSection s{
+                {7},
+                2
+            };
+
+            addLoop(s, {
+                a,
+                b,
+                {2, 0, {4, 4}},
+                d
+            });
+
+            const auto r = buildContours(s);
+
+            return r.loops.empty() &&
+                   has(
+                       r,
+                       ContourIssue::ContactOrAmbiguity
+                   );
+        }
+    );
+
+    run.run(
+        "Coincident positions with distinct keys stay distinct",
+        [&]
+        {
+            auto s = square;
+
+            s.segments.back().to.key = {9, 9};
+
+            const auto r = buildContours(s);
+
+            return r.loops.empty() &&
+                   has(r, ContourIssue::OpenEnd) &&
+                   has(
+                       r,
+                       ContourIssue::ContactOrAmbiguity
+                   );
+        }
+    );
+
+    // =========================================================
+    // NUMERICAL AND STRUCTURAL VALIDATION
+    // =========================================================
+
+    run.run(
+        "Even a one-step gap is never welded",
+        [&]
+        {
+            auto s = square;
+
+            s.segments.front().to = {
+                std::nextafter(4.0, 0.0),
+                0,
+                {9, 9}
+            };
+
+            const auto r = buildContours(s);
+
+            return r.loops.empty() &&
+                   has(r, ContourIssue::OpenEnd);
+        }
+    );
+
+    run.run(
+        "The same key cannot name two positions",
+        [&]
+        {
+            auto s = square;
+
+            s.segments.front().to.x = 3;
+
+            const auto r = buildContours(s);
+
+            return r.loops.empty() &&
+                   has(r, ContourIssue::KeyMismatch);
+        }
+    );
+
+    run.run(
+        "Zero length is diagnosed",
+        [&]
+        {
+            auto s = square;
+
+            s.segments.front().to = a;
+
+            const auto r = buildContours(s);
+
+            return r.loops.empty() &&
+                   has(r, ContourIssue::InvalidSegment);
+        }
+    );
+
+    // =========================================================
+    // PARTIAL INSPECTION AND DIAGNOSTIC PRESERVATION
+    // =========================================================
+
+    run.run(
+        "An intact cycle survives a separate open chain for inspection",
+        [&]
+        {
+            auto s = square;
+
+            s.segments.push_back({
+                {6, 0, {4, 4}},
+                {7, 0, {5, 5}},
+                42
+            });
+
+            const auto r = buildContours(s);
+
+            return !r.clean() &&
+                   r.loops.size() == 1 &&
+                   r.section.segments.size() == 5 &&
+                   r.section.segments.at(
+                       r.diagnostics.at(0).segment
+                   ).face == 42;
+        }
+    );
+
+    run.run(
+        "Upstream diagnostics remain attached",
+        [&]
+        {
+            auto s = square;
+
+            s.diagnostics.push_back({
+                SectionIssue::PrecisionLoss,
+                37
+            });
+
+            const auto r = buildContours(s);
+
+            return !r.clean() &&
+                   r.loops.size() == 1 &&
+                   r.section.diagnostics.at(0).face == 37;
+        }
+    );
+
+    run.run(
+        "Non-finite coordinates are rejected before sorting",
+        [&]
+        {
+            auto s = square;
+
+            s.segments.front().from.x =
+                std::numeric_limits<double>::quiet_NaN();
+
+            try
+            {
+                (void)buildContours(s);
+            }
+            catch (const std::invalid_argument&)
+            {
+                return true;
+            }
+
+            return false;
+        }
+    );
+
+    return run.finish();
+}

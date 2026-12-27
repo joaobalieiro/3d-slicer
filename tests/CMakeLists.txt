@@ -217,6 +217,20 @@ add_test(
     COMMAND mesh_section_tests
 )
 
+add_executable(contours_tests
+    ImportTestSupport.hpp
+    test_contours.cpp
+)
+
+target_link_libraries(contours_tests PRIVATE
+    slicer_core
+)
+
+add_test(
+    NAME contours_tests
+    COMMAND contours_tests
+)
+
 add_executable(picking_tests
     test_picking.cpp
 )
