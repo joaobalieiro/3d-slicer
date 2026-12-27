@@ -1,5 +1,9 @@
 #pragma once
 
+#include <cstddef>
+#include <span>
+#include <vector>
+
 namespace slicer::slicing
 {
     /// World XY coordinates in mm, independent of mesh indices.
@@ -38,5 +42,37 @@ namespace slicer::slicing
     [[nodiscard]] SegmentRelation classifySegments(
         const Segment2& a,
         const Segment2& b
+    );
+
+    struct SegmentPair
+    {
+        std::size_t first, second;
+    };
+
+    struct SegmentCut
+    {
+        std::size_t edge, other;  ///< Input indices.
+        Point2 point;             ///< Rounded world XY in mm.
+        SegmentRelation relation;
+        std::size_t rank = 0;     ///< Exact local order, starting at zero.
+    };
+
+    /**
+     * @brief Construct and order contacts for candidate pairs of edges.
+     *
+     * Uses classifySegments() preconditions. Each contact appears on both
+     * edges. An overlap contributes both ends. Repeated pairs are ignored.
+     * Sorted by edge, directed position and other edge. Equal ranks on
+     * one edge denote the same exact point. XY alone is not an identity.
+     * Endpoints are included only when they participate in a contact.
+     *
+     * @throws std::out_of_range for an invalid index.
+     * @throws std::invalid_argument for a self-pair or invalid paired edge.
+     * Allocation errors propagate. For P pairs and K emitted records
+     * before deduplication, O(P + K log(K + 1)) time and O(K) storage.
+     */
+    [[nodiscard]] std::vector<SegmentCut> buildSegmentCuts(
+        std::span<const Segment2> edges,
+        std::span<const SegmentPair> pairs
     );
 }

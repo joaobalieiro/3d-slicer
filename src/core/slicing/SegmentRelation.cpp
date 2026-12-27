@@ -49,54 +49,93 @@ namespace slicer::slicing
             };
         }
 
-        int exactSide(Point2 a, Point2 b, Point2 p)
+        // Signed base-2^26 arithmetic. One coordinate needs 81 blocks.
+        // Use 162 for determinants, 243 for weighted coordinates and
+        // 324 for products of determinants. No heap storage per number.
+        template<std::size_t N>
+        struct Number
         {
-            // Six products need at most 4199 bits. Each slot receives
-            // at most 18 terms of magnitude below 2^52 before carries.
-            std::array<Word, 162> sum{};
+            std::array<Word, N> d{};
+            std::size_t lo = N, hi = 0;
 
-            const auto add = [&](double x, double y)
+            template<std::size_t A, std::size_t B>
+            void add(const Number<A>& a, const Number<B>& b, Word factor = 1)
             {
-                const auto u = split(x);
-                const auto v = split(y);
+                static_assert(A + B <= N);
+                if (!a.hi || !b.hi)
+                    return;
 
-                for (std::size_t i = 0; i < 3; ++i)
-                {
-                    for (std::size_t j = 0; j < 3; ++j)
-                    {
-                        sum[u.first + v.first + i + j] +=
-                            u.digits[i] * v.digits[j];
-                    }
-                }
-            };
+                lo = (std::min)(lo, a.lo + b.lo);
+                hi = (std::max)(hi, a.hi + b.hi - 1);
 
-            // Expand the determinant before any rounded subtraction.
-            add(a.x, b.y);
-            add(b.x, p.y);
-            add(p.x, a.y);
-            add(-a.y, b.x);
-            add(-b.y, p.x);
-            add(-p.y, a.x);
-
-            constexpr Word base = Word{1} << 26;
-            Word carry = 0;
-            int sign = 0;
-
-            // Signed remainders have magnitude below base.
-            // The highest nonzero digit determines the sign.
-            for (Word slot : sum)
-            {
-                const Word value = slot + carry;
-                const Word digit = value % base;
-                carry = value / base;
-
-                if (digit != 0)
-                {
-                    sign = digit > 0 ? 1 : -1;
-                }
+                for (auto i = a.lo; i < a.hi; ++i)
+                    for (auto j = b.lo; j < b.hi; ++j)
+                        d[i + j] += factor * a.d[i] * b.d[j];
             }
 
-            return sign;
+            // Balanced digits keep the leading block significant.
+            int balance()
+            {
+                constexpr Word base = Word{1} << 26;
+                Word carry = 0;
+                for (auto i = lo; i < hi || carry; ++i)
+                {
+                    const Word value = d[i] + carry;
+                    carry = (value + base / 2) >> 26;
+                    d[i] = value - carry * base;
+                    if (i == hi)
+                        ++hi;
+                }
+
+                while (hi && !d[hi - 1])
+                    --hi;
+                while (lo < hi && !d[lo])
+                    ++lo;
+
+                return hi ? (d[hi - 1] > 0 ? 1 : -1) : 0;
+            }
+
+            double leading(std::size_t scale) const
+            {
+                double value = 0;
+                const auto first = hi > 3 ? hi - 3 : 0;
+                for (auto i = hi; i > first; --i)
+                    value = std::ldexp(value, 26) + double(d[i - 1]);
+
+                return std::ldexp(value, 26 * (int(first) - int(scale)));
+            }
+        };
+
+        Number<81> scalar(double x)
+        {
+            Number<81> result;
+            if (x == 0)
+                return result;
+
+            const auto s = split(x);
+            result.lo = s.first;
+            result.hi = s.first + 3;
+            std::copy_n(s.digits.begin(), 3, result.d.begin() + s.first);
+            return result;
+        }
+
+        using Area = Number<162>;
+
+        Area determinant(Point2 a, Point2 b, Point2 p)
+        {
+            Area result;
+            result.add(scalar(a.x), scalar(b.y));
+            result.add(scalar(b.x), scalar(p.y));
+            result.add(scalar(p.x), scalar(a.y));
+            result.add(scalar(a.y), scalar(b.x), -1);
+            result.add(scalar(b.y), scalar(p.x), -1);
+            result.add(scalar(p.y), scalar(a.x), -1);
+            return result;
+        }
+
+        int exactSide(Point2 a, Point2 b, Point2 p)
+        {
+            return determinant(a, b, p).balance();
         }
 
         int compare(double a, double b)
@@ -183,5 +222,203 @@ namespace slicer::slicing
             return R::Crossing;
 
         return R::InteriorTouch;
+    }
+
+    namespace
+    {
+        struct Weights
+        {
+            Area start, end;
+        };
+
+        // P = (start * A + end * B) / (start + end).
+        Weights weights(const Segment2& edge, const Segment2& line)
+        {
+            const auto distance = [&](Point2 p)
+            {
+                auto a = determinant(line.from, line.to, p);
+                if (a.balance() < 0)
+                    for (auto i = a.lo; i < a.hi; ++i)
+                        a.d[i] = -a.d[i];
+                return a;
+            };
+
+            return {distance(edge.to), distance(edge.from)};
+        }
+
+        double coordinate(double a, double b, const Weights& w)
+        {
+            if (a == b)
+                return a;
+
+            Number<243> n;
+            n.add(w.start, scalar(a));
+            n.add(w.end, scalar(b));
+
+            if (!n.balance())
+                return 0;
+
+            const auto k = (std::max)(w.start.hi, w.end.hi);
+            const double den = w.start.leading(k) + w.end.leading(k);
+
+            // The estimate only seeds the exact rounding check.
+            const double seed = std::ldexp(
+                n.leading(n.hi) / den, 26 * (int(n.hi) - int(k)) - 1074
+            );
+
+            const auto [low, high] = std::minmax(a, b);
+            double x = std::clamp(seed, low, high);
+
+            // Sign of twice the numerator minus (u + v) * denominator.
+            const auto residual = [&](double u, double v)
+            {
+                auto r = n;
+                for (auto i = r.lo; i < r.hi; ++i)
+                    r.d[i] *= 2;
+
+                for (double z : {u, v})
+                {
+                    const auto s = scalar(z);
+                    r.add(w.start, s, -1);
+                    r.add(w.end, s, -1);
+                }
+                return r.balance();
+            };
+
+            for (;;)
+            {
+                const int sideOfX = residual(x, x);
+                if (!sideOfX)
+                    return x;
+
+                const double y = std::nextafter(x, sideOfX > 0 ? high : low);
+                const int mid = residual(x, y);
+                if (!mid)
+                    return (std::bit_cast<Bits>(x) & 1) ? y : x;
+                if (mid != sideOfX)
+                    return x;
+                x = y;
+            }
+        }
+
+        bool contains(const Segment2& s, Point2 p)
+        {
+            return projection(s.from.x, s.to.x, p.x, p.x) >= 0 &&
+                   projection(s.from.y, s.to.y, p.y, p.y) >= 0 &&
+                   side(s.from, s.to, p) == 0;
+        }
+
+        // Represent an explicit vertex by a transverse line through it.
+        Weights position(std::span<const Segment2> edges, const SegmentCut& c)
+        {
+            const auto& e = edges[c.edge];
+            if (c.relation == SegmentRelation::Crossing)
+                return weights(e, edges[c.other]);
+
+            const auto [x, y] = c.point;
+            if (e.from.x != e.to.x)
+                return weights(e, {{x, 0}, {x, 1}});
+            return weights(e, {{0, y}, {1, y}});
+        }
+
+        int order(std::span<const Segment2> edges,
+                  const SegmentCut& a, const SegmentCut& b)
+        {
+            const auto& e = edges[a.edge];
+
+            // Rounding is monotone on each axis.
+            if (a.point.x != b.point.x)
+                return compare(a.point.x, b.point.x) * compare(e.to.x, e.from.x);
+            if (a.point.y != b.point.y)
+                return compare(a.point.y, b.point.y) * compare(e.to.y, e.from.y);
+
+            if (a.other == b.other ||
+                (a.relation != SegmentRelation::Crossing &&
+                 b.relation != SegmentRelation::Crossing))
+                return 0;
+
+            const auto u = position(edges, a);
+            const auto v = position(edges, b);
+            Number<324> diff;
+            diff.add(u.end, v.start);
+            diff.add(v.end, u.start, -1);
+            return diff.balance();
+        }
+    }
+
+    std::vector<SegmentCut> buildSegmentCuts(
+        std::span<const Segment2> edges,
+        std::span<const SegmentPair> pairs
+    )
+    {
+        std::vector<SegmentCut> cuts;
+
+        for (const auto& [i, j] : pairs)
+        {
+            if (i >= edges.size() || j >= edges.size())
+                throw std::out_of_range("Invalid segment index.");
+            if (i == j)
+                throw std::invalid_argument("Self-pair.");
+
+            const auto& a = edges[i];
+            const auto& b = edges[j];
+            const auto type = classifySegments(a, b);
+            if (type == SegmentRelation::Disjoint)
+                continue;
+
+            const auto emitCut = [&](Point2 p)
+            {
+                cuts.push_back({i, j, p, type});
+                cuts.push_back({j, i, p, type});
+            };
+
+            if (type == SegmentRelation::Crossing)
+            {
+                const auto w = weights(a, b);
+                emitCut({coordinate(a.from.x, a.to.x, w),
+                         coordinate(a.from.y, a.to.y, w)});
+                continue;
+            }
+
+            // A touch or overlap uses only existing endpoints.
+            const auto first = cuts.size();
+            for (Point2 p : {a.from, a.to, b.from, b.to})
+            {
+                if (cuts.size() > first && cuts[first].point == p)
+                    continue;
+                if (contains(a, p) && contains(b, p))
+                {
+                    emitCut(p);
+                    if (type != SegmentRelation::Overlap ||
+                        cuts.size() - first == 4)
+                        break;
+                }
+            }
+        }
+
+        std::sort(cuts.begin(), cuts.end(), [&](const auto& a, const auto& b)
+        {
+            if (a.edge != b.edge)
+                return a.edge < b.edge;
+            const int d = order(edges, a, b);
+            return d ? d < 0 : a.other < b.other;
+        });
+
+        const auto end = std::unique(cuts.begin(), cuts.end(),
+            [](const auto& a, const auto& b)
+            {
+                return a.edge == b.edge && a.other == b.other &&
+                       a.point == b.point;
+            });
+        cuts.erase(end, cuts.end());
+
+        for (std::size_t i = 1; i < cuts.size(); ++i)
+        {
+            const auto& prev = cuts[i - 1];
+            auto& cur = cuts[i];
+            if (cur.edge == prev.edge)
+                cur.rank = prev.rank + (order(edges, prev, cur) != 0);
+        }
+        return cuts;
     }
 }
