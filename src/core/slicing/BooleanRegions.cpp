@@ -26,7 +26,7 @@ namespace slicer::slicing
             Id begin, end, outer;
             Point2 point;
             Depth outside{};
-            Domain enclosing{};
+            std::array<Domain, 2> enclosing{};
         };
 
         // Each exterior or island owns its immediate holes.
@@ -76,7 +76,7 @@ namespace slicer::slicing
         void label(
             BooleanOverlay& out,
             std::span<const Segment2> lines,
-            std::span<const Domain> domains
+            const std::array<std::vector<Domain>, 2>& domains
         )
         {
             const auto& g = out.graph;
@@ -180,17 +180,15 @@ namespace slicer::slicing
                     if (orient2D(s, p) != delta)
                         continue;
 
-                    it->outside[i >= out.firstB] += delta;
+                    const Id group = i >= out.firstB;
+                    it->outside[group] += delta;
 
-                    if (i < domains.size())
+                    if (!domains[group].empty())
                     {
-                        // Sources of one solid are contiguous.
-                        // Within it, a hole cancels its own exterior.
-                        // Keep the first containing solid,
-                        // never XOR independent solids.
-                        auto& hit = it->enclosing;
-
-                        const auto d = domains[i];
+                        // Cancel holes only within the same solid.
+                        // Each plane uses its own source numbering.
+                        auto& hit = it->enclosing[group];
+                        const auto d = domains[group][i - (group ? out.firstB : 0)];
 
                         if (!hit.code || hit.solid == d.solid)
                         {
@@ -202,23 +200,20 @@ namespace slicer::slicing
                 }
             }
 
-            std::vector<FaceLink> links;
+            std::array<std::vector<FaceLink>, 2> links;
 
             for (const auto& c : parts)
             {
-                if (!domains.empty() && c.outside[0] > 0)
+                for (Id group = 0; group < 2; ++group)
                 {
-                    if (!c.enclosing.code)
-                    {
-                        throw std::logic_error(
-                            "Missing enclosing region."
-                        );
-                    }
+                    if (domains[group].empty() || c.outside[group] <= 0)
+                        continue;
 
-                    links.push_back({
-                        c.outer,
-                        c.enclosing.code - 1
-                    });
+                    const Id code = c.enclosing[group].code;
+                    if (!code)
+                        throw std::logic_error("Missing enclosing region.");
+
+                    links[group].push_back({c.outer, code - 1});
                 }
 
                 for (Id k = c.begin; k < c.end; ++k)
@@ -236,15 +231,13 @@ namespace slicer::slicing
                 }
             }
 
-            if (!domains.empty())
-            {
-                out.material = materialSources(
-                    g,
-                    out.left,
-                    out.firstB,
-                    links
+            if (!domains[0].empty())
+                out.material = materialSources(g, out.left, out.firstB, links[0]);
+
+            if (!domains[1].empty())
+                out.lowerMaterial = materialSources(
+                    g, out.left, out.firstB, links[1], true
                 );
-            }
         }
 
         // Compensated summation with a relative cancellation filter.
@@ -319,9 +312,12 @@ namespace slicer::slicing
 
         out.graph = buildArrangement(lines);
 
-        const auto domains = project
-            ? domainsOf(a)
-            : std::vector<Domain>{};
+        std::array<std::vector<Domain>, 2> domains;
+        if (project)
+        {
+            domains[0] = domainsOf(a);
+            domains[1] = domainsOf(b);
+        }
 
         label(out, lines, domains);
 

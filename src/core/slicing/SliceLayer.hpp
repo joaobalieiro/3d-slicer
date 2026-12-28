@@ -158,6 +158,38 @@ namespace slicer::slicing
         const SliceLayer& upper
     );
 
+    enum class StackMode { MetricsOnly, WithSupport };
+
+    /// Sampled geometric paths to the bed in the stored XY sections.
+    /// A shared face establishes connectivity, regardless of strength.
+    struct SupportGraph
+    {
+        enum class State
+        {
+            Bed,       ///< First sample overlaps the section at Z = 0.
+            Connected, ///< At least one grounded parent.
+            Island,    ///< No overlap with the previous sample or bed.
+            Floating   ///< Parents exist but none is grounded.
+        };
+
+        struct Node
+        {
+            std::size_t source; ///< Resolve with sliceLayer(scene, k).source().
+            std::size_t firstParent, parentCount; ///< Range in parents.
+            State state;
+
+            [[nodiscard]] bool grounded() const noexcept
+            {
+                return state == State::Bed || state == State::Connected;
+            }
+        };
+
+        /// Nodes of layer k occupy [offsets[k], offsets[k+1]).
+        std::vector<std::size_t> offsets{0};
+        std::vector<Node> nodes;
+        std::vector<std::size_t> parents; ///< Indices in nodes, previous layer only.
+    };
+
     /// Midpoint estimates. The plan includes empty intervals from the bed.
     struct StackMetrics
     {
@@ -167,6 +199,10 @@ namespace slicer::slicing
 
         /// Indexed as plan.at(i), in mm^2.
         std::vector<LayerAreas> layers{};
+
+        /// WithSupport produces either a complete graph or a failure index.
+        std::optional<SupportGraph> support{};
+        std::optional<std::size_t> unresolvedSupport{};
 
         /// Sum of nonempty interval thicknesses.
         double sampledHeightMm = 0;
@@ -222,11 +258,15 @@ namespace slicer::slicing
      * @return Complete metrics or the first failure, never partial volumes.
      * @throws std::logic_error for inconsistent Boolean topology.
      *
-     * Storage errors propagate. Each of N layers is sliced once.
-     * Overlap may require one extra linear boundary walk per layer.
-     * Storage is O(N) area records plus one layer of working geometry.
+     * Each of N samples is sliced once. MetricsOnly stores area
+     * records and one working layer.
+     * WithSupport also sections Z = 0 and projects consecutive samples.
+     * It retains the preceding sections and O(N + V + E) graph data for
+     * V regions and E links. Uncertain support leaves volumes available.
+     * Linear work per overlay after projection. Storage errors propagate.
      */
     [[nodiscard]] StackResult measureStack(
-        std::shared_ptr<const SliceScene> scene
+        std::shared_ptr<const SliceScene> scene,
+        StackMode mode = StackMode::MetricsOnly
     );
 }

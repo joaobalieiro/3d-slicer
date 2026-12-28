@@ -31,6 +31,10 @@ namespace slicer::slicing
         /// A source on the left of each half-edge.
         /// firstB denotes the exterior.
         std::vector<std::size_t> material;
+
+        /// Projection only. B sources are local to the lower layer.
+        /// With B present, graph.starts.size() - firstB denotes its exterior.
+        std::vector<std::size_t> lowerMaterial;
     };
 
     struct BooleanLoop

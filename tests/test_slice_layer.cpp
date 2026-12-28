@@ -508,8 +508,13 @@ int main()
         }
 
         const auto metrics = std::get<StackMetrics>(
-            measureStack(full)
+            measureStack(full, StackMode::WithSupport)
         );
+
+        const auto& graph = metrics.support.value();
+        const auto& top = graph.nodes.at(graph.offsets.at(14));
+        if (!top.grounded() || top.parentCount != 3)
+            return false;
 
         // Octagonal sections: A = 2 sqrt(2) r^2,
         // sampled every millimeter.
@@ -1105,7 +1110,17 @@ int main()
             sliceLayer(s, 14)
         );
 
-        return t.regions.size() == 1 &&
+        const auto metrics = std::get<StackMetrics>(
+            measureStack(s, StackMode::WithSupport)
+        );
+        const auto& g = metrics.support.value();
+        const auto& node = g.nodes.at(g.offsets.at(14));
+        const auto parent = g.parents.at(node.firstParent);
+
+        return node.state == SupportGraph::State::Connected &&
+               node.parentCount == 1 &&
+               sliceLayer(s, 13).source(g.nodes.at(parent).source).origin.support &&
+               t.regions.size() == 1 &&
                t.regions[0].coverage() == Coverage::Partial &&
                t.regions[0].coveredLoops.size() == 1 &&
                t.regions[0].exposedLoops.size() == 2 &&
@@ -1180,7 +1195,31 @@ int main()
             current
         );
 
-        if (t.regions.size() != 2 ||
+        using State = SupportGraph::State;
+        const auto m = std::get<StackMetrics>(
+            measureStack(s, StackMode::WithSupport)
+        );
+        const auto& g = m.support.value();
+        std::size_t island = g.nodes.size();
+        std::size_t floating = g.nodes.size();
+
+        for (auto j = g.offsets.at(4); j < g.offsets.at(6); ++j)
+        {
+            const auto& n = g.nodes[j];
+            if (n.state == State::Island)
+                island = j;
+            if (n.state == State::Floating)
+                floating = j;
+        }
+
+        if (m.totalMm3 != 792 ||
+            island >= g.offsets.at(5) ||
+            floating < g.offsets.at(5) ||
+            floating >= g.offsets.at(6) ||
+            g.nodes[floating].parentCount != 1 ||
+            g.parents.at(g.nodes[floating].firstParent) != island ||
+            current.source(g.nodes[island].source).face < 24 ||
+            t.regions.size() != 2 ||
             t.covered.area != 64 ||
             t.exposed.area != 4)
         {
@@ -1200,6 +1239,116 @@ int main()
         }
 
         return false;
+    });
+
+    using State = SupportGraph::State;
+    const auto trace = [](std::vector<SliceSolid> solids)
+    {
+        return std::get<StackMetrics>(
+            measureStack(sample(std::move(solids)), StackMode::WithSupport)
+        ).support.value();
+    };
+
+    run.run("Tracing preserves volumes and the partial last interval", []
+    {
+        const auto s = sample({box({1}, 0, 0, 0, 2.2)});
+        const auto a = std::get<StackMetrics>(measureStack(s));
+        const auto b = std::get<StackMetrics>(
+            measureStack(s, StackMode::WithSupport)
+        );
+        const auto& g = b.support.value();
+
+        return !a.support && !a.unresolvedSupport && !b.unresolvedSupport &&
+               a.totalMm3 == b.totalMm3 && matchesScalar(b.totalMm3, 220) &&
+               g.offsets == std::vector<std::size_t>{0, 1, 2, 3} &&
+               g.parents == std::vector<std::size_t>{0, 1} &&
+               g.nodes.at(0).state == State::Bed &&
+               g.nodes.at(2).state == State::Connected;
+    });
+
+    run.run("The first sample alone cannot prove bed contact", [&]
+    {
+        const auto g = trace({box({1}), box({2}, 20, 0, 0.2, 2)});
+        const auto a = g.nodes.at(0).state;
+        const auto b = g.nodes.at(1).state;
+
+        return g.offsets.at(1) == 2 &&
+               ((a == State::Bed && b == State::Island) ||
+                (b == State::Bed && a == State::Island));
+    });
+
+    run.run("No support path can jump across an empty sample", [&]
+    {
+        const auto g = trace({box({1}, 0, 0, 0, 1), box({2}, 0, 0, 2, 2)});
+
+        return g.offsets == std::vector<std::size_t>{0, 1, 1, 2, 3} &&
+               g.parents == std::vector<std::size_t>{1} &&
+               g.nodes.at(1).state == State::Island &&
+               g.nodes.at(2).state == State::Floating;
+    });
+
+    run.run("Point and edge contacts supply no parent", [&]
+    {
+        for (double y : {0.0, 10.0})
+        {
+            const auto g = trace({box({1}, 0, 0, 0, 1), box({2}, 10, y, 1, 1)});
+            if (!g.parents.empty() || g.nodes.at(1).state != State::Island)
+                return false;
+        }
+        return true;
+    });
+
+    run.run("A merge and split preserve the original island", [&]
+    {
+        const auto g = trace({
+            box({1}, -10, 0, 0, 4),
+            box({2}, 10, 0, 1, 3),
+            box({3}, 0, 0, 2, 1)
+        });
+        const auto& joint = g.nodes.at(3);
+        const auto a = g.parents.at(joint.firstParent);
+        const auto b = g.parents.at(joint.firstParent + 1);
+
+        return g.offsets == std::vector<std::size_t>{0, 1, 3, 4, 6} &&
+               joint.parentCount == 2 && joint.grounded() &&
+               g.nodes.at(a).grounded() != g.nodes.at(b).grounded() &&
+               (g.nodes.at(a).state == State::Island ||
+                g.nodes.at(b).state == State::Island) &&
+               g.nodes.at(4).grounded() && g.nodes.at(5).grounded() &&
+               g.parents.at(g.nodes.at(4).firstParent) == 3 &&
+               g.parents.at(g.nodes.at(5).firstParent) == 3;
+    });
+
+    run.run("Two overlap patches yield just one parent", [&]
+    {
+        // Two opposing U shapes share the tips of both arms.
+        const auto g = trace({
+            box({1}, -10, 0, 0, 2), box({2}, 10, 0, 0, 2),
+            box({3}, -10, -10, 0, 1), box({4}, 0, -10, 0, 1),
+            box({5}, 10, -10, 0, 1), box({6}, -10, 10, 1, 1),
+            box({7}, 0, 10, 1, 1), box({8}, 10, 10, 1, 1)
+        });
+
+        return g.nodes.size() == 2 && g.nodes[1].grounded() &&
+               g.parents == std::vector<std::size_t>{0};
+    });
+
+    run.run("An unresolved bed section preserves valid sample metrics", []
+    {
+        // Synthetic open wall visible only at the bed.
+        auto wall = std::make_shared<geometry::Mesh>();
+        wall->addVertex({20, 0, 0});
+        wall->addVertex({25, 0, 0});
+        wall->addVertex({25, 0, 0.2});
+        wall->addFace(0, 1, 2);
+        const auto s = sample({
+            box({1}), {{2}, wall, geometry::boundingBox(*wall).value()}
+        });
+        const auto m = std::get<StackMetrics>(
+            measureStack(s, StackMode::WithSupport)
+        );
+
+        return !m.support && m.unresolvedSupport == 0 && m.totalMm3 == 1000;
     });
 
     return run.finish();

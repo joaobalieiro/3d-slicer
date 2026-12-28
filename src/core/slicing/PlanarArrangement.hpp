@@ -46,26 +46,20 @@ namespace slicer::slicing
     };
 
     /**
-     * @brief Group faces occupied by A across shared edges,
-     *        never just vertices.
-     *
-     * @pre Use a valid arrangement. State bit 0 denotes A.
-     *      Each link joins a local exterior to the material
-     *      side of an enclosing source in [0, firstB).
-     *
-     * @return Smallest A source per left half-edge,
-     *         or firstB outside A.
-     *
+     * @brief Group material faces across shared edges in A or B.
+     * @pre Valid arrangement. Bit 0 denotes A, bit 1 denotes B.
+     *      Sources before split belong to A. Links use local indices
+     *      starting at zero in the selected group.
+     * @return Minimum local source on the left, or group size outside.
      * @throws std::logic_error for inconsistent labels or links.
-     *
-     * Near-linear in half-edges, uses and links,
-     * with linear storage.
+     * Near-linear time and linear storage in the arrangement size.
      */
     [[nodiscard]] std::vector<std::size_t> materialSources(
         const PlanarArrangement& graph,
         std::span<const unsigned char> left,
-        std::size_t firstB,
-        std::span<const FaceLink> links
+        std::size_t split,
+        std::span<const FaceLink> links,
+        bool groupB = false
     );
 
     /**

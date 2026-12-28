@@ -249,30 +249,34 @@ namespace slicer::slicing
     std::vector<Id> materialSources(
         const PlanarArrangement& g,
         std::span<const unsigned char> left,
-        Id firstB,
-        std::span<const FaceLink> links
+        Id split,
+        std::span<const FaceLink> links,
+        bool groupB
     )
     {
         const Id n = g.next.size();
 
-        if (left.size() != n || firstB > g.starts.size())
+        if (left.size() != n || split > g.starts.size())
             throw std::logic_error("Invalid material labels.");
 
+        const Id offset = groupB ? split : 0;
+        const Id count = groupB ? g.starts.size() - split : split;
+        const unsigned mask = groupB ? 2u : 1u;
         Nodes sets(n);
 
         for (Id h = 0; h < n; ++h)
         {
-            if (!(left[h] & 1))
+            if (!(left[h] & mask))
                 continue;
 
             sets.join(h, g.next[h]);
 
-            if (!(h & 1) && (left[h ^ 1] & 1))
+            if (!(h & 1) && (left[h ^ 1] & mask))
                 sets.join(h, h ^ 1);
         }
 
         // Every directed source has its material on the left.
-        std::vector<Id> side(firstB, n);
+        std::vector<Id> side(count, n);
 
         for (Id i = 0; i < g.edges.size(); ++i)
         {
@@ -282,21 +286,21 @@ namespace slicer::slicing
             {
                 const auto& u = g.uses[e.firstUse + k];
 
-                if (u.source < firstB)
-                    side[u.source] = 2 * i + Id(u.reversed);
+                if ((u.source >= split) == groupB)
+                    side[u.source - offset] = 2 * i + Id(u.reversed);
             }
         }
 
         for (Id h : side)
         {
-            if (h == n || !(left[h] & 1))
+            if (h == n || !(left[h] & mask))
                 throw std::logic_error("Missing material side.");
         }
 
         for (const auto& link : links)
         {
             if (link.halfEdge >= n ||
-                !(left[link.halfEdge] & 1))
+                !(left[link.halfEdge] & mask))
             {
                 throw std::logic_error("Invalid material link.");
             }
@@ -308,10 +312,10 @@ namespace slicer::slicing
         }
 
         // Minimum source IDs are independent of
-        // union order and lower cuts.
-        std::vector<Id> source(n, firstB);
+        // union order and cuts from the other group.
+        std::vector<Id> source(n, count);
 
-        for (Id i = 0; i < firstB; ++i)
+        for (Id i = 0; i < count; ++i)
         {
             auto& id = source[sets.find(side[i])];
 
@@ -320,11 +324,11 @@ namespace slicer::slicing
 
         for (Id h = 0; h < n; ++h)
         {
-            if (left[h] & 1)
+            if (left[h] & mask)
             {
                 source[h] = source[sets.find(h)];
 
-                if (source[h] == firstB)
+                if (source[h] == count)
                     throw std::logic_error(
                         "Unassigned material face."
                     );

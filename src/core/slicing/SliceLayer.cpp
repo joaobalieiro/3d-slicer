@@ -370,8 +370,107 @@ namespace slicer::slicing
         };
     }
 
+    namespace
+    {
+        struct SupportTracker
+        {
+            std::vector<RegionSet> parts, supports;
+
+            bool append(SupportGraph& g, SliceLayer& layer)
+            {
+                using State = SupportGraph::State;
+                const auto k = layer.interval.index;
+
+                // A model may start above Z = 0 yet intersect the first sample.
+                if (k == 0)
+                {
+                    for (const auto& solid : layer.scene->solids)
+                    {
+                        if (solid.bounds.minimum.z > 0 || solid.bounds.maximum.z <= 0)
+                            continue;
+
+                        auto region = classifyRegions(sectionMesh(solid, 0));
+                        if (!region.area)
+                            return false;
+
+                        auto& group = solid.origin.support ? supports : parts;
+                        group.push_back(std::move(region));
+                    }
+                }
+
+                const auto map = projectRegionsXY(
+                    {layer.parts, layer.supports}, {parts, supports}
+                );
+
+                // Bucket half-edges by upper region in linear time.
+                using Id = std::size_t;
+                const Id end = map.left.size();
+                std::vector<Id> head(map.firstB, end), next(end);
+                for (Id h = 0; h < end; ++h)
+                {
+                    if (map.left[h] & 1)
+                        next[h] = std::exchange(head.at(map.material[h]), h);
+                }
+
+                const Id base = g.nodes.size();
+                struct Entry { Id node, stamp; };
+                std::vector<Entry> previous;
+                if (k > 0)
+                {
+                    const Id count = map.graph.starts.size() - map.firstB;
+                    previous.resize(count, {base, 0});
+                    for (Id j = g.offsets.at(k - 1); j < base; ++j)
+                        previous.at(g.nodes[j].source).node = j;
+                }
+
+                for (Id src = 0; src < head.size(); ++src)
+                {
+                    if (head[src] == end)
+                        continue;
+
+                    const Id first = g.parents.size();
+                    auto state = State::Island;
+                    for (Id h = head[src]; h != end; h = next[h])
+                    {
+                        // A shared open face proves positive overlap without
+                        // measuring rounded slivers. Edges and points do not.
+                        if (map.left[h] != 3)
+                            continue;
+                        if (k == 0)
+                        {
+                            state = State::Bed;
+                            break;
+                        }
+
+                        auto& p = previous.at(map.lowerMaterial.at(h));
+                        if (p.node == base)
+                            throw std::logic_error("Missing previous region.");
+
+                        // Several faces may link the same pair of regions.
+                        if (p.stamp == src + 1)
+                            continue;
+                        p.stamp = src + 1;
+                        g.parents.push_back(p.node);
+                        if (g.nodes[p.node].grounded())
+                            state = State::Connected;
+                        else if (state == State::Island)
+                            state = State::Floating;
+                    }
+
+                    g.nodes.push_back({src, first, g.parents.size() - first, state});
+                }
+
+                g.offsets.push_back(g.nodes.size());
+                // Retain only the raw sections for the next projection.
+                parts = std::move(layer.parts);
+                supports = std::move(layer.supports);
+                return true;
+            }
+        };
+    }
+
     StackResult measureStack(
-        std::shared_ptr<const SliceScene> scene
+        std::shared_ptr<const SliceScene> scene, StackMode mode
     )
     {
         using Reason = StackFailure::Reason;
@@ -388,6 +487,9 @@ namespace slicer::slicing
         };
 
         out.layers.reserve(out.plan.size());
+        SupportTracker tracker;
+        if (mode == StackMode::WithSupport)
+            out.support.emplace();
 
         Integral parts;
         Integral supports;
@@ -398,7 +500,7 @@ namespace slicer::slicing
 
         for (std::size_t i = 0; i < out.plan.size(); ++i)
         {
-            const auto layer = sliceLayer(scene, i);
+            auto layer = sliceLayer(scene, i);
 
             if (!layer.geometry)
                 return StackFailure{Reason::InvalidSection, i};
@@ -437,9 +539,14 @@ namespace slicer::slicing
                 return StackFailure{Reason::NumericRange, i};
             }
 
-            // The overlay and all original contours
-            // expire at this iteration.
             out.layers.push_back(*a);
+
+            if (out.support && !tracker.append(*out.support, layer))
+            {
+                out.support.reset();
+                out.unresolvedSupport = i;
+                tracker = {};
+            }
         }
 
         out.sampledHeightMm = height.value();
