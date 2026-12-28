@@ -35,6 +35,8 @@ add_library(slicer_core STATIC
     slicing/PlanarArrangement.cpp
     slicing/BooleanRegions.hpp
     slicing/BooleanRegions.cpp
+    slicing/SliceLayer.hpp
+    slicing/SliceLayer.cpp
     geometry/Mesh.hpp
     geometry/Mesh.cpp
     geometry/Frustum.hpp

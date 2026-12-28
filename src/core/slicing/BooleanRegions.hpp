@@ -11,6 +11,8 @@ namespace slicer::slicing
     enum class BooleanOp : unsigned
     {
         Union               = 0b1110,
+        GroupA              = 0b1010,
+        GroupB              = 0b1100,
         Intersection        = 0b1000,
         DifferenceAB        = 0b0010,
         DifferenceBA        = 0b0100,

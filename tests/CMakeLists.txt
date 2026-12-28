@@ -301,6 +301,20 @@ add_test(
     COMMAND boolean_regions_tests
 )
 
+add_executable(slice_layer_tests
+    ImportTestSupport.hpp
+    test_slice_layer.cpp
+)
+
+target_link_libraries(slice_layer_tests PRIVATE
+    slicer_core
+)
+
+add_test(
+    NAME slice_layer_tests
+    COMMAND slice_layer_tests
+)
+
 add_executable(picking_tests
     test_picking.cpp
 )

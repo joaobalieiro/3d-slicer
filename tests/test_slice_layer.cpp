@@ -1,0 +1,515 @@
+#include "ImportTestSupport.hpp"
+#include "geometry/MeshPrimitives.hpp"
+#include "slicing/SliceLayer.hpp"
+
+#include <cmath>
+#include <utility>
+
+namespace
+{
+    using namespace slicer;
+    using namespace slicer::scene;
+    using namespace slicer::slicing;
+
+    using tests::matchesScalar;
+    using Kind = LayerContact::Kind;
+
+    // Synthetic prisms isolate the Boolean stage
+    // from support placement rules.
+    SliceSolid box(
+        SliceOrigin id,
+        double x = 0,
+        double y = 0,
+        double z = 0,
+        double height = 10,
+        bool open = false
+    )
+    {
+        const auto cube = geometry::makeCube(10);
+
+        auto m = std::make_shared<geometry::Mesh>();
+
+        for (const auto& p : cube.vertices())
+        {
+            m->addVertex({
+                p.x + x,
+                p.y + y,
+                p.z < 0 ? z : z + height
+            });
+        }
+
+        for (const auto& f : cube.faces())
+        {
+            const auto [a, b, c] = f.indices;
+
+            if (!open || m->faceCount() < 11)
+                m->addFace(a, b, c);
+        }
+
+        return {
+            id,
+            m,
+            geometry::boundingBox(*m).value()
+        };
+    }
+
+    auto sample(std::vector<SliceSolid> solids)
+    {
+        auto bounds = solids.at(0).bounds;
+
+        for (const auto& s : solids)
+        {
+            bounds.include(s.bounds.minimum);
+            bounds.include(s.bounds.maximum);
+        }
+
+        return std::make_shared<SliceScene>(SliceScene{
+            17,
+            PrintVolume({100, 100, 50}),
+            std::move(solids),
+            bounds,
+            LayerPlan(bounds.maximum.z, 1),
+            {}
+        });
+    }
+
+    geometry::Mesh bridge()
+    {
+        geometry::Mesh m;
+
+        const double x[] = {
+            -20, -12, -12, 12, 12, 20, 20, -20
+        };
+
+        const double z[] = {
+            0, 0, 14, 14, 0, 0, 20, 20
+        };
+
+        for (double y : {-10.0, 10.0})
+        {
+            for (std::size_t i = 0; i < 8; ++i)
+                m.addVertex({x[i], y, z[i]});
+        }
+
+        const std::size_t cap[][3] = {
+            {0, 1, 2},
+            {0, 2, 7},
+            {7, 2, 3},
+            {7, 3, 6},
+            {3, 4, 5},
+            {3, 5, 6}
+        };
+
+        for (const auto& [a, b, c] : cap)
+        {
+            m.addFace(a, b, c);
+            m.addFace(8 + a, 8 + c, 8 + b);
+        }
+
+        for (std::size_t i = 0; i < 8; ++i)
+        {
+            const auto j = (i + 1) % 8;
+
+            m.addFace(j, i, i + 8);
+            m.addFace(j, i + 8, j + 8);
+        }
+
+        return m;
+    }
+
+    const SupportProfile profile{
+        2, 1, 0.5,
+        1, 2, 2, 1,
+        8
+    };
+}
+
+int main()
+{
+    tests::TestRunner run;
+
+    run.run("Each group is a union before measuring overlap", []
+    {
+        const auto layer = sliceLayer(sample({
+            box({1}),
+            box({1, 7}, 5),
+            box({2}, 5),
+            box({2, 7}, 10)
+        }), 0);
+
+        const auto a = layer.areas().value();
+
+        const auto& g = layer.geometry.value();
+
+        const auto id = g.overlay.firstB;
+
+        const auto next = id +
+            layer.supports.at(0).contours.section.segments.size();
+
+        return a.parts == 150 &&
+               a.supports == 150 &&
+               a.overlap == 100 &&
+               a.total == 200 &&
+               g.contacts.empty() &&
+               layer.source(id).origin == SliceOrigin{1, 7} &&
+               layer.source(next).origin == SliceOrigin{2, 7} &&
+               layer.source(id).face ==
+                   layer.supports[0].contours.section.segments[0].face;
+    });
+
+    run.run("Coincident solids occupy the same material once", []
+    {
+        const auto layer = sliceLayer(sample({
+            box({3}),
+            box({3, 1})
+        }), 0);
+
+        const auto a = layer.areas().value();
+
+        return a.total == 100 &&
+               a.overlap == 100 &&
+               layer.geometry->contacts.empty();
+    });
+
+    run.run("One touching corner and a separate support", []
+    {
+        const auto layer = sliceLayer(sample({
+            box({1}),
+            box({1, 2}, 10, 10),
+            box({1, 3}, -20)
+        }), 0);
+
+        const auto& g = layer.geometry.value();
+
+        return layer.areas().value().total == 300 &&
+               g.overlap.area == 0 &&
+               g.contacts.size() == 1 &&
+               g.contacts[0].kind == Kind::Point;
+    });
+
+    run.run("A remote overlap does not hide an isolated touch", []
+    {
+        const auto layer = sliceLayer(sample({
+            box({1}),
+            box({1, 4}, 5),
+            box({1, 5}, -10, 10)
+        }), 0);
+
+        const auto& g = layer.geometry.value();
+
+        return g.overlap.area == 50 &&
+               g.total.area == 250 &&
+               g.contacts.size() == 1 &&
+               g.contacts[0].kind == Kind::Point;
+    });
+
+    run.run("Shared fragments have no duplicate point reports", []
+    {
+        const auto layer = sliceLayer(sample({
+            box({1}),
+            box({1, 3}, 10)
+        }), 0);
+
+        const auto& g = layer.geometry.value();
+
+        double length = 0;
+
+        for (const auto& c : g.contacts)
+        {
+            if (c.kind != Kind::Edge)
+                return false;
+
+            const auto& graph = g.overlay.graph;
+
+            const auto& e = graph.edges.at(c.halfEdge / 2);
+
+            length += std::abs(
+                graph.vertices[e.from].y -
+                graph.vertices[e.to].y
+            );
+        }
+
+        return length == 10 &&
+               g.overlap.area == 0 &&
+               g.total.area == 200;
+    });
+
+    run.run("Empty sections retain their origin and the actual last interval", []
+    {
+        const auto s = sample({
+            box({1}, 0, 0, 1, 1.2),
+            box({2, 6}, 20, 0, 0, 0.5)
+        });
+
+        const auto first = sliceLayer(s, 0);
+        const auto last = sliceLayer(s, 2);
+
+        return first.areas().value().total == 0 &&
+               first.parts.size() == 1 &&
+               last.scene->revision == 17 &&
+               last.interval.plane == 2.1 &&
+               matchesScalar(last.interval.thickness(), 0.2) &&
+               last.areas().value().total == 100 &&
+               last.supports.at(0).area == 0;
+    });
+
+    run.run("Empty sources do not shift face provenance", []
+    {
+        const auto layer = sliceLayer(sample({
+            box({1}, 0, 0, 2),
+            box({1, 6}),
+            box({1, 7}, 20, 0, 2)
+        }), 0);
+
+        if (layer.source(0).origin != SliceOrigin{1, 6})
+            return false;
+
+        const auto n = layer.geometry.value().overlay.graph.starts.size();
+
+        try
+        {
+            (void)layer.source(n);
+            return false;
+        }
+        catch (const std::out_of_range&)
+        {
+            return true;
+        }
+    });
+
+    run.run("An open support cannot disappear from the total", []
+    {
+        const auto layer = sliceLayer(sample({
+            box({1, 5}, 0, 0, 0, 10, true),
+            box({1})
+        }), 0);
+
+        const auto& c = layer.supports.at(0).contours;
+
+        return !layer.geometry &&
+               !layer.areas() &&
+               !c.clean() &&
+               c.section.origin == SliceOrigin{1, 5} &&
+               layer.parts.at(0).area == 100;
+    });
+
+    run.run("Inspection data remains visible without final areas", []
+    {
+        const auto s = sample({box({1})});
+
+        s->diagnostics.push_back({
+            SliceIssue::CrossPartSupportChecksPending,
+            SliceOrigin{1}
+        });
+
+        const auto layer = sliceLayer(s, 0);
+
+        return !layer.areas() &&
+               layer.geometry.value().total.area == 100 &&
+               layer.scene->diagnostics.size() == 1;
+    });
+
+    run.run("Reject invalid scenes and out-of-range indices", []
+    {
+        try
+        {
+            (void)sliceLayer(nullptr, 0);
+            return false;
+        }
+        catch (const std::invalid_argument&)
+        {
+        }
+
+        const auto s = sample({box({1})});
+
+        try
+        {
+            (void)sliceLayer(s, 10);
+            return false;
+        }
+        catch (const std::out_of_range&)
+        {
+        }
+
+        s->bounds.reset();
+
+        try
+        {
+            (void)sliceLayer(s, 0);
+            return false;
+        }
+        catch (const std::invalid_argument&)
+        {
+            return true;
+        }
+    });
+
+    SceneState state;
+
+    state.applyPrintVolume({80, 80, 80});
+
+    run.run("A spatial support crosses the same plane twice", [&]
+    {
+        const auto mesh = geometry::makeCube(10);
+
+        ObjectState part(
+            mesh,
+            geometry::boundingBox(mesh).value()
+        );
+
+        auto pose = part.transform().pose();
+
+        pose.translation.z = 5;
+
+        part.setPose(pose);
+
+        const auto hit = SupportAnchor::pick(
+            part,
+            {{0, 0, 22}, {0, 0, -1}, 30}
+        ).value();
+
+        auto route = profile;
+
+        route.spatial = true;
+        route.bends = {{10, 0, 15}};
+
+        SupportCollection supports;
+
+        if (!supports.insert(
+                Support(hit, FixedBase{10, 0}, route),
+                part,
+                state
+            ))
+        {
+            return false;
+        }
+
+        const SlicePart input[] = {
+            {7, part, supports}
+        };
+
+        const auto layer = sliceLayer(
+            captureSliceScene(input, state, 1, 18),
+            13
+        );
+
+        const auto a = layer.areas().value();
+
+        return layer.supports.size() == 1 &&
+               layer.supports[0].boundaries.size() == 2 &&
+               layer.geometry->supports.loops.size() == 2 &&
+               a.parts == 0 &&
+               matchesScalar(a.total, 4 * std::sqrt(2.0)) &&
+               a.total == a.supports;
+    });
+
+    run.run("Bridge with and without its central support", [&]
+    {
+        const auto mesh = bridge();
+
+        ObjectState part(
+            mesh,
+            geometry::boundingBox(mesh).value()
+        );
+
+        SupportCollection supports;
+
+        const SlicePart input[] = {
+            {9, part, supports}
+        };
+
+        const auto bare = captureSliceScene(
+            input,
+            state,
+            1,
+            19
+        );
+
+        const auto hit = SupportAnchor::pick(
+            part,
+            {{0, 0, 0}, {0, 0, 1}, 30}
+        ).value();
+
+        if (!supports.insert(
+                Support(hit, ProjectedBase{}, profile),
+                part,
+                state
+            ))
+        {
+            return false;
+        }
+
+        const auto full = captureSliceScene(
+            input,
+            state,
+            1,
+            20
+        );
+
+        if (bare->plan.size() != 20 ||
+            full->plan.size() != 20 ||
+            full->solids.at(1).bounds.maximum.z != 14)
+        {
+            return false;
+        }
+
+        double volume = 0;
+
+        for (std::size_t i = 0; i < 20; ++i)
+        {
+            const auto plain = sliceLayer(bare, i);
+
+            const auto layer = sliceLayer(full, i);
+
+            const auto a = layer.areas().value();
+
+            const double expected = i < 14 ? 320 : 800;
+
+            if (plain.areas().value().total != expected ||
+                a.parts != expected ||
+                plain.geometry->parts.loops.size() !=
+                    (i < 14 ? 2u : 1u) ||
+                a.overlap != 0 ||
+                (a.supports > 0) != (i < 14) ||
+                !matchesScalar(a.total, expected + a.supports))
+            {
+                return false;
+            }
+
+            volume += a.parts * layer.interval.thickness();
+        }
+
+        // Project copies onto XY only for this
+        // inter-layer comparison.
+        auto tip = sliceLayer(full, 13)
+            .supports.at(0).contours.section;
+
+        auto beam = sliceLayer(full, 14)
+            .parts.at(0).contours.section;
+
+        tip.z = beam.z = 0;
+
+        const RegionSet a[] = {
+            classifyRegions(std::move(tip))
+        };
+
+        const RegionSet b[] = {
+            classifyRegions(std::move(beam))
+        };
+
+        const auto xy = buildBooleanOverlay(a, b);
+
+        const auto shared = selectBoolean(
+            xy,
+            BooleanOp::Intersection
+        );
+
+        return volume == 9280 &&
+               matchesScalar(
+                   shared.area.value(),
+                   std::sqrt(0.5)
+               );
+    });
+
+    return run.finish();
+}

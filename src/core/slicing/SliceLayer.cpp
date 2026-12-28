@@ -1,0 +1,212 @@
+#include "SliceLayer.hpp"
+
+#include <algorithm>
+#include <stdexcept>
+#include <utility>
+
+namespace slicer::slicing
+{
+    std::optional<LayerAreas> SliceLayer::areas() const noexcept
+    {
+        if (!geometry || !scene || scene->state() != SliceState::Ready)
+            return {};
+
+        const auto& g = *geometry;
+
+        if (!g.parts.area || !g.supports.area ||
+            !g.overlap.area || !g.total.area)
+            return {};
+
+        return LayerAreas{
+            *g.parts.area,
+            *g.supports.area,
+            *g.overlap.area,
+            *g.total.area
+        };
+    }
+
+    LayerSource SliceLayer::source(std::size_t id) const
+    {
+        if (!geometry || id >= geometry->overlay.graph.starts.size())
+            throw std::out_of_range("Unknown layer source.");
+
+        // Repeated ends represent empty sections.
+        // Skip them in one search.
+        const auto& ends = geometry->ends;
+
+        const auto it = std::upper_bound(
+            ends.begin(),
+            ends.end(),
+            id
+        );
+
+        const auto i = static_cast<std::size_t>(
+            it - ends.begin()
+        );
+
+        const auto& r = i < parts.size()
+            ? parts.at(i)
+            : supports.at(i - parts.size());
+
+        const auto& s = r.contours.section;
+
+        const auto offset = i ? ends[i - 1] : 0;
+
+        return {
+            s.origin,
+            s.segments.at(id - offset).face
+        };
+    }
+
+    namespace
+    {
+        void findContacts(LayerGeometry& g)
+        {
+            const auto& graph = g.overlay.graph;
+
+            if (g.overlay.firstB == 0 ||
+                g.overlay.firstB == graph.starts.size())
+                return;
+
+            const auto& left = g.overlay.left;
+
+            std::vector<bool> seen(graph.vertices.size());
+
+            using Kind = LayerContact::Kind;
+
+            // Walk all sectors at each exact vertex,
+            // including high valence.
+            for (std::size_t first = 0; first < left.size(); ++first)
+            {
+                const auto v = graph.origin(first);
+
+                if (seen[v])
+                    continue;
+
+                seen[v] = true;
+
+                bool part = false;
+                bool support = false;
+                bool overlap = false;
+                bool edge = false;
+
+                auto h = first;
+
+                do
+                {
+                    const auto a = left[h];
+                    const auto b = left[h ^ 1];
+
+                    part |= a == 1;
+                    support |= a == 2;
+                    overlap |= a == 3;
+
+                    // Report each shared fragment once,
+                    // suppress both endpoints.
+                    if (a == 1 && b == 2)
+                        g.contacts.push_back({Kind::Edge, h});
+
+                    edge |= (a == 1 && b == 2) ||
+                            (a == 2 && b == 1);
+
+                    h = graph.next[h ^ 1];
+                }
+                while (h != first);
+
+                if (part && support && !overlap && !edge)
+                    g.contacts.push_back({Kind::Point, first});
+            }
+        }
+    }
+
+    SliceLayer sliceLayer(
+        std::shared_ptr<const SliceScene> scene,
+        std::size_t index
+    )
+    {
+        if (!scene || scene->state() == SliceState::Invalid)
+            throw std::invalid_argument(
+                "Expected a usable slice scene."
+            );
+
+        const auto interval = scene->plan.at(index);
+
+        const double z = interval.plane;
+
+        SliceLayer layer{
+            std::move(scene),
+            interval
+        };
+
+        bool complete = true;
+
+        for (const auto& solid : layer.scene->solids)
+        {
+            // Match the half-open rule of sectionMesh
+            // without scanning inactive faces.
+            const auto& box = solid.bounds;
+
+            auto r = classifyRegions(
+                z < box.minimum.z || z >= box.maximum.z
+                    ? MeshSection{solid.origin, z}
+                    : sectionMesh(solid, z)
+            );
+
+            complete &= r.area.has_value();
+
+            auto& group = solid.origin.support
+                ? layer.supports
+                : layer.parts;
+
+            group.push_back(std::move(r));
+        }
+
+        if (!complete)
+            return layer;
+
+        auto& g = layer.geometry.emplace();
+
+        g.overlay = buildBooleanOverlay(
+            layer.parts,
+            layer.supports
+        );
+
+        g.ends.reserve(layer.scene->solids.size());
+
+        std::size_t end = 0;
+
+        for (const auto* group : {&layer.parts, &layer.supports})
+        {
+            for (const auto& r : *group)
+            {
+                end += r.contours.section.segments.size();
+
+                g.ends.push_back(end);
+            }
+        }
+
+        g.parts = selectBoolean(
+            g.overlay,
+            BooleanOp::GroupA
+        );
+
+        g.supports = selectBoolean(
+            g.overlay,
+            BooleanOp::GroupB
+        );
+
+        g.overlap = selectBoolean(
+            g.overlay,
+            BooleanOp::Intersection
+        );
+
+        g.total = selectBoolean(
+            g.overlay,
+            BooleanOp::Union
+        );
+
+        findContacts(g);
+
+        return layer;
+    }
+}
