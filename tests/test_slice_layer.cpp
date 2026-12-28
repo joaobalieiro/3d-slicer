@@ -493,6 +493,10 @@ int main()
 
         if (plain.coverage() != Coverage::Partial ||
             supported.coverage() != Coverage::Partial ||
+            plain.regions.size() != 1 ||
+            supported.regions.size() != 1 ||
+            plain.regions[0].coverage() != Coverage::Partial ||
+            supported.regions[0].coverage() != Coverage::Partial ||
             plain.covered.area != 320 ||
             plain.exposed.area != 480 ||
             !matchesScalar(
@@ -883,6 +887,7 @@ int main()
         );
 
         return t.coverage() == Coverage::Unresolved &&
+               t.regions.empty() &&
                !t.covered.area &&
                !t.exposed.area;
     });
@@ -934,6 +939,264 @@ int main()
         catch (const std::invalid_argument&)
         {
             return true;
+        }
+
+        return false;
+    });
+
+    run.run("An overhang and a separate island can have identical totals", []
+    {
+        const auto check = [](
+            double x,
+            std::size_t expected
+        )
+        {
+            const auto s = sample({
+                box({1}),
+                box({2}, x, 0, 1)
+            });
+
+            const auto upper = sliceLayer(s, 1);
+
+            const auto t = compareLayers(
+                sliceLayer(s, 0),
+                upper
+            );
+
+            if (t.covered.area != 100 ||
+                t.exposed.area != 100 ||
+                t.regions.size() != expected)
+            {
+                return false;
+            }
+
+            if (expected == 1)
+            {
+                return t.regions[0].coverage() ==
+                       Coverage::Partial;
+            }
+
+            std::size_t islands = 0;
+
+            for (const auto& r : t.regions)
+            {
+                if (r.isIsland())
+                {
+                    ++islands;
+
+                    if (upper.source(r.source).origin !=
+                        SliceOrigin{2})
+                    {
+                        return false;
+                    }
+                }
+            }
+
+            return islands == 1;
+        };
+
+        return check(10, 1) && check(20, 2);
+    });
+
+    run.run("A corner cannot transfer support between upper components", []
+    {
+        const auto s = sample({
+            box({1}),
+            box({2}, 10, 10, 1)
+        });
+
+        const auto t = compareLayers(
+            sliceLayer(s, 0),
+            sliceLayer(s, 1)
+        );
+
+        return t.regions.size() == 2 &&
+               t.regions[0].isIsland() !=
+               t.regions[1].isIsland();
+    });
+
+    run.run("Overlapping upper solids form one material region", []
+    {
+        const auto s = sample({
+            box({1}),
+            box({1, 7}, 5, 0, 1)
+        });
+
+        const auto t = compareLayers(
+            sliceLayer(s, 0),
+            sliceLayer(s, 1)
+        );
+
+        return t.regions.size() == 1 &&
+               t.regions[0].coverage() == Coverage::Partial &&
+               t.exposed.area == 50;
+    });
+
+    run.run("A new support can itself be an island", []
+    {
+        const auto s = sample({
+            box({1}),
+            box({1, 9}, 18, 0, 1)
+        });
+
+        const auto upper = sliceLayer(s, 1);
+
+        const auto t = compareLayers(
+            sliceLayer(s, 0),
+            upper
+        );
+
+        for (const auto& r : t.regions)
+        {
+            if (r.isIsland())
+            {
+                return upper.source(r.source).origin ==
+                       SliceOrigin{1, 9};
+            }
+        }
+
+        return false;
+    });
+
+    run.run("An enclosed support tip reaches the surrounding material", [&]
+    {
+        const auto mesh = geometry::makeCube(10);
+
+        ObjectState part(
+            mesh,
+            geometry::boundingBox(mesh).value()
+        );
+
+        auto pose = part.transform().pose();
+
+        pose.translation.z = 19;
+
+        part.setPose(pose);
+
+        const auto hit = SupportAnchor::pick(
+            part,
+            {{0, 0, 0}, {0, 0, 1}, 30}
+        ).value();
+
+        SupportCollection supports;
+
+        if (!supports.insert(
+                Support(hit, ProjectedBase{}, profile),
+                part,
+                state
+            ))
+        {
+            return false;
+        }
+
+        const SlicePart input[] = {
+            {7, part, supports}
+        };
+
+        const auto s = captureSliceScene(
+            input,
+            state,
+            1,
+            30
+        );
+
+        const auto t = compareLayers(
+            sliceLayer(s, 13),
+            sliceLayer(s, 14)
+        );
+
+        return t.regions.size() == 1 &&
+               t.regions[0].coverage() == Coverage::Partial &&
+               t.regions[0].coveredLoops.size() == 1 &&
+               t.regions[0].exposedLoops.size() == 2 &&
+               matchesScalar(
+                   t.covered.area.value(),
+                   std::sqrt(0.5)
+               );
+    });
+
+    run.run("A hollow cube and its central island share one mesh", [&]
+    {
+        auto mesh = geometry::makeCube(10);
+
+        for (double side : {6.0, 2.0})
+        {
+            const auto inner = geometry::makeCube(side);
+
+            const auto base = mesh.vertexCount();
+
+            for (const auto& p : inner.vertices())
+                mesh.addVertex(p);
+
+            for (const auto& [v] : inner.faces())
+            {
+                if (side == 6)
+                {
+                    mesh.addFace(
+                        base + v[0],
+                        base + v[2],
+                        base + v[1]
+                    );
+                }
+                else
+                {
+                    mesh.addFace(
+                        base + v[0],
+                        base + v[1],
+                        base + v[2]
+                    );
+                }
+            }
+        }
+
+        ObjectState part(
+            mesh,
+            geometry::boundingBox(mesh).value()
+        );
+
+        auto pose = part.transform().pose();
+
+        pose.translation.z = 5;
+
+        part.setPose(pose);
+
+        SupportCollection supports;
+
+        const SlicePart input[] = {
+            {8, part, supports}
+        };
+
+        const auto s = captureSliceScene(
+            input,
+            state,
+            1,
+            31
+        );
+
+        const auto current = sliceLayer(s, 4);
+
+        const auto t = compareLayers(
+            sliceLayer(s, 3),
+            current
+        );
+
+        if (t.regions.size() != 2 ||
+            t.covered.area != 64 ||
+            t.exposed.area != 4)
+        {
+            return false;
+        }
+
+        for (const auto& r : t.regions)
+        {
+            if (r.isIsland())
+            {
+                return r.exposedLoops.size() == 1 &&
+                       current.source(r.source).face >= 24 &&
+                       t.exposed.loops.at(
+                           r.exposedLoops[0]
+                       ).signedArea == 4;
+            }
         }
 
         return false;

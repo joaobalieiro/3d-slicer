@@ -101,6 +101,43 @@ namespace slicer::slicing
         /// A minus B, in mm^2.
         BooleanResult exposed;
 
+        struct Region
+        {
+            /// Resolve with upper.source(source).
+            std::size_t source;
+
+            /// Indices in covered.loops.
+            std::vector<std::size_t> coveredLoops{};
+
+            /// Indices in exposed.loops.
+            std::vector<std::size_t> exposedLoops{};
+
+            [[nodiscard]] Coverage coverage() const noexcept
+            {
+                if (coveredLoops.empty())
+                {
+                    return exposedLoops.empty()
+                        ? Coverage::Empty
+                        : Coverage::NoOverlap;
+                }
+
+                return exposedLoops.empty()
+                    ? Coverage::Full
+                    : Coverage::Partial;
+            }
+
+            /// No positive overlap with the preceding sample.
+            [[nodiscard]] bool isIsland() const noexcept
+            {
+                return coverage() == Coverage::NoOverlap;
+            }
+        };
+
+        /// One entry per connected upper material region.
+        /// Empty for empty or unresolved transitions.
+        /// Check coverage() first.
+        std::vector<Region> regions{};
+
         [[nodiscard]] Coverage coverage() const noexcept;
     };
 

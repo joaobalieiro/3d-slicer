@@ -272,6 +272,60 @@ namespace slicer::slicing
 
         findContacts(result);
 
+        if (result.coverage() ==
+            LayerTransition::Coverage::Unresolved)
+        {
+            return result;
+        }
+
+        const auto& map = result.overlay;
+
+        std::vector<std::size_t> index(
+            map.firstB,
+            map.firstB
+        );
+
+        // Each oriented loop borders exactly
+        // one upper material component.
+        const auto collect = [&](
+            const BooleanResult& selection,
+            auto field
+        )
+        {
+            for (
+                std::size_t i = 0;
+                i < selection.loops.size();
+                ++i
+            )
+            {
+                const auto h =
+                    selection.loops[i].path.at(0);
+
+                const auto source = map.material.at(h);
+
+                auto& id = index.at(source);
+
+                if (id == map.firstB)
+                {
+                    id = result.regions.size();
+
+                    result.regions.push_back({source});
+                }
+
+                (result.regions[id].*field).push_back(i);
+            }
+        };
+
+        collect(
+            result.covered,
+            &LayerTransition::Region::coveredLoops
+        );
+
+        collect(
+            result.exposed,
+            &LayerTransition::Region::exposedLoops
+        );
+
         return result;
     }
 

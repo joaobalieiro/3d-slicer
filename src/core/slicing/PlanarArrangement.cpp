@@ -246,6 +246,94 @@ namespace slicer::slicing
         }
     }
 
+    std::vector<Id> materialSources(
+        const PlanarArrangement& g,
+        std::span<const unsigned char> left,
+        Id firstB,
+        std::span<const FaceLink> links
+    )
+    {
+        const Id n = g.next.size();
+
+        if (left.size() != n || firstB > g.starts.size())
+            throw std::logic_error("Invalid material labels.");
+
+        Nodes sets(n);
+
+        for (Id h = 0; h < n; ++h)
+        {
+            if (!(left[h] & 1))
+                continue;
+
+            sets.join(h, g.next[h]);
+
+            if (!(h & 1) && (left[h ^ 1] & 1))
+                sets.join(h, h ^ 1);
+        }
+
+        // Every directed source has its material on the left.
+        std::vector<Id> side(firstB, n);
+
+        for (Id i = 0; i < g.edges.size(); ++i)
+        {
+            const auto& e = g.edges[i];
+
+            for (Id k = 0; k < e.useCount; ++k)
+            {
+                const auto& u = g.uses[e.firstUse + k];
+
+                if (u.source < firstB)
+                    side[u.source] = 2 * i + Id(u.reversed);
+            }
+        }
+
+        for (Id h : side)
+        {
+            if (h == n || !(left[h] & 1))
+                throw std::logic_error("Missing material side.");
+        }
+
+        for (const auto& link : links)
+        {
+            if (link.halfEdge >= n ||
+                !(left[link.halfEdge] & 1))
+            {
+                throw std::logic_error("Invalid material link.");
+            }
+
+            sets.join(
+                link.halfEdge,
+                side.at(link.source)
+            );
+        }
+
+        // Minimum source IDs are independent of
+        // union order and lower cuts.
+        std::vector<Id> source(n, firstB);
+
+        for (Id i = 0; i < firstB; ++i)
+        {
+            auto& id = source[sets.find(side[i])];
+
+            id = (std::min)(id, i);
+        }
+
+        for (Id h = 0; h < n; ++h)
+        {
+            if (left[h] & 1)
+            {
+                source[h] = source[sets.find(h)];
+
+                if (source[h] == firstB)
+                    throw std::logic_error(
+                        "Unassigned material face."
+                    );
+            }
+        }
+
+        return source;
+    }
+
     PlanarArrangement buildArrangement(Input segments)
     {
         PlanarArrangement out;

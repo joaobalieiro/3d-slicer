@@ -15,14 +15,69 @@ namespace slicer::slicing
         using Id = std::size_t;
         using Depth = std::array<std::ptrdiff_t, 2>;
 
+        struct Domain
+        {
+            Id solid = 0;
+            Id code = 0;
+        };
+
         struct Component
         {
             Id begin, end, outer;
             Point2 point;
             Depth outside{};
+            Domain enclosing{};
         };
 
-        void label(BooleanOverlay& out, std::span<const Segment2> lines)
+        // Each exterior or island owns its immediate holes.
+        // The first segment plus one reserves zero for empty space.
+        std::vector<Domain> domainsOf(PlaneRegions a)
+        {
+            std::vector<Domain> domains;
+
+            for (const auto block : {a.parts, a.supports})
+            {
+                for (const auto& r : block)
+                {
+                    const Id base = domains.size();
+
+                    const auto& loops = r.contours.loops;
+
+                    domains.resize(
+                        base + r.contours.section.segments.size()
+                    );
+
+                    for (Id i = 0; i < loops.size(); ++i)
+                    {
+                        const auto& b = r.boundaries[i];
+
+                        const Id owner =
+                            b.role() == BoundaryRole::Hole
+                                ? b.parent.value()
+                                : i;
+
+                        const Id code =
+                            base + loops.at(owner).at(0) + 1;
+
+                        for (Id s : loops[i])
+                        {
+                            domains.at(base + s) = {
+                                base,
+                                code
+                            };
+                        }
+                    }
+                }
+            }
+
+            return domains;
+        }
+
+        void label(
+            BooleanOverlay& out,
+            std::span<const Segment2> lines,
+            std::span<const Domain> domains
+        )
         {
             const auto& g = out.graph;
             const Id n = g.next.size();
@@ -122,13 +177,50 @@ namespace slicer::slicing
                     const auto p = it->point;
                     if (s.from.x >= p.x && s.to.x >= p.x)
                         continue;
-                    if (orient2D(s, p) == delta)
-                        it->outside[i >= out.firstB] += delta;
+                    if (orient2D(s, p) != delta)
+                        continue;
+
+                    it->outside[i >= out.firstB] += delta;
+
+                    if (i < domains.size())
+                    {
+                        // Sources of one solid are contiguous.
+                        // Within it, a hole cancels its own exterior.
+                        // Keep the first containing solid,
+                        // never XOR independent solids.
+                        auto& hit = it->enclosing;
+
+                        const auto d = domains[i];
+
+                        if (!hit.code || hit.solid == d.solid)
+                        {
+                            hit.solid = d.solid;
+
+                            hit.code ^= d.code;
+                        }
+                    }
                 }
             }
 
+            std::vector<FaceLink> links;
+
             for (const auto& c : parts)
             {
+                if (!domains.empty() && c.outside[0] > 0)
+                {
+                    if (!c.enclosing.code)
+                    {
+                        throw std::logic_error(
+                            "Missing enclosing region."
+                        );
+                    }
+
+                    links.push_back({
+                        c.outer,
+                        c.enclosing.code - 1
+                    });
+                }
+
                 for (Id k = c.begin; k < c.end; ++k)
                 {
                     const Id h = queue[k];
@@ -142,6 +234,16 @@ namespace slicer::slicing
                             out.left[h] |= static_cast<unsigned char>(1u << group);
                     }
                 }
+            }
+
+            if (!domains.empty())
+            {
+                out.material = materialSources(
+                    g,
+                    out.left,
+                    out.firstB,
+                    links
+                );
             }
         }
 
@@ -217,7 +319,11 @@ namespace slicer::slicing
 
         out.graph = buildArrangement(lines);
 
-        label(out, lines);
+        const auto domains = project
+            ? domainsOf(a)
+            : std::vector<Domain>{};
+
+        label(out, lines, domains);
 
         return out;
     }

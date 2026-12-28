@@ -26,6 +26,11 @@ namespace slicer::slicing
         std::vector<bool> original;      ///< Vertices from original input endpoints.
         std::size_t firstB = 0;          ///< Source indices list A before B.
         std::optional<double> z;         ///< Absent for XY projections or no inputs.
+
+        /// For projections with A present, the representative
+        /// A source on the left of each half-edge.
+        /// firstB denotes the exterior.
+        std::vector<std::size_t> material;
     };
 
     struct BooleanLoop

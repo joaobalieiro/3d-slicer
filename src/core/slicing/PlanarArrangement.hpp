@@ -39,6 +39,35 @@ namespace slicer::slicing
         }
     };
 
+    struct FaceLink
+    {
+        std::size_t halfEdge;
+        std::size_t source;
+    };
+
+    /**
+     * @brief Group faces occupied by A across shared edges,
+     *        never just vertices.
+     *
+     * @pre Use a valid arrangement. State bit 0 denotes A.
+     *      Each link joins a local exterior to the material
+     *      side of an enclosing source in [0, firstB).
+     *
+     * @return Smallest A source per left half-edge,
+     *         or firstB outside A.
+     *
+     * @throws std::logic_error for inconsistent labels or links.
+     *
+     * Near-linear in half-edges, uses and links,
+     * with linear storage.
+     */
+    [[nodiscard]] std::vector<std::size_t> materialSources(
+        const PlanarArrangement& graph,
+        std::span<const unsigned char> left,
+        std::size_t firstB,
+        std::span<const FaceLink> links
+    );
+
     /**
      * @brief Split directed segments in a single XY plane, in mm.
      *
