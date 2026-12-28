@@ -509,6 +509,91 @@ int main()
     );
 
     // =========================================================
+    // INDEXED MODEL UPLOAD
+    // =========================================================
+
+    using slicer::render::buildIndexedRenderMesh;
+    using slicer::render::drawBatchSize;
+
+    const auto indexed = buildIndexedRenderMesh(cube);
+    record("Cube shares eight positions across twelve flat triangles",
+           indexed.positions.size() == 8 && indexed.triangles.size() == 12 &&
+           indexed.normals.size() == 12 && indexed.vertexCount() == 36 &&
+           indexed.byteCount() == 384 && indexed.skippedFaceCount == 0);
+
+    // Expand only in the test. Check all attributes in draw order.
+    const auto matchesExpanded = [](const Mesh& mesh)
+    {
+        const auto flat = buildRenderMesh(mesh);
+        const auto data = buildIndexedRenderMesh(mesh);
+        if (data.vertexCount() != flat.vertexCount() ||
+            data.normals.size() != data.triangles.size() ||
+            data.skippedFaceCount != flat.skippedFaceCount) return false;
+
+        std::size_t cursor = 0;
+        for (std::size_t i = 0; i < data.triangles.size(); ++i)
+        {
+            for (auto index : data.triangles[i])
+            {
+                if (index >= data.positions.size()) return false;
+                for (auto value : data.positions[index])
+                    if (flat.attributes.at(cursor++) != value) return false;
+                for (auto value : data.normals[i])
+                    if (flat.attributes.at(cursor++) != value) return false;
+            }
+        }
+        return cursor == flat.attributes.size();
+    };
+    record("Indexed faces preserve every cube position and normal", matchesExpanded(cube));
+    record("Sharing positions preserves opposite flat normals", matchesExpanded(reversedMesh));
+    record("Preserve valid translated and non-exact positions",
+           matchesExpanded(validTranslated) && matchesExpanded(makePrecisionTriangle(
+               {0.131, 1.12, 0}, {1.27, 0.13, 0.27}, {2.0, 0.75, 0.37})));
+
+    const auto mixed = buildIndexedRenderMesh(mixedMesh);
+    record("Skip degenerate faces without storing their unused positions",
+           matchesExpanded(mixedMesh) && mixed.skippedFaceCount == 2 &&
+           mixed.positions.size() == 3 && mixed.triangles.size() == 1 &&
+           mixed.normals.size() == 1 && mixed.byteCount() == 60);
+    const auto noFaces = buildIndexedRenderMesh(onlyDegenerate);
+    record("No upload for empty or entirely degenerate input",
+           noFaces.byteCount() == 0 && noFaces.skippedFaceCount == 1 &&
+           buildIndexedRenderMesh(emptyMesh).byteCount() == 0 &&
+           buildIndexedRenderMesh(vertexOnly).byteCount() == 0);
+
+    Mesh coincident = triangle;
+    coincident.addVertex({1e100, 0, 0}); // Unreferenced.
+    coincident.addVertex({0, 0, 0});
+    coincident.addVertex({1, 0, 0});
+    coincident.addVertex({0, 1, 0});
+    coincident.addFace(4, 5, 6);
+    const auto separate = buildIndexedRenderMesh(coincident);
+    record("Distinct indices retain identity without quantizing unused vertices",
+           separate.positions.size() == 6 && separate.triangles.size() == 2 &&
+           separate.triangles[0] != separate.triangles[1] &&
+           matchesExpanded(coincident) && coincident.vertexCount() == 7);
+
+    const auto rejectsPrecisionLoss = [](const Mesh& mesh)
+    {
+        return throwsAs<std::range_error>([&]() { (void)buildIndexedRenderMesh(mesh); });
+    };
+    record("Indexed upload rejects collapse, reversal and underflow",
+           rejectsPrecisionLoss(collapsed) && rejectsPrecisionLoss(collinear) &&
+           rejectsPrecisionLoss(reversedPrecision) && rejectsPrecisionLoss(underflowTriangle));
+    record("Indexed upload rejects unrepresentable positions and normals",
+           throwsAs<std::overflow_error>([&]() { (void)buildIndexedRenderMesh(excessivePosition); }) &&
+           throwsAs<std::overflow_error>([&]() { (void)buildIndexedRenderMesh(overflowingNormal); }));
+
+    record("Draw batches respect texel and index limits without splitting triangles",
+           drawBatchSize(12, 7, 30) == 7 && drawBatchSize(5, 7, 30) == 5 &&
+           drawBatchSize(7, 7, 11) == 3 && drawBatchSize(7, 0, 30) == 0 &&
+           drawBatchSize(7, 7, 2) == 0 && drawBatchSize(0, 7, 30) == 0);
+    constexpr std::size_t maxDraw = 2'147'483'647;
+    record("Batch sizes are independent of the old expanded byte limit",
+           drawBatchSize(30'000'000, 40'000'000, maxDraw) == 30'000'000 &&
+           drawBatchSize(maxDraw, maxDraw, maxDraw) == maxDraw / 3);
+
+    // =========================================================
     // GPU MATRIX CONVERSION REGRESSION TESTS
     // =========================================================
 

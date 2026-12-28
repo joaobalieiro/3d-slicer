@@ -40,6 +40,81 @@ namespace slicer::render
             attributes.push_back(toFloat(vector.y));
             attributes.push_back(toFloat(vector.z));
         }
+
+        // The original normal was computed in double. If all three positions
+        // round-trip through float exactly (typical binary STL), recomputing
+        // the same normal has no effect. Other inputs retain the full guard.
+        math::Vector3 checkedNormal(const geometry::Mesh& mesh, std::size_t i,
+                                    const math::Vector3& original,
+                                    std::array<math::Vector3, 3>& converted)
+        {
+            const auto& face = mesh.faces()[i].indices;
+            bool exact = true;
+            for (std::size_t j = 0; j < 3; ++j)
+            {
+                const auto& p = mesh.vertices()[face[j]];
+                const math::Vector3 q{toFloat(p.x), toFloat(p.y), toFloat(p.z)};
+                converted[j] = q;
+                exact = exact && p.x == q.x && p.y == q.y && p.z == q.z;
+            }
+            if (exact) return original;
+
+            const auto next = math::normalize(math::cross(
+                math::subtract(converted[1], converted[0]),
+                math::subtract(converted[2], converted[0])));
+            if (!next || math::dot(*next, original) <= 0.0)
+            {
+                throw std::range_error(
+                    "Triangle geometry cannot be preserved at GPU float precision."
+                );
+            }
+            return *next;
+        }
+    }
+
+    IndexedRenderMesh buildIndexedRenderMesh(const geometry::Mesh& mesh)
+    {
+        IndexedRenderMesh result;
+        if (mesh.faceCount() == 0) return result;
+
+        constexpr auto unused = (std::numeric_limits<std::uint32_t>::max)();
+        std::vector<std::uint32_t> remap(mesh.vertexCount(), unused);
+        const auto count = mesh.faceCount();
+        // The source already owns three size_t indices per face.
+        result.positions.reserve((std::min)(mesh.vertexCount(), count * 3));
+        result.triangles.reserve(count);
+        result.normals.reserve(count);
+        for (std::size_t i = 0; i < count; ++i)
+        {
+            const auto normal = geometry::faceUnitNormal(mesh, i);
+            if (!normal)
+            {
+                ++result.skippedFaceCount;
+                continue;
+            }
+
+            std::array<math::Vector3, 3> converted{};
+            const auto n = checkedNormal(mesh, i, *normal, converted);
+            IndexedRenderMesh::Face indices{};
+            for (std::size_t j = 0; j < 3; ++j)
+            {
+                auto& index = remap[mesh.faces()[i].indices[j]];
+                if (index == unused)
+                {
+                    if (result.positions.size() >= unused)
+                        throw std::length_error("Too many indexed display positions.");
+                    index = static_cast<std::uint32_t>(result.positions.size());
+                    const auto& p = converted[j];
+                    result.positions.push_back({static_cast<float>(p.x),
+                        static_cast<float>(p.y), static_cast<float>(p.z)});
+                }
+                indices[j] = index;
+            }
+            result.triangles.push_back(indices);
+            result.normals.push_back({static_cast<float>(n.x), static_cast<float>(n.y),
+                                      static_cast<float>(n.z)});
+        }
+        return result;
     }
 
     std::size_t RenderMesh::vertexCount() const noexcept
@@ -128,46 +203,8 @@ namespace slicer::render
                 continue;
             }
 
-            const auto& face = mesh.faces()[i];
-
             std::array<math::Vector3, 3> converted{};
-
-            // Quantize positions to the actual GPU precision.
-            // Store the quantized values in double for subsequent
-            // geometric calculations without float arithmetic.
-            for (std::size_t corner = 0; corner < 3; ++corner)
-            {
-                const auto& position =
-                    mesh.vertices()[face.indices[corner]];
-
-                converted[corner] = {
-                    static_cast<double>(toFloat(position.x)),
-                    static_cast<double>(toFloat(position.y)),
-                    static_cast<double>(toFloat(position.z))
-                };
-            }
-
-            const auto convertedNormal = math::normalize(
-                math::cross(
-                    math::subtract(converted[1], converted[0]),
-                    math::subtract(converted[2], converted[0])
-                )
-            );
-
-            // Reject precision-induced degeneracy or orientation
-            // reversal rather than silently losing source geometry.
-            // This is distinct from an originally degenerate face,
-            // which is intentionally skipped by the existing policy.
-            if (
-                !convertedNormal ||
-                math::dot(*convertedNormal, *normal) <= 0.0
-            )
-            {
-                throw std::range_error(
-                    "Triangle geometry cannot be preserved "
-                    "at GPU float precision."
-                );
-            }
+            const auto convertedNormal = checkedNormal(mesh, i, *normal, converted);
 
             for (const auto& position : converted)
             {
@@ -178,7 +215,7 @@ namespace slicer::render
 
                 appendVector(
                     result.attributes,
-                    *convertedNormal
+                    convertedNormal
                 );
             }
         }

@@ -64,6 +64,9 @@ int main(int argc, char* argv[])
             std::cout << "vertices=" << mesh.vertexCount()
                       << " triangles=" << mesh.faceCount()
                       << " draw_vertices=" << upload.vertexCount()
+                      << " positions=" << upload.positions.size()
+                      << " skipped=" << upload.skippedFaceCount
+                      << " gpu_bytes=" << upload.byteCount()
                       << " bvh=" << (object.faceTree() != nullptr)
                       << " load_ms=" << Ms(t1 - t0).count()
                       << " scene_ms=" << Ms(t2 - t1).count()
@@ -123,6 +126,10 @@ int main(int argc, char* argv[])
         return result && !job.busy() && !job.ready() &&
             result->model->sourcePath == obj &&
             result->upload.vertexCount() == 3 &&
+            result->upload.positions.size() == 3 &&
+            result->upload.triangles.size() == 1 &&
+            result->upload.normals.size() == 1 &&
+            result->upload.byteCount() == 60 &&
             result->object->worldBounds().maximum.x == 600 &&
             result->object->surfaceBounds().value().maximum.x == 2;
     });

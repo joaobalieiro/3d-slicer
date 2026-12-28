@@ -7,6 +7,9 @@ in float vSide;
 // rebuilding the original vertex attributes.
 uniform bool uSelected;
 uniform bool uSupport;
+uniform samplerBuffer uFaceNormals;
+uniform bool uRgbNormals;
+uniform mat3 uNormalMatrix;
 uniform bool uInvalid;
 
 out vec4 fragColor;
@@ -36,9 +39,26 @@ void main()
     const float ambientStrength = 0.25;
     const float diffuseStrength = 0.75;
 
-    // Rescale before normalization to avoid squaring
-    // unnecessarily large normal components.
-    vec3 magnitude = abs(vViewNormal);
+    // An indexed position can belong to several flat-shaded faces.
+    // The primitive counter is local to this draw's normal buffer.
+    vec3 viewNormal = vViewNormal;
+    if (!uSupport)
+    {
+        vec3 localNormal;
+        if (uRgbNormals)
+            localNormal = texelFetch(uFaceNormals, gl_PrimitiveID).xyz;
+        else
+        {
+            int start = 3 * gl_PrimitiveID;
+            localNormal = vec3(texelFetch(uFaceNormals, start).r,
+                               texelFetch(uFaceNormals, start + 1).r,
+                               texelFetch(uFaceNormals, start + 2).r);
+        }
+        viewNormal = uNormalMatrix * localNormal;
+    }
+
+    // Rescale before normalization to avoid squaring large components.
+    vec3 magnitude = abs(viewNormal);
 
     float largest = max(
         magnitude.x,
@@ -49,7 +69,7 @@ void main()
 
     if (largest > 0.0)
     {
-        vec3 normal = normalize(vViewNormal / largest);
+        vec3 normal = normalize(viewNormal / largest);
 
         if (!gl_FrontFacing)
         {

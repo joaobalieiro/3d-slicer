@@ -1,7 +1,6 @@
 #include "ModelImport.hpp"
 
 #include <chrono>
-#include <limits>
 #include <stdexcept>
 #include <utility>
 
@@ -50,12 +49,9 @@ namespace slicer::app
         }
     }
 
-    render::RenderMesh prepareUpload(const geometry::Mesh& mesh)
+    render::IndexedRenderMesh prepareUpload(const geometry::Mesh& mesh)
     {
-        constexpr auto limit = static_cast<std::size_t>(
-            (std::numeric_limits<int>::max)()
-        );
-        auto data = render::buildRenderMesh(mesh, limit, limit);
+        auto data = render::buildIndexedRenderMesh(mesh);
         if (data.vertexCount() == 0)
         {
             throw std::runtime_error("Mesh has no renderable triangles.");

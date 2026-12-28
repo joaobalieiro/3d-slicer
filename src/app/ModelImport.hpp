@@ -22,15 +22,15 @@ namespace slicer::app
     {
         std::unique_ptr<const io::ImportedModel> model;
         std::unique_ptr<scene::ObjectState> object;
-        render::RenderMesh upload;
+        render::IndexedRenderMesh upload;
     };
 
     /**
-     * @brief Expands triangles with the signed size limits of the renderer.
+     * @brief Prepares indexed positions, face indices and flat normals for upload.
      * @throws std::runtime_error if no triangle can be rendered.
-     * @throws std::length_error if the expanded buffer exceeds API limits.
+     * @throws std::length_error if the indexed mesh exceeds storage limits.
      */
-    [[nodiscard]] render::RenderMesh prepareUpload(const geometry::Mesh& mesh);
+    [[nodiscard]] render::IndexedRenderMesh prepareUpload(const geometry::Mesh& mesh);
 
     /**
      * @brief Manages one background import, including unconsumed results.

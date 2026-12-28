@@ -2,22 +2,28 @@
 #include "RenderMesh.hpp"
 
 #include <QDebug>
+#include <QOpenGLContext>
 
 #include <limits>
+#include <algorithm>
+#include <cstdint>
 
 bool Renderer::initialize(
     QOpenGLFunctions_3_3_Core& gl,
-    const slicer::render::RenderMesh& data
+    const slicer::render::IndexedRenderMesh& data
 )
 {
-    if (!initializeShaders())
+    const auto* context = QOpenGLContext::currentContext();
+    if (!context) return false;
+    // Three-component buffer textures are optional on desktop OpenGL 3.3.
+    const bool rgb = context->format().majorVersion() >= 4 ||
+        context->hasExtension(QByteArrayLiteral("GL_ARB_texture_buffer_object_rgb32"));
+    if (!initializeShaders(rgb))
     {
         return false;
     }
 
-    m_model.logUpload = true;
-
-    if (!m_model.initializeBuffers(gl, data))
+    if (!m_model.initializeBuffers(gl, data, rgb))
     {
         return false;
     }
@@ -36,7 +42,7 @@ void Renderer::renderMesh(
     std::array<float, 4> cut
 )
 {
-    Buffers* buffers = &m_model;
+    Buffers* buffers = nullptr;
 
     if (!support)
     {
@@ -126,31 +132,18 @@ void Renderer::renderMesh(
         support ? 1 : 0
     );
 
+    if (buffers)
     {
-        QOpenGLVertexArrayObject::Binder vaoBinder(
-            &buffers->m_vao
-        );
-
-        // Only the cut model needs two-sided rendering.
-        const bool restoreCull =
-            !support && (cut[0] || cut[1] || cut[2]) &&
-            gl.glIsEnabled(GL_CULL_FACE) == GL_TRUE;
-
-        if (restoreCull)
-        {
-            gl.glDisable(GL_CULL_FACE);
-        }
-
-        gl.glDrawArrays(
-            GL_TRIANGLES,
-            0,
-            buffers->m_vertexCount
-        );
-
-        if (restoreCull)
-        {
-            gl.glEnable(GL_CULL_FACE);
-        }
+        QOpenGLVertexArrayObject::Binder binder(&buffers->m_vao);
+        gl.glDrawArrays(GL_TRIANGLES, 0, buffers->m_vertexCount);
+    }
+    else
+    {
+        const bool restoreCull = (cut[0] || cut[1] || cut[2]) &&
+                                 gl.glIsEnabled(GL_CULL_FACE) == GL_TRUE;
+        if (restoreCull) gl.glDisable(GL_CULL_FACE);
+        m_model.draw(gl);
+        if (restoreCull) gl.glEnable(GL_CULL_FACE);
     }
 
     m_shaderProgram.release();
@@ -163,7 +156,7 @@ void Renderer::renderMesh(
     }
 }
 
-bool Renderer::initializeShaders()
+bool Renderer::initializeShaders(bool rgb)
 {
     if (!m_shaderProgram.addShaderFromSourceFile(
             QOpenGLShader::Vertex,
@@ -202,7 +195,9 @@ bool Renderer::initializeShaders()
     m_selectedLocation =
         m_shaderProgram.uniformLocation("uSelected");
 
-    if (m_normalLocation < 0 ||
+    const auto sampler = m_shaderProgram.uniformLocation("uFaceNormals");
+    const auto rgbLocation = m_shaderProgram.uniformLocation("uRgbNormals");
+    if (sampler < 0 || rgbLocation < 0 || m_normalLocation < 0 ||
         m_mvpLocation < 0 ||
         m_selectedLocation < 0)
     {
@@ -210,6 +205,11 @@ bool Renderer::initializeShaders()
 
         return false;
     }
+
+    if (!m_shaderProgram.bind()) return false;
+    m_shaderProgram.setUniformValue(sampler, 0);
+    m_shaderProgram.setUniformValue(rgbLocation, rgb ? 1 : 0);
+    m_shaderProgram.release();
 
     qInfo() << "Shader program linked successfully.";
 
@@ -343,25 +343,142 @@ bool Renderer::Buffers::initializeBuffers(
     m_vertexCount =
         static_cast<GLsizei>(data.vertexCount());
 
-    // Avoid logging every temporary support upload.
-    if (!logUpload)
+    return true;
+}
+
+namespace
+{
+    // A buffer texture binding belongs to a texture unit. Restore both states
+    // so the Qt UI, platform and grid can continue to use their own textures.
+    class TextureScope final
     {
-        return true;
+    public:
+        explicit TextureScope(QOpenGLFunctions_3_3_Core& gl) : g(gl)
+        {
+            g.glGetIntegerv(GL_ACTIVE_TEXTURE, &unit);
+            g.glActiveTexture(GL_TEXTURE0);
+            g.glGetIntegerv(GL_TEXTURE_BINDING_BUFFER, &binding);
+        }
+        ~TextureScope()
+        {
+            g.glBindTexture(GL_TEXTURE_BUFFER, static_cast<GLuint>(binding));
+            g.glActiveTexture(static_cast<GLenum>(unit));
+        }
+    private:
+        QOpenGLFunctions_3_3_Core& g;
+        GLint unit = GL_TEXTURE0;
+        GLint binding = 0;
+    };
+
+    // Use the native pointer-sized byte count. QOpenGLBuffer::allocate
+    // accepts only an int, which can reject otherwise valid large meshes.
+    template<class T>
+    bool uploadArray(QOpenGLFunctions_3_3_Core& gl, QOpenGLBuffer& buffer,
+                     GLenum target, const T* src, std::size_t count)
+    {
+        const auto maximum = static_cast<std::size_t>(
+            (std::numeric_limits<GLsizeiptr>::max)());
+        if (count == 0 || count > maximum / sizeof(T) ||
+            !buffer.create() || !buffer.bind()) return false;
+        const auto bytes = static_cast<GLsizeiptr>(count * sizeof(T));
+        gl.glBufferData(target, bytes, src, GL_STATIC_DRAW);
+        GLint64 actual = 0;
+        gl.glGetBufferParameteri64v(target, GL_BUFFER_SIZE, &actual);
+        if (target == GL_ARRAY_BUFFER) buffer.release();
+        // Keep the element binding in the VAO.
+        return gl.glGetError() == GL_NO_ERROR && actual == bytes;
+    }
+}
+
+bool Renderer::ModelBuffers::initializeBuffers(
+    QOpenGLFunctions_3_3_Core& gl, const slicer::render::IndexedRenderMesh& data, bool rgb)
+{
+    using namespace slicer::render;
+    if (data.positions.empty() || data.triangles.empty() ||
+        data.triangles.size() != data.normals.size()) return false;
+
+    // Never submit an out-of-bounds vertex fetch, even for a malformed upload.
+    for (const auto& t : data.triangles)
+    {
+        if (t[0] >= data.positions.size() || t[1] >= data.positions.size() ||
+            t[2] >= data.positions.size())
+        {
+            qCritical() << "Invalid model position index.";
+            return false;
+        }
     }
 
-    qInfo() << "VAO configured successfully.";
+    GLint texels = 0;
+    gl.glGetIntegerv(GL_MAX_TEXTURE_BUFFER_SIZE, &texels);
+    if (texels <= 0 || !vao.create()) return false;
+    const auto faceLimit = static_cast<std::size_t>(texels) / (rgb ? 1u : 3u);
+    if (faceLimit == 0) return false;
+    TextureScope textureScope(gl);
+    QOpenGLVertexArrayObject::Binder binder(&vao);
+    if (!uploadArray(gl, positions, GL_ARRAY_BUFFER,
+                     data.positions.data(), data.positions.size()) ||
+        !uploadArray(gl, indices, GL_ELEMENT_ARRAY_BUFFER,
+                     data.triangles.data(), data.triangles.size()))
+    {
+        qCritical() << "Failed to allocate indexed model buffers.";
+        return false;
+    }
 
-    qInfo() << "VBO allocated:"
-            << actualVertexBytes << "bytes";
+    if (!positions.bind()) return false;
+    gl.glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE,
+        static_cast<GLsizei>(sizeof(IndexedRenderMesh::Triple)), nullptr);
+    gl.glEnableVertexAttribArray(0);
+    positions.release();
 
-    qInfo() << "Render vertex count:"
-            << m_vertexCount;
-
-    qInfo() << "Rendered triangle count:"
-            << m_vertexCount / 3;
-
-    qInfo() << "Skipped face count:"
-            << data.skippedFaceCount;
-
+    // Use one RGB texel or three R texels per normal with identical storage.
+    // Split only between faces, keeping indices and normals in sync.
+    for (std::size_t first = 0; first < data.triangles.size();)
+    {
+        const auto count = drawBatchSize(data.triangles.size() - first,
+            faceLimit,
+            static_cast<std::size_t>((std::numeric_limits<GLsizei>::max)()));
+        auto batch = std::make_unique<NormalBatch>();
+        if (!uploadArray(gl, batch->normals, GL_ARRAY_BUFFER,
+                         data.normals.data() + first, count) || !batch->lookup.create())
+        {
+            qCritical() << "Failed to allocate face normals.";
+            return false;
+        }
+        gl.glBindTexture(GL_TEXTURE_BUFFER, batch->lookup.textureId());
+        gl.glTexBuffer(GL_TEXTURE_BUFFER, rgb ? GL_RGB32F : GL_R32F,
+                       batch->normals.bufferId());
+        const auto error = gl.glGetError();
+        if (error != GL_NO_ERROR)
+        {
+            qCritical() << "Failed to bind indexed face normals:" << error;
+            return false;
+        }
+        batch->indexCount = static_cast<GLsizei>(3 * count);
+        batch->indexOffset = first * sizeof(IndexedRenderMesh::Face);
+        batches.push_back(std::move(batch));
+        first += count;
+    }
+    qInfo() << "Indexed display positions:" << data.positions.size();
+    qInfo() << "Model GPU payload:" << data.byteCount() << "bytes";
+    qInfo() << "Face normal format:" << (rgb ? "RGB32F" : "3 x R32F");
+    qInfo() << "Draw batches:" << batches.size();
+    qInfo() << "Render vertex count:" << data.vertexCount();
+    qInfo() << "Rendered triangle count:" << data.triangles.size();
+    qInfo() << "Skipped face count:" << data.skippedFaceCount;
     return true;
+}
+
+void Renderer::ModelBuffers::draw(QOpenGLFunctions_3_3_Core& gl)
+{
+    TextureScope scope(gl);
+    QOpenGLVertexArrayObject::Binder binder(&vao);
+    const bool restart = gl.glIsEnabled(GL_PRIMITIVE_RESTART) == GL_TRUE;
+    if (restart) gl.glDisable(GL_PRIMITIVE_RESTART);
+    for (const auto& batch : batches)
+    {
+        gl.glBindTexture(GL_TEXTURE_BUFFER, batch->lookup.textureId());
+        gl.glDrawElements(GL_TRIANGLES, batch->indexCount, GL_UNSIGNED_INT,
+            reinterpret_cast<const void*>(batch->indexOffset));
+    }
+    if (restart) gl.glEnable(GL_PRIMITIVE_RESTART);
 }
