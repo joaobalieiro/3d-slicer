@@ -1,6 +1,7 @@
 #include "ImportTestSupport.hpp"
 #include "geometry/MeshPrimitives.hpp"
 #include "slicing/Regions.hpp"
+#include "slicing/SliceLayer.hpp"
 
 #include <algorithm>
 #include <utility>
@@ -215,7 +216,22 @@ namespace
             sum += *r.area * layer.thickness();
         }
 
-        return matchesScalar(sum, volume);
+        const auto result = measureStack(data);
+
+        const auto* m = std::get_if<StackMetrics>(
+            &result
+        );
+
+        return matchesScalar(sum, volume) &&
+               m &&
+               m->layers.size() == count &&
+               matchesScalar(m->partsMm3, volume) &&
+               matchesScalar(m->totalMm3, volume) &&
+               matchesScalar(
+                   m->totalMl(),
+                   volume / 1000.0
+               ) &&
+               m->addedMm3 == 0;
     }
 }
 

@@ -1,6 +1,7 @@
 #include "SliceLayer.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <stdexcept>
 #include <utility>
 
@@ -208,5 +209,133 @@ namespace slicer::slicing
         findContacts(g);
 
         return layer;
+    }
+
+    namespace
+    {
+        // Neumaier summation for nonnegative
+        // midpoint contributions.
+        struct Integral
+        {
+            double sum = 0;
+            double correction = 0;
+
+            double value() const noexcept
+            {
+                return sum + correction;
+            }
+
+            bool add(double area, double dz) noexcept
+            {
+                if (area == 0)
+                    return true;
+
+                const double term = area * dz;
+
+                const double next = sum + term;
+
+                if (!(term > 0) ||
+                    !std::isnormal(term) ||
+                    !std::isfinite(next))
+                {
+                    return false;
+                }
+
+                correction += sum >= term
+                    ? (sum - next) + term
+                    : (term - next) + sum;
+
+                sum = next;
+
+                return std::isfinite(value());
+            }
+        };
+    }
+
+    StackResult measureStack(
+        std::shared_ptr<const SliceScene> scene
+    )
+    {
+        using Reason = StackFailure::Reason;
+
+        if (!scene || scene->state() == SliceState::Invalid)
+            return StackFailure{Reason::InvalidScene};
+
+        if (scene->state() == SliceState::InspectionOnly)
+            return StackFailure{Reason::InspectionOnly};
+
+        StackMetrics out{
+            scene->revision,
+            scene->plan
+        };
+
+        out.layers.reserve(out.plan.size());
+
+        Integral parts;
+        Integral supports;
+        Integral overlap;
+        Integral added;
+        Integral total;
+        Integral height;
+
+        for (std::size_t i = 0; i < out.plan.size(); ++i)
+        {
+            const auto layer = sliceLayer(scene, i);
+
+            if (!layer.geometry)
+                return StackFailure{Reason::InvalidSection, i};
+
+            const auto a = layer.areas();
+
+            if (!a)
+                return StackFailure{Reason::UnresolvedArea, i};
+
+            // Measure S minus P directly to avoid
+            // subtracting close volumes.
+            double extra = a->supports;
+
+            if (a->overlap > 0)
+            {
+                const auto area = selectBoolean(
+                    layer.geometry->overlay,
+                    BooleanOp::DifferenceBA
+                ).area;
+
+                if (!area)
+                    return StackFailure{Reason::UnresolvedArea, i};
+
+                extra = *area;
+            }
+
+            const double dz = layer.interval.thickness();
+
+            if (!parts.add(a->parts, dz) ||
+                !supports.add(a->supports, dz) ||
+                !overlap.add(a->overlap, dz) ||
+                !added.add(extra, dz) ||
+                !total.add(a->total, dz) ||
+                (a->total > 0 && !height.add(1.0, dz)))
+            {
+                return StackFailure{Reason::NumericRange, i};
+            }
+
+            // The overlay and all original contours
+            // expire at this iteration.
+            out.layers.push_back(*a);
+        }
+
+        out.sampledHeightMm = height.value();
+
+        out.partsMm3 = parts.value();
+
+        out.supportsMm3 = supports.value();
+
+        out.overlapMm3 = overlap.value();
+
+        out.addedMm3 = added.value();
+
+        out.totalMm3 = total.value();
+
+        return out;
     }
 }

@@ -2,6 +2,9 @@
 
 #include "BooleanRegions.hpp"
 
+#include <cstdint>
+#include <variant>
+
 namespace slicer::slicing
 {
     /// Areas in mm^2. Each group is already a union.
@@ -69,5 +72,77 @@ namespace slicer::slicing
     [[nodiscard]] SliceLayer sliceLayer(
         std::shared_ptr<const SliceScene> scene,
         std::size_t index
+    );
+
+    /// Midpoint estimates. The plan includes empty intervals from the bed.
+    struct StackMetrics
+    {
+        std::uint64_t revision;
+
+        LayerPlan plan;
+
+        /// Indexed as plan.at(i), in mm^2.
+        std::vector<LayerAreas> layers{};
+
+        /// Sum of nonempty interval thicknesses.
+        double sampledHeightMm = 0;
+
+        double partsMm3 = 0;
+
+        /// Union of supports, including overlap.
+        double supportsMm3 = 0;
+
+        double overlapMm3 = 0;
+
+        /// Support material outside the parts.
+        double addedMm3 = 0;
+
+        /// Union of parts and supports.
+        double totalMm3 = 0;
+
+        [[nodiscard]] double totalMl() const noexcept
+        {
+            return totalMm3 / 1000.0;
+        }
+
+        [[nodiscard]] double addedMl() const noexcept
+        {
+            return addedMm3 / 1000.0;
+        }
+    };
+
+    struct StackFailure
+    {
+        enum class Reason
+        {
+            InvalidScene,
+            InspectionOnly,
+            InvalidSection,
+            UnresolvedArea,
+            NumericRange
+        };
+
+        Reason reason;
+
+        /// Zero-based for local failures.
+        std::optional<std::size_t> layer{};
+    };
+
+    using StackResult = std::variant<
+        StackMetrics,
+        StackFailure
+    >;
+
+    /**
+     * @brief Integrate an immutable scene from Z = 0 to plan.top() in mm.
+     * @return Complete metrics or the first failure, never partial volumes.
+     * @throws std::logic_error for inconsistent Boolean topology.
+     *
+     * Storage errors propagate. Each of N layers is sliced once.
+     * Overlap may require one extra linear boundary walk per layer.
+     * Storage is O(N) area records plus one layer of working geometry.
+     */
+    [[nodiscard]] StackResult measureStack(
+        std::shared_ptr<const SliceScene> scene
     );
 }

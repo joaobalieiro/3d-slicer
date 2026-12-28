@@ -504,10 +504,218 @@ int main()
             BooleanOp::Intersection
         );
 
+        const auto metrics = std::get<StackMetrics>(
+            measureStack(full)
+        );
+
+        // Octagonal sections: A = 2 sqrt(2) r^2,
+        // sampled every millimeter.
+        const double added = 2 * std::sqrt(2.0) * (
+            4 +
+            1.75 * 1.75 +
+            1.25 * 1.25 +
+            8 +
+            0.875 * 0.875 +
+            0.625 * 0.625 +
+            0.25
+        );
+
         return volume == 9280 &&
+               metrics.partsMm3 == volume &&
+               metrics.overlapMm3 == 0 &&
+               matchesScalar(metrics.supportsMm3, added) &&
+               matchesScalar(metrics.addedMm3, added) &&
+               matchesScalar(
+                   metrics.totalMl(),
+                   (volume + added) / 1000
+               ) &&
                matchesScalar(
                    shared.area.value(),
                    std::sqrt(0.5)
+               );
+    });
+
+    run.run("A partial last layer contributes its actual thickness", []
+    {
+        const auto s = sample({
+            box({1}, 0, 0, 0, 2.2)
+        });
+
+        const auto m = std::get<StackMetrics>(
+            measureStack(s)
+        );
+
+        return m.revision == 17 &&
+               m.layers.size() == 3 &&
+               m.plan.size() == 3 &&
+               m.layers.at(2).total == 100 &&
+               matchesScalar(m.plan.at(2).thickness(), 0.2) &&
+               matchesScalar(m.totalMm3, 220) &&
+               matchesScalar(m.totalMl(), 0.22);
+    });
+
+    run.run("Empty layers count towards bed height only", []
+    {
+        const auto s = sample({
+            box({1}, 0, 0, 3)
+        });
+
+        const auto m = std::get<StackMetrics>(
+            measureStack(s)
+        );
+
+        return m.plan.top() == 13 &&
+               m.layers.size() == 13 &&
+               m.layers.at(2).total == 0 &&
+               m.layers.at(3).total == 100 &&
+               m.sampledHeightMm == 10 &&
+               m.totalMl() == 1;
+    });
+
+    run.run("Net support volume excludes shared material", []
+    {
+        const auto s = sample({
+            box({1}),
+            box({1, 7}, 5),
+            box({2}, 5),
+            box({2, 7}, 10)
+        });
+
+        const auto m = std::get<StackMetrics>(
+            measureStack(s)
+        );
+
+        return m.partsMm3 == 1500 &&
+               m.supportsMm3 == 1500 &&
+               m.overlapMm3 == 1000 &&
+               m.totalMm3 == 2000 &&
+               m.addedMm3 == m.totalMm3 - m.partsMm3 &&
+               m.addedMl() == 0.5;
+    });
+
+    run.run("Coincident material adds no resin", []
+    {
+        const auto s = sample({
+            box({1}),
+            box({1, 2})
+        });
+
+        const auto m = std::get<StackMetrics>(
+            measureStack(s)
+        );
+
+        return m.supportsMm3 == 1000 &&
+               m.overlapMm3 == 1000 &&
+               m.addedMm3 == 0 &&
+               m.totalMm3 == 1000;
+    });
+
+    run.run("A late section failure discards partial volumes", []
+    {
+        const auto s = sample({
+            box({1}),
+            box({1, 2}, 20, 0, 3, 5, true)
+        });
+
+        const auto f = std::get<StackFailure>(
+            measureStack(s)
+        );
+
+        return f.reason == StackFailure::Reason::InvalidSection &&
+               f.layer == 3;
+    });
+
+    run.run("Missing and inspection-only scenes have no estimates", []
+    {
+        const auto s = sample({box({1})});
+
+        s->diagnostics.push_back({
+            SliceIssue::OpenBoundary,
+            SliceOrigin{1}
+        });
+
+        const auto a = std::get<StackFailure>(
+            measureStack(nullptr)
+        );
+
+        const auto b = std::get<StackFailure>(
+            measureStack(s)
+        );
+
+        return a.reason == StackFailure::Reason::InvalidScene &&
+               !a.layer &&
+               b.reason == StackFailure::Reason::InspectionOnly &&
+               !b.layer;
+    });
+
+    run.run("Volume overflow identifies the offending layer", []
+    {
+        const auto s = sample({
+            box({1}, 0, 0, 0, 1e307)
+        });
+
+        s->plan = LayerPlan(1e307, 1e307);
+
+        const auto f = std::get<StackFailure>(
+            measureStack(s)
+        );
+
+        return f.reason == StackFailure::Reason::NumericRange &&
+               f.layer == 0;
+    });
+
+    run.run("Halving the step quarters the pyramid volume error", [&]
+    {
+        geometry::Mesh mesh;
+
+        mesh.addVertex({-5, -5, 0});
+        mesh.addVertex({ 5, -5, 0});
+        mesh.addVertex({ 5,  5, 0});
+        mesh.addVertex({-5,  5, 0});
+        mesh.addVertex({ 0,  0, 10});
+
+        mesh.addFace(0, 2, 1);
+        mesh.addFace(0, 3, 2);
+
+        for (std::size_t i = 0; i < 4; ++i)
+            mesh.addFace(i, (i + 1) % 4, 4);
+
+        ObjectState part(
+            mesh,
+            geometry::boundingBox(mesh).value()
+        );
+
+        SupportCollection supports;
+
+        const SlicePart input[] = {
+            {1, part, supports}
+        };
+
+        const auto volume = [&](double step)
+        {
+            const auto s = captureSliceScene(
+                input,
+                state,
+                step,
+                21
+            );
+
+            return std::get<StackMetrics>(
+                measureStack(s)
+            ).totalMm3;
+        };
+
+        const double exact = 1000.0 / 3.0;
+
+        const double coarse = volume(1.0);
+
+        const double fine = volume(0.5);
+
+        return matchesScalar(coarse, 332.5) &&
+               matchesScalar(fine, 333.125) &&
+               matchesScalar(
+                   exact - coarse,
+                   4 * (exact - fine)
                );
     });
 
