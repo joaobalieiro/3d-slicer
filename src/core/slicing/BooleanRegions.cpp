@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <map>
 #include <stdexcept>
 #include <tuple>
 #include <utility>
@@ -269,7 +270,8 @@ namespace slicer::slicing
     static BooleanOverlay assembleOverlay(
         PlaneRegions a,
         PlaneRegions b,
-        bool project
+        bool project,
+        bool trackMaterial = true
     )
     {
         BooleanOverlay out;
@@ -313,7 +315,7 @@ namespace slicer::slicing
         out.graph = buildArrangement(lines);
 
         std::array<std::vector<Domain>, 2> domains;
-        if (project)
+        if (project && trackMaterial)
         {
             domains[0] = domainsOf(a);
             domains[1] = domainsOf(b);
@@ -334,10 +336,11 @@ namespace slicer::slicing
 
     BooleanOverlay projectRegionsXY(
         PlaneRegions a,
-        PlaneRegions b
+        PlaneRegions b,
+        bool trackMaterial
     )
     {
-        return assembleOverlay(a, b, true);
+        return assembleOverlay(a, b, true, trackMaterial);
     }
 
     static BooleanResult boundaries(
@@ -652,7 +655,124 @@ namespace slicer::slicing
             auto& p = out.pockets[i];
             p.area = *area;
             p.boundaries.insert(p.boundaries.begin(), std::move(loops[outer[i]]));
+
+            // A turn between two input sources survives further subdivision.
+            const auto source = [&](Id h)
+            {
+                return g.uses[g.edges[h / 2].firstUse].source;
+            };
+            for (Id h : p.boundaries.front().path)
+            {
+                p.corner = {source(h), source(g.next[h])};
+                if (p.corner[0] != p.corner[1])
+                    break;
+            }
+            if (p.corner[0] == p.corner[1])
+                return {};
         }
         return out;
+    }
+
+    std::optional<std::vector<Id>> projectedVoids(
+        const BooleanOverlay& map, const VoidSection& plane, bool lower
+    )
+    {
+        const auto& g = map.graph;
+        const Id n = map.left.size(), none = plane.pockets.size();
+        if (!none)
+            return std::vector<Id>(n, 0);
+
+        const unsigned mask = lower ? 2u : 1u;
+        const Id offset = lower ? map.firstB : 0;
+        // A pair of consecutive directed sources identifies one turn.
+        std::map<std::array<Id, 2>, Id> corners;
+        for (Id i = 0; i < none; ++i)
+            if (!corners.emplace(plane.pockets[i].corner, i).second)
+                return {};
+
+        const auto source = [&](Id h)
+        {
+            const auto& e = g.edges[h / 2];
+            for (Id k = 0; k < e.useCount; ++k)
+            {
+                const Id s = g.uses[e.firstUse + k].source;
+                if ((s >= map.firstB) == lower)
+                    return s - offset;
+            }
+            throw std::logic_error("Missing projected source.");
+        };
+
+        // Cross seams introduced by the other plane, never a material wall.
+        std::vector<Id> face(n, n), owner(n, none), roots, queue;
+        std::vector<Id> outer;
+        const auto next = [&](Id h)
+        {
+            Id b = g.next[h];
+            while (!(map.left[b ^ 1] & mask))
+                b = g.next[b ^ 1];
+            return b;
+        };
+        std::vector<BooleanLoop> loops(none);
+        for (Id start = 0; start < n; ++start)
+        {
+            if (face[start] != n || (map.left[start] & mask))
+                continue;
+            queue.clear();
+            const auto visit = [&](Id h)
+            {
+                if (face[h] == n)
+                {
+                    face[h] = start;
+                    queue.push_back(h);
+                }
+            };
+            visit(start);
+            Id root = start, id = none;
+            for (Id j = 0; j < queue.size(); ++j)
+            {
+                const Id h = queue[j];
+                const Id v = g.origin(h), r = g.origin(root);
+                if (map.original[v] &&
+                    (!map.original[r] || g.vertices[v].x < g.vertices[r].x))
+                    root = h;
+                visit(g.next[h]);
+                if (!(map.left[h ^ 1] & mask))
+                {
+                    visit(h ^ 1);
+                    continue;
+                }
+
+                const auto it = corners.find({source(h), source(next(h))});
+                if (it != corners.end())
+                {
+                    if (id != none || !loops[it->second].path.empty())
+                        return {};
+                    id = it->second;
+                    loops[id].path.push_back(h);
+                }
+            }
+
+            for (Id h : queue)
+                face[h] = root;
+            owner[root] = id;
+            roots.push_back(root);
+        }
+
+        for (Id i = 0; i < none; ++i)
+        {
+            auto& path = loops[i].path;
+            if (path.empty())
+                return {};
+            for (Id h = next(path.front()); h != path.front(); h = next(h))
+                path.push_back(h);
+            outer.push_back(i);
+        }
+
+        // A detached contour of the other plane can lie wholly inside a pocket.
+        if (!attachIslands(map, loops, outer, roots, owner))
+            return {};
+        for (Id h = 0; h < n; ++h)
+            face[h] = map.left[h] == 0 ? owner.at(face[h]) : none;
+        return face;
     }
 }

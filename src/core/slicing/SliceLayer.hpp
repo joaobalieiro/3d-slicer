@@ -158,7 +158,30 @@ namespace slicer::slicing
         const SliceLayer& upper
     );
 
-    enum class StackMode { MetricsOnly, WithSupport };
+    enum class StackMode { MetricsOnly, WithSupport, WithVoids, WithDiagnostics };
+
+    /// Connected free space across the sampled layers.
+    struct VoidAnalysis
+    {
+        struct Region
+        {
+            std::size_t firstLayer, lastLayer; ///< Inclusive, zero-based.
+            double volumeMm3 = 0; ///< Only bounded sections contribute.
+            bool bed = false;  ///< Open to the plane at Z = 0.
+            bool side = false; ///< Reaches unbounded XY space in another layer.
+            bool top = false;  ///< Reaches the final sample.
+
+            [[nodiscard]] bool closed() const noexcept
+            {
+                return !bed && !side && !top;
+            }
+        };
+
+        /// For pocket i in layer k, use component[offsets[k] + i].
+        std::vector<std::size_t> offsets{0};
+        std::vector<std::size_t> component;
+        std::vector<Region> regions;
+    };
 
     /// Sampled geometric paths to the bed in the stored XY sections.
     /// A shared face establishes connectivity, regardless of strength.
@@ -203,6 +226,9 @@ namespace slicer::slicing
         /// WithSupport produces either a complete graph or a failure index.
         std::optional<SupportGraph> support{};
         std::optional<std::size_t> unresolvedSupport{};
+
+        std::optional<VoidAnalysis> voids{};
+        std::optional<std::size_t> unresolvedVoids{};
 
         /// Sum of nonempty interval thicknesses.
         double sampledHeightMm = 0;
@@ -263,7 +289,12 @@ namespace slicer::slicing
      * WithSupport also sections Z = 0 and projects consecutive samples.
      * It retains the preceding sections and O(N + V + E) graph data for
      * V regions and E links. Uncertain support leaves volumes available.
-     * Linear work per overlay after projection. Storage errors propagate.
+     * WithVoids links bounded pockets through shared open faces.
+     * WithDiagnostics shares the projection with support tracking.
+     * For P pockets, retain O(N + P) void data plus working geometry.
+     * A bed opening is reported separately from side and top exits.
+     * Uncertain void geometry leaves valid material metrics available.
+     * Storage errors propagate.
      */
     [[nodiscard]] StackResult measureStack(
         std::shared_ptr<const SliceScene> scene,

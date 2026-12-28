@@ -372,35 +372,143 @@ namespace slicer::slicing
 
     namespace
     {
-        struct SupportTracker
+        struct VoidTracker
         {
-            std::vector<RegionSet> parts, supports;
-
-            bool append(SupportGraph& g, SliceLayer& layer)
+            using Id = std::size_t;
+            struct Cell
             {
-                using State = SupportGraph::State;
-                const auto k = layer.interval.index;
+                Id parent;
+                double area;
+                Id size = 1;
+                bool bed = false, side = false;
+            };
+            std::vector<Cell> cells;
+            VoidSection previous;
 
-                // A model may start above Z = 0 yet intersect the first sample.
-                if (k == 0)
+            Id find(Id i)
+            {
+                while (cells[i].parent != i)
                 {
-                    for (const auto& solid : layer.scene->solids)
+                    cells[i].parent = cells[cells[i].parent].parent;
+                    i = cells[i].parent;
+                }
+                return i;
+            }
+
+            void join(Id a, Id b)
+            {
+                a = find(a);
+                b = find(b);
+                if (a == b)
+                    return;
+                if (cells[a].size < cells[b].size)
+                    std::swap(a, b);
+                cells[b].parent = a;
+                cells[a].size += cells[b].size;
+            }
+
+            bool append(VoidAnalysis& out, const BooleanOverlay& map,
+                        VoidSection current)
+            {
+                const Id k = out.offsets.size() - 1;
+                const Id base = cells.size();
+                for (const auto& p : current.pockets)
+                    cells.push_back({cells.size(), p.area});
+
+                if (!previous.pockets.empty() || !current.pockets.empty())
+                {
+                    const auto a = projectedVoids(map, current, false);
+                    const auto b = projectedVoids(map, previous, true);
+                    if (!a || !b)
+                        return false;
+
+                    for (Id h = 0; h < map.left.size(); ++h)
                     {
-                        if (solid.bounds.minimum.z > 0 || solid.bounds.maximum.z <= 0)
+                        // Only a common open face connects adjacent voids.
+                        if (map.left[h] != 0)
                             continue;
+                        const Id i = (*a)[h], j = (*b)[h];
+                        const bool upper = i < current.pockets.size();
+                        const bool lower = j < previous.pockets.size();
 
-                        auto region = classifyRegions(sectionMesh(solid, 0));
-                        if (!region.area)
-                            return false;
-
-                        auto& group = solid.origin.support ? supports : parts;
-                        group.push_back(std::move(region));
+                        if (k == 0)
+                        {
+                            if (upper)
+                                cells[base + i].bed = true;
+                        }
+                        else if (upper && lower)
+                            join(base + i, out.offsets[k - 1] + j);
+                        else if (upper)
+                            cells[base + i].side = true;
+                        else if (lower)
+                            cells[out.offsets[k - 1] + j].side = true;
                     }
                 }
+                out.offsets.push_back(cells.size());
+                // Only corner IDs are needed for the next projection.
+                for (auto& p : current.pockets)
+                    p.boundaries.clear();
+                previous.pockets = std::move(current.pockets);
+                return true;
+            }
 
-                const auto map = projectRegionsXY(
-                    {layer.parts, layer.supports}, {parts, supports}
-                );
+            // A later opening can also vent earlier layers.
+            std::optional<Id> finish(VoidAnalysis& out, const LayerPlan& plan)
+            {
+                std::vector<Id> ids(cells.size(), cells.size());
+                std::vector<Integral> volumes;
+                for (Id k = 0; k < plan.size(); ++k)
+                {
+                    const double dz = plan.at(k).thickness();
+                    for (Id i = out.offsets[k]; i < out.offsets[k + 1]; ++i)
+                    {
+                        auto& id = ids[find(i)];
+                        if (id == cells.size())
+                        {
+                            id = out.regions.size();
+                            out.regions.push_back({k, k});
+                            volumes.emplace_back();
+                        }
+                        out.component.push_back(id);
+                        auto& r = out.regions[id];
+                        r.lastLayer = k;
+                        r.bed |= cells[i].bed;
+                        r.side |= cells[i].side;
+                        r.top |= k + 1 == plan.size();
+                        if (!volumes[id].add(cells[i].area, dz))
+                            return k;
+                        r.volumeMm3 = volumes[id].value();
+                    }
+                }
+                return {};
+            }
+        };
+
+        struct StackTracker
+        {
+            std::vector<RegionSet> parts, supports;
+            VoidTracker voids;
+
+            bool bed(const SliceScene& scene)
+            {
+                for (const auto& solid : scene.solids)
+                {
+                    if (solid.bounds.minimum.z > 0 || solid.bounds.maximum.z <= 0)
+                        continue;
+
+                    auto region = classifyRegions(sectionMesh(solid, 0));
+                    if (!region.area)
+                        return false;
+                    auto& group = solid.origin.support ? supports : parts;
+                    group.push_back(std::move(region));
+                }
+                return true;
+            }
+
+            static void trackSupport(SupportGraph& g, const BooleanOverlay& map,
+                                     std::size_t k)
+            {
+                using State = SupportGraph::State;
 
                 // Bucket half-edges by upper region in linear time.
                 using Id = std::size_t;
@@ -461,10 +569,57 @@ namespace slicer::slicing
                 }
 
                 g.offsets.push_back(g.nodes.size());
-                // Retain only the raw sections for the next projection.
+            }
+
+            void append(StackMetrics& out, SliceLayer& layer)
+            {
+                const auto k = layer.interval.index;
+                const auto failVoids = [&]
+                {
+                    out.voids.reset();
+                    out.unresolvedVoids = k;
+                    voids = {};
+                };
+
+                std::optional<VoidSection> current;
+                if (out.voids)
+                {
+                    current = classifyVoids(layer.geometry->overlay);
+                    if (!current)
+                        failVoids();
+                }
+
+                const bool link = current && (!current->pockets.empty() ||
+                                              !voids.previous.pockets.empty());
+                if (out.support || link)
+                {
+                    if (k == 0 && !bed(*layer.scene))
+                    {
+                        if (out.support)
+                        {
+                            out.support.reset();
+                            out.unresolvedSupport = k;
+                        }
+                        if (link)
+                            failVoids();
+                    }
+                    else
+                    {
+                        const auto map = projectRegionsXY(
+                            {layer.parts, layer.supports}, {parts, supports},
+                            out.support.has_value()
+                        );
+                        if (out.support)
+                            trackSupport(*out.support, map, k);
+                        if (link && !voids.append(*out.voids, map, std::move(*current)))
+                            failVoids();
+                    }
+                }
+                if (out.voids && !link)
+                    out.voids->offsets.push_back(voids.cells.size());
+
                 parts = std::move(layer.parts);
                 supports = std::move(layer.supports);
-                return true;
             }
         };
     }
@@ -487,9 +642,11 @@ namespace slicer::slicing
         };
 
         out.layers.reserve(out.plan.size());
-        SupportTracker tracker;
-        if (mode == StackMode::WithSupport)
+        StackTracker tracker;
+        if (mode == StackMode::WithSupport || mode == StackMode::WithDiagnostics)
             out.support.emplace();
+        if (mode == StackMode::WithVoids || mode == StackMode::WithDiagnostics)
+            out.voids.emplace();
 
         Integral parts;
         Integral supports;
@@ -541,12 +698,15 @@ namespace slicer::slicing
 
             out.layers.push_back(*a);
 
-            if (out.support && !tracker.append(*out.support, layer))
-            {
-                out.support.reset();
-                out.unresolvedSupport = i;
-                tracker = {};
-            }
+            if (out.support || out.voids)
+                tracker.append(out, layer);
+        }
+
+        if (out.voids)
+        {
+            out.unresolvedVoids = tracker.voids.finish(*out.voids, out.plan);
+            if (out.unresolvedVoids)
+                out.voids.reset();
         }
 
         out.sampledHeightMm = height.value();

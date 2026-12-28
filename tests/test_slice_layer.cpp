@@ -3,6 +3,8 @@
 #include "slicing/SliceLayer.hpp"
 
 #include <cmath>
+#include <initializer_list>
+#include <string_view>
 #include <utility>
 
 namespace
@@ -1197,8 +1199,13 @@ int main()
 
         using State = SupportGraph::State;
         const auto m = std::get<StackMetrics>(
-            measureStack(s, StackMode::WithSupport)
+            measureStack(s, StackMode::WithDiagnostics)
         );
+        const auto& cavities = m.voids.value().regions;
+        if (cavities.size() != 1 || !cavities[0].closed() ||
+            cavities[0].firstLayer != 2 || cavities[0].lastLayer != 7 ||
+            cavities[0].volumeMm3 != 208)
+            return false;
         const auto& g = m.support.value();
         std::size_t island = g.nodes.size();
         std::size_t floating = g.nodes.size();
@@ -1349,10 +1356,118 @@ int main()
             box({1}), {{2}, wall, geometry::boundingBox(*wall).value()}
         });
         const auto m = std::get<StackMetrics>(
-            measureStack(s, StackMode::WithSupport)
+            measureStack(s, StackMode::WithDiagnostics)
         );
 
-        return !m.support && m.unresolvedSupport == 0 && m.totalMm3 == 1000;
+        return m.voids && m.voids->regions.empty() && !m.unresolvedVoids &&
+               !m.support && m.unresolvedSupport == 0 && m.totalMm3 == 1000;
+    });
+
+    // Each row is a layer, from bottom to top. Cells are 10 x 10 x 1 mm.
+    // Solid rails at y = +/-10 leave the row ends open to the exterior.
+    const auto chambers = [](std::initializer_list<std::string_view> rows)
+    {
+        std::vector<SliceSolid> solids;
+        double z = 0;
+        PartId id = 0;
+        for (const auto row : rows)
+        {
+            double x = 5 - 5 * static_cast<double>(row.size());
+            for (char c : row)
+            {
+                for (double y : {-10.0, 10.0})
+                    solids.push_back(box({++id}, x, y, z, 1));
+                if (c == '#')
+                    solids.push_back(box({++id}, x, 0, z, 1));
+                if (c == 'S')
+                    solids.push_back(box({id, 1}, x, 0, z, 1));
+                x += 10;
+            }
+            ++z;
+        }
+        return sample(std::move(solids));
+    };
+
+    const auto analyze = [&](std::initializer_list<std::string_view> rows)
+    {
+        return std::get<StackMetrics>(
+            measureStack(chambers(rows), StackMode::WithVoids)
+        ).voids.value();
+    };
+
+    run.run("An unknown bed opening keeps material volume available", [&]
+    {
+        auto s = chambers({"#.#", "#.#"});
+        auto wall = std::make_shared<geometry::Mesh>();
+        wall->addVertex({0, 0, 0});
+        wall->addVertex({1, 0, 0});
+        wall->addVertex({1, 0, 0.2});
+        wall->addFace(0, 1, 2);
+        s->solids.push_back({{100}, wall, geometry::boundingBox(*wall).value()});
+        const auto m = std::get<StackMetrics>(measureStack(s, StackMode::WithVoids));
+        return !m.voids && m.unresolvedVoids == 0 && m.totalMm3 == 1600;
+    });
+
+    run.run("Through hole reaches both ends", [&]
+    {
+        const auto v = analyze({"#.#", "#.#"});
+        const auto& r = v.regions.at(0);
+        return v.regions.size() == 1 && r.bed && r.top && !r.side &&
+               !r.closed() && r.volumeMm3 == 200;
+    });
+
+    run.run("A bed opening is distinct from a top opening", [&]
+    {
+        const auto a = analyze({"#.#", "###"});
+        const auto b = analyze({"###", "#.#"});
+        const auto& x = a.regions.at(0);
+        const auto& y = b.regions.at(0);
+        return x.bed && !x.top && !x.side &&
+               y.top && !y.bed && !y.side;
+    });
+
+    run.run("A later side exit also vents previous sections", [&]
+    {
+        const auto v = analyze({"###", "#.#", "#.#", "..#", "###"});
+        const auto& r = v.regions.at(0);
+        return v.regions.size() == 1 && r.side && !r.bed && !r.top &&
+               r.firstLayer == 1 && r.lastLayer == 2 && r.volumeMm3 == 200;
+    });
+
+    run.run("An edge alone does not connect two pockets", [&]
+    {
+        const auto v = analyze({"####", "#.##", "##.#", "####"});
+        return v.regions.size() == 2 && v.regions[0].closed() &&
+               v.regions[1].closed() && v.component.at(0) != v.component.at(1);
+    });
+
+    run.run("Merged and split channels count each pocket once", [&]
+    {
+        const auto v = analyze({"#####", "#.#.#", "#...#", "#.#.#", "#####"});
+        return v.offsets == std::vector<std::size_t>{0, 0, 2, 3, 5, 5} &&
+               v.component == std::vector<std::size_t>{0, 0, 0, 0, 0} &&
+               v.regions.size() == 1 && v.regions[0].closed() &&
+               v.regions[0].volumeMm3 == 700;
+    });
+
+    run.run("A support can seal just one channel", [&]
+    {
+        const auto v = analyze({"#####", "#.#.#", "#S#.#"});
+        if (v.regions.size() != 2)
+            return false;
+        const auto& open = v.regions.at(v.component.at(v.offsets.at(2)));
+        return open.top && open.volumeMm3 == 200 &&
+               v.regions[0].closed() != v.regions[1].closed();
+    });
+
+    run.run("Void integration honors the last interval and stays optional", [&]
+    {
+        auto s = chambers({"#.#", "#.#"});
+        s->plan = LayerPlan(2, 1.5);
+        const auto a = std::get<StackMetrics>(measureStack(s));
+        const auto b = std::get<StackMetrics>(measureStack(s, StackMode::WithVoids));
+        return !a.voids && !a.unresolvedVoids && !b.support &&
+               a.totalMm3 == b.totalMm3 && b.voids.value().regions.at(0).volumeMm3 == 200;
     });
 
     return run.finish();

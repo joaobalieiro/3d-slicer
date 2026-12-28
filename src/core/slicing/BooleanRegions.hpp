@@ -3,6 +3,7 @@
 #include "PlanarArrangement.hpp"
 #include "Regions.hpp"
 
+#include <array>
 #include <optional>
 
 namespace slicer::slicing
@@ -50,6 +51,7 @@ namespace slicer::slicing
         {
             double area; ///< Net free area in mm^2.
             std::vector<BooleanLoop> boundaries; ///< Outer loop first.
+            std::array<std::size_t, 2> corner{}; ///< Ordered local source IDs.
         };
 
         std::vector<Pocket> pockets;
@@ -106,10 +108,25 @@ namespace slicer::slicing
      *
      * Same cost and winding requirements as buildBooleanOverlay().
      * Sources list A before B and parts before supports inside each group.
+     * Set trackMaterial to false to skip both material component maps.
      */
     [[nodiscard]] BooleanOverlay projectRegionsXY(
         PlaneRegions a,
-        PlaneRegions b
+        PlaneRegions b,
+        bool trackMaterial = true
+    );
+
+    /**
+     * @brief Identify pockets on shared free faces of a projection.
+     * @pre Use the same sections, in the same order, as in projectRegionsXY().
+     *      The lower plane is B, the upper plane is A.
+     * @return For left[h] == 0, index into pockets or pockets.size() outside.
+     * Missing result means the association could not be resolved.
+     * O(H log(P+2) + U) plus containment queries, O(H+U) space,
+     * for H half-edges, P pockets and U edge uses.
+     */
+    [[nodiscard]] std::optional<std::vector<std::size_t>> projectedVoids(
+        const BooleanOverlay& map, const VoidSection& plane, bool lower
     );
 
     /**
