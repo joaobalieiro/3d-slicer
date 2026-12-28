@@ -1470,5 +1470,43 @@ int main()
                a.totalMm3 == b.totalMm3 && b.voids.value().regions.at(0).volumeMm3 == 200;
     });
 
+    run.run("Every stack mode matches independent cuts of staggered parts and supports", []
+    {
+        const auto s = sample({
+            box({3}, 0, 0, 0, 2),
+            box({4}, 20, 0, 1.25, 2.125),
+            box({3, 7}, 2, 0, 0.25, 2.5)
+        });
+        s->plan = LayerPlan(s->bounds->maximum.z, 0.5);
+        for (auto mode : {StackMode::MetricsOnly, StackMode::WithSupport,
+                          StackMode::WithVoids, StackMode::WithDiagnostics})
+        {
+            const auto m = std::get<StackMetrics>(measureStack(s, mode));
+            if (m.layers.size() != s->plan.size() || m.unresolvedSupport || m.unresolvedVoids)
+                return false;
+            if (m.support.has_value() != (mode == StackMode::WithSupport ||
+                                         mode == StackMode::WithDiagnostics) ||
+                m.voids.has_value() != (mode == StackMode::WithVoids ||
+                                        mode == StackMode::WithDiagnostics)) return false;
+            for (std::size_t i = 0; i < m.layers.size(); ++i)
+            {
+                const auto a = sliceLayer(s, i).areas().value();
+                const auto& b = m.layers[i];
+                if (a.parts != b.parts || a.supports != b.supports ||
+                    a.overlap != b.overlap || a.total != b.total) return false;
+            }
+        }
+        return true;
+    });
+
+    run.run("Midpoint filtering preserves the first failing index after an empty gap", []
+    {
+        const auto s = sample({box({1}, 0, 0, 0, 1), box({2}, 20, 0, 5.5, 2.5, true)});
+        const auto f = std::get<StackFailure>(measureStack(s, StackMode::WithDiagnostics));
+        // At 5.5 the missing triangle touches only a single vertex.
+        return sliceLayer(s, 5).geometry.has_value() && !sliceLayer(s, 6).geometry &&
+               f.reason == StackFailure::Reason::InvalidSection && f.layer == 6;
+    });
+
     return run.finish();
 }

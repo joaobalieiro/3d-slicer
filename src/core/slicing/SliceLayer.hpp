@@ -284,8 +284,9 @@ namespace slicer::slicing
      * @return Complete metrics or the first failure, never partial volumes.
      * @throws std::logic_error for inconsistent Boolean topology.
      *
-     * Each of N samples is sliced once. MetricsOnly stores area
-     * records and one working layer.
+     * Each of N samples is sliced once, using one SectionSweep per
+     * solid. Scheduling storage is linear in the number of source faces.
+     * MetricsOnly also stores area records and one working layer.
      * WithSupport also sections Z = 0 and projects consecutive samples.
      * It retains the preceding sections and O(N + V + E) graph data for
      * V regions and E links. Uncertain support leaves volumes available.

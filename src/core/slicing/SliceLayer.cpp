@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <span>
 #include <stdexcept>
 #include <utility>
 
@@ -120,9 +121,10 @@ namespace slicer::slicing
         }
     }
 
-    SliceLayer sliceLayer(
+    static SliceLayer makeLayer(
         std::shared_ptr<const SliceScene> scene,
-        std::size_t index
+        std::size_t index,
+        std::span<SectionSweep> sweeps
     )
     {
         if (!scene || scene->state() == SliceState::Invalid)
@@ -141,17 +143,14 @@ namespace slicer::slicing
 
         bool complete = true;
 
-        for (const auto& solid : layer.scene->solids)
+        for (std::size_t k = 0; k < layer.scene->solids.size(); ++k)
         {
-            // Match the half-open rule of sectionMesh
-            // without scanning inactive faces.
+            const auto& solid = layer.scene->solids[k];
             const auto& box = solid.bounds;
-
-            auto r = classifyRegions(
-                z < box.minimum.z || z >= box.maximum.z
+            auto r = classifyRegions(!sweeps.empty() ? sweeps[k].next()
+                : z < box.minimum.z || z >= box.maximum.z
                     ? MeshSection{solid.origin, z}
-                    : sectionMesh(solid, z)
-            );
+                    : sectionMesh(solid, z));
 
             complete &= r.area.has_value();
 
@@ -209,6 +208,14 @@ namespace slicer::slicing
         findContacts(g);
 
         return layer;
+    }
+
+    SliceLayer sliceLayer(
+        std::shared_ptr<const SliceScene> scene,
+        std::size_t index
+    )
+    {
+        return makeLayer(std::move(scene), index, {});
     }
 
     LayerTransition::Coverage LayerTransition::coverage() const noexcept
@@ -642,6 +649,11 @@ namespace slicer::slicing
         };
 
         out.layers.reserve(out.plan.size());
+        std::vector<SectionSweep> sweeps;
+        sweeps.reserve(scene->solids.size());
+        for (const auto& solid : scene->solids)
+            sweeps.emplace_back(solid, out.plan);
+
         StackTracker tracker;
         if (mode == StackMode::WithSupport || mode == StackMode::WithDiagnostics)
             out.support.emplace();
@@ -657,7 +669,7 @@ namespace slicer::slicing
 
         for (std::size_t i = 0; i < out.plan.size(); ++i)
         {
-            auto layer = sliceLayer(scene, i);
+            auto layer = makeLayer(scene, i, sweeps);
 
             if (!layer.geometry)
                 return StackFailure{Reason::InvalidSection, i};

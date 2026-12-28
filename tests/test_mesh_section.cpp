@@ -2,7 +2,48 @@
 #include "geometry/MeshPrimitives.hpp"
 #include "slicing/MeshSection.hpp"
 
+#include <algorithm>
+#include <bit>
+#include <cmath>
+#include <cstdint>
 #include <limits>
+
+namespace
+{
+    using namespace slicer::slicing;
+
+    bool sameSection(const MeshSection& a, const MeshSection& b)
+    {
+        const auto sameBits = [](double x, double y)
+        {
+            return std::bit_cast<std::uint64_t>(x) == std::bit_cast<std::uint64_t>(y);
+        };
+        const auto point = [&](const SectionPoint& p, const SectionPoint& q)
+        {
+            return p.key == q.key && sameBits(p.x, q.x) && sameBits(p.y, q.y);
+        };
+
+        if (a.origin != b.origin || !sameBits(a.z, b.z) ||
+            a.segments.size() != b.segments.size() ||
+            a.diagnostics.size() != b.diagnostics.size()) return false;
+
+        for (std::size_t i = 0; i < a.segments.size(); ++i)
+        {
+            const auto& x = a.segments[i];
+            const auto& y = b.segments[i];
+            if (x.face != y.face || !point(x.from, y.from) || !point(x.to, y.to))
+                return false;
+        }
+        for (std::size_t i = 0; i < a.diagnostics.size(); ++i)
+        {
+            const auto& x = a.diagnostics[i];
+            const auto& y = b.diagnostics[i];
+            if (x.issue != y.issue || x.face != y.face || x.otherFace != y.otherFace)
+                return false;
+        }
+        return true;
+    }
+}
 
 int main()
 {
@@ -455,6 +496,136 @@ int main()
                    );
         }
     );
+
+    // Compare the ordered sweep against independent direct cuts, including
+    // endpoint identities, floating-point bits and duplicate diagnostics.
+    const auto verify = [](const geometry::Mesh& m, const LayerPlan& plan)
+    {
+        SliceSolid input{{77, 9}, std::make_shared<const geometry::Mesh>(m),
+                         geometry::boundingBox(m).value()};
+        SectionSweep sweep(input, plan);
+        for (std::size_t i = 0; i < plan.size(); ++i)
+        {
+            const auto z = plan.at(i).plane;
+            const auto direct = sectionMesh(input, z);
+            const auto actual = sweep.next();
+            if (!sameSection(direct, actual)) return false;
+
+            std::size_t active = 0;
+            for (const auto& f : m.faces())
+            {
+                const auto& v = m.vertices();
+                const auto [a, b, c] = f.indices;
+                const auto low = (std::min)({v[a].z, v[b].z, v[c].z});
+                const auto high = (std::max)({v[a].z, v[b].z, v[c].z});
+                if (low <= z && z < high) ++active;
+            }
+            if (sweep.lastVisits() < active || sweep.lastVisits() > m.faceCount())
+                return false;
+        }
+        return true;
+    };
+
+    run.run("Ordered sweep skips both horizontal cube caps", [&]
+    {
+        SectionSweep a(solid, data->plan), b(solid, data->plan);
+        for (std::size_t i = 0; i < data->plan.size(); ++i)
+        {
+            const auto actual = a.next();
+            if (a.lastVisits() != 8 || !sameSection(actual, b.next()) ||
+                !sameSection(actual, sectionMesh(solid, data->plan.at(i).plane)))
+                return false;
+        }
+        try { (void)a.next(); }
+        catch (const std::out_of_range&) { return true; }
+        return false;
+    });
+
+    const auto triangleAt = [](geometry::Mesh& m, double low, double high, double x)
+    {
+        const auto a = m.addVertex({x, 0, low});
+        const auto b = m.addVertex({x + 1, 0, low});
+        const auto c = m.addVertex({x, 1, high});
+        m.addFace(a, b, c);
+    };
+
+    run.run("Include low endpoint and exclude high at exact and adjacent samples", [&]
+    {
+        geometry::Mesh m;
+        const LayerPlan plan(3.25, 1.0);
+        for (const double z : {0.5, 1.5, 2.5, 3.125})
+        {
+            triangleAt(m, z, std::nextafter(z, 4.0), 0);
+            triangleAt(m, std::nextafter(z, 0.0), z, 1);
+            triangleAt(m, z, z, 2);
+            triangleAt(m, z, z + 0.1, 3);
+        }
+        SectionSweep sweep({{3}, std::make_shared<const geometry::Mesh>(m),
+                            geometry::boundingBox(m).value()}, plan);
+        for (std::size_t i = 0; i < plan.size(); ++i)
+        {
+            const auto s = sweep.next();
+            if (s.segments.size() != 2 || sweep.lastVisits() != 2) return false;
+        }
+        return verify(m, plan);
+    });
+
+    run.run("Empty ranges, negative heights and a shortened last interval", [&]
+    {
+        geometry::Mesh m;
+        triangleAt(m, -1.0, 0.1, 0);
+        triangleAt(m, 0.6, 1.2, 1);
+        triangleAt(m, 4.05, 4.19, 2);
+        triangleAt(m, 7, 9, 3);
+        return verify(m, LayerPlan(4.2, 1)) && verify(m, LayerPlan(4.2, 8)) &&
+               verify(m, LayerPlan(std::nextafter(4.0, 5.0), 0.1));
+    });
+
+    run.run("Arrivals merge with survivors in the original diagnostic order", [&]
+    {
+        geometry::Mesh m;
+        triangleAt(m, 1.5, 3.5, 0);
+        triangleAt(m, 0, 3.2, 1);
+        m.addFace(0, 1, 2);
+        m.addFace(3, 4, 5);
+        m.addFace(0, 0, 2);
+        m.addFace(3, 5, 4);
+        triangleAt(m, 0, 0.6, 3);
+        return verify(m, LayerPlan(5, 1));
+    });
+
+    run.run("Sparse starts retain long-lived triangles without copying them per layer", [&]
+    {
+        geometry::Mesh m;
+        triangleAt(m, 0, 100, 0);
+        triangleAt(m, 50.5, 90.5, 1);
+        triangleAt(m, 99.9, 100, 2);
+        return verify(m, LayerPlan(100, 0.125));
+    });
+
+    run.run("Many nonmonotone faces agree at all rounded midpoint samples", [&]
+    {
+        geometry::Mesh m;
+        for (int i = 0; i < 401; ++i)
+        {
+            const double z = ((i * 113) % 211 - 10) * 0.03125;
+            triangleAt(m, z, z + (i * 19 % 37) * 0.0078125, i);
+        }
+        return verify(m, LayerPlan(6.27, 0.05)) && verify(m, LayerPlan(6.25, 0.125));
+    });
+
+    run.run("An empty solid and an invalid layer plan are rejected", [&]
+    {
+        try { (void)SectionSweep(solid, LayerPlan(0, 1)); }
+        catch (const std::invalid_argument&)
+        {
+            auto missing = solid;
+            missing.mesh.reset();
+            try { (void)SectionSweep(missing, data->plan); }
+            catch (const std::invalid_argument&) { return true; }
+        }
+        return false;
+    });
 
     return run.finish();
 }

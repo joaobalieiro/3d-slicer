@@ -2,6 +2,9 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <map>
 #include <optional>
 #include <vector>
 
@@ -72,4 +75,46 @@ namespace slicer::slicing
         const SliceSolid& solid,
         double z
     );
+
+    /**
+     * @brief Ordered horizontal cuts of one immutable world-space solid.
+     *
+     * A face starts at the first actual sample at or above its lowest Z.
+     * It stays active only while the next sample is below its highest Z.
+     * One link per face is reused for both the start and the active list.
+     * No geometry is copied. Equal-Z faces have no active interval.
+     *
+     * @pre Supply bounds covering every referenced vertex. Keep the mesh
+     *      immutable. A separate cursor is required for each traversal.
+     * @throws std::invalid_argument on an invalid plan or missing geometry.
+     *
+     * Dense scheduling takes O(F + L) storage for F faces and L local
+     * planes. Sparse scheduling caps the number of stored starts at F.
+     * Across the stack each active face is visited once per intersected
+     * sample. A single local plane or an index wider than 32 bits uses
+     * the ordinary direct cut. Allocation errors propagate.
+     */
+    class SectionSweep final
+    {
+    public:
+        SectionSweep(SliceSolid solid, LayerPlan plan);
+
+        /// Advance once, including empty layers. Discard on a failed cut.
+        /// @throws std::out_of_range after the last layer.
+        [[nodiscard]] MeshSection next();
+
+        /// Number of faces passed to the intersection kernel on the last cut.
+        [[nodiscard]] std::size_t lastVisits() const noexcept { return m_visits; }
+
+    private:
+        using Link = std::uint32_t;
+        static constexpr Link end = (std::numeric_limits<Link>::max)();
+
+        SliceSolid m_solid;
+        LayerPlan m_plan;
+        std::size_t m_index = 0, m_first, m_stop, m_visits = 0;
+        std::vector<Link> m_links, m_heads;
+        std::map<std::size_t, Link> m_sparse;
+        Link m_active = end;
+    };
 }

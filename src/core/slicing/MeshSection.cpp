@@ -4,12 +4,16 @@
 #include <cmath>
 #include <map>
 #include <stdexcept>
+#include <utility>
 
 namespace slicer::slicing
 {
-    MeshSection sectionMesh(
+    // The direct cut and the sweep share all geometric decisions.
+    template<class Next>
+    static MeshSection intersectFaces(
         const SliceSolid& solid,
-        double z
+        double z,
+        Next next
     )
     {
         if (
@@ -105,11 +109,7 @@ namespace slicer::slicing
         // TRIANGLE TRAVERSAL
         // =====================================================
 
-        for (
-            std::size_t f = 0;
-            f < mesh.faceCount();
-            ++f
-        )
+        for (auto f = next(); f < mesh.faceCount(); f = next())
         {
             const auto& ids =
                 mesh.faces()[f].indices;
@@ -292,6 +292,134 @@ namespace slicer::slicing
             }
         }
 
+        return result;
+    }
+
+    MeshSection sectionMesh(const SliceSolid& solid, double z)
+    {
+        std::size_t face = 0;
+        return intersectFaces(solid, z, [&]() { return face++; });
+    }
+
+    namespace
+    {
+        // lower_bound over the actual midpoint sequence, including the
+        // shortened last interval. The quotient is only a starting hint.
+        std::size_t firstSample(const LayerPlan& plan, double z)
+        {
+            if (z <= 0) return 0;
+            if (z > plan.top()) return plan.size();
+
+            const auto guess = static_cast<std::size_t>(z / plan.height());
+            auto i = (std::min)(guess, plan.size() - 1);
+            if (plan.at(i).plane < z)
+            {
+                do { ++i; } while (i < plan.size() && plan.at(i).plane < z);
+            }
+            else
+            {
+                while (i && plan.at(i - 1).plane >= z) --i;
+            }
+            return i;
+        }
+    }
+
+    SectionSweep::SectionSweep(SliceSolid solid, LayerPlan plan)
+        : m_solid(std::move(solid)), m_plan(plan)
+    {
+        if (!m_solid.mesh || !m_solid.mesh->faceCount() ||
+            plan.status() != PlanStatus::Ready)
+            throw std::invalid_argument("Expected a usable solid and layer plan.");
+
+        const auto& box = m_solid.bounds;
+        if (!std::isfinite(box.minimum.z) || !std::isfinite(box.maximum.z) ||
+            box.minimum.z > box.maximum.z)
+            throw std::invalid_argument("Invalid vertical bounds.");
+
+        m_first = firstSample(plan, box.minimum.z);
+        m_stop = firstSample(plan, box.maximum.z);
+        const auto& mesh = *m_solid.mesh;
+        const auto count = mesh.faceCount();
+        const auto span = m_stop - m_first;
+        if (span <= 1 || count > end) return;
+
+        m_links.resize(count);
+        // Avoid a large table for a tall solid with very few faces.
+        if (span / 16 <= count) m_heads.assign(span, end);
+        const auto& vertices = mesh.vertices();
+
+        // Reverse insertion yields ascending original face IDs per bucket.
+        for (auto f = count; f != 0;)
+        {
+            --f;
+            const auto& ids = mesh.faces()[f].indices;
+            const double a = vertices[ids[0]].z;
+            const double b = vertices[ids[1]].z;
+            const double c = vertices[ids[2]].z;
+            const double low = (std::min)({a, b, c});
+            const double high = (std::max)({a, b, c});
+            if (low == high) continue;
+
+            const auto start = firstSample(m_plan, low);
+            if (start < m_first || start >= m_stop || m_plan.at(start).plane >= high)
+                continue;
+
+            auto& head = m_heads.empty()
+                ? m_sparse.try_emplace(start, end).first->second
+                : m_heads[start - m_first];
+            m_links[f] = std::exchange(head, static_cast<Link>(f));
+        }
+    }
+
+    MeshSection SectionSweep::next()
+    {
+        const auto i = m_index;
+        const auto z = m_plan.at(i).plane;
+        ++m_index;
+        m_visits = 0;
+        if (i < m_first || i >= m_stop)
+            return MeshSection{m_solid.origin, z};
+
+        const auto& mesh = *m_solid.mesh;
+        if (m_links.empty())
+        {
+            m_visits = mesh.faceCount();
+            return sectionMesh(m_solid, z);
+        }
+
+        Link incoming = end;
+        if (!m_heads.empty())
+            incoming = m_heads[i - m_first];
+        else if (!m_sparse.empty() && m_sparse.begin()->first == i)
+        {
+            incoming = m_sparse.begin()->second;
+            m_sparse.erase(m_sparse.begin());
+        }
+
+        // Merge survivors and arrivals by face number. Reuse each consumed
+        // link only after reading it. This also preserves diagnostic order.
+        Link active = std::exchange(m_active, end);
+        Link* tail = &m_active;
+        const double nextZ = m_index < m_stop
+            ? m_plan.at(m_index).plane : m_solid.bounds.maximum.z;
+        const auto& vertices = mesh.vertices();
+        auto result = intersectFaces(m_solid, z, [&]() -> std::size_t
+        {
+            auto& head = active < incoming ? active : incoming;
+            if (head == end) return mesh.faceCount();
+            const auto f = head;
+            head = m_links[f];
+            ++m_visits;
+            const auto& ids = mesh.faces()[f].indices;
+            if (vertices[ids[0]].z > nextZ || vertices[ids[1]].z > nextZ ||
+                vertices[ids[2]].z > nextZ)
+            {
+                *tail = f;
+                tail = &m_links[f];
+            }
+            return f;
+        });
+        *tail = end;
         return result;
     }
 }
