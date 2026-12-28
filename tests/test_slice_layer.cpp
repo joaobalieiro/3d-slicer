@@ -479,30 +479,29 @@ int main()
             volume += a.parts * layer.interval.thickness();
         }
 
-        // Project copies onto XY only for this
-        // inter-layer comparison.
-        auto tip = sliceLayer(full, 13)
-            .supports.at(0).contours.section;
-
-        auto beam = sliceLayer(full, 14)
-            .parts.at(0).contours.section;
-
-        tip.z = beam.z = 0;
-
-        const RegionSet a[] = {
-            classifyRegions(std::move(tip))
-        };
-
-        const RegionSet b[] = {
-            classifyRegions(std::move(beam))
-        };
-
-        const auto xy = buildBooleanOverlay(a, b);
-
-        const auto shared = selectBoolean(
-            xy,
-            BooleanOp::Intersection
+        const auto plain = compareLayers(
+            sliceLayer(bare, 13),
+            sliceLayer(bare, 14)
         );
+
+        const auto supported = compareLayers(
+            sliceLayer(full, 13),
+            sliceLayer(full, 14)
+        );
+
+        using Coverage = LayerTransition::Coverage;
+
+        if (plain.coverage() != Coverage::Partial ||
+            supported.coverage() != Coverage::Partial ||
+            plain.covered.area != 320 ||
+            plain.exposed.area != 480 ||
+            !matchesScalar(
+                supported.exposed.area.value(),
+                480 - std::sqrt(0.5)
+            ))
+        {
+            return false;
+        }
 
         const auto metrics = std::get<StackMetrics>(
             measureStack(full)
@@ -530,7 +529,7 @@ int main()
                    (volume + added) / 1000
                ) &&
                matchesScalar(
-                   shared.area.value(),
+                   supported.covered.area.value() - plain.covered.area.value(),
                    std::sqrt(0.5)
                );
     });
@@ -717,6 +716,227 @@ int main()
                    exact - coarse,
                    4 * (exact - fine)
                );
+    });
+
+    using Coverage = LayerTransition::Coverage;
+
+    run.run("Consecutive solid sections retain their height and coverage", []
+    {
+        const auto s = sample({box({1})});
+
+        const auto lower = sliceLayer(s, 0);
+        const auto upper = sliceLayer(s, 1);
+
+        const auto t = compareLayers(lower, upper);
+
+        return t.coverage() == Coverage::Full &&
+               t.covered.area == 100 &&
+               t.exposed.area == 0 &&
+               !t.overlay.z &&
+               t.contacts.empty() &&
+               t.revision == 17 &&
+               t.upperIndex == 1 &&
+               lower.parts.at(0).contours.section.z == 0.5 &&
+               upper.parts.at(0).contours.section.z == 1.5;
+    });
+
+    run.run("An empty sample differs from material above empty space", []
+    {
+        const auto s = sample({
+            box({1}, 0, 0, 2)
+        });
+
+        const auto gap = sliceLayer(s, 1);
+
+        const auto a = compareLayers(
+            sliceLayer(s, 0),
+            gap
+        );
+
+        const auto b = compareLayers(
+            gap,
+            sliceLayer(s, 2)
+        );
+
+        return a.coverage() == Coverage::Empty &&
+               b.coverage() == Coverage::NoOverlap &&
+               b.exposed.area == 100 &&
+               b.contacts.empty();
+    });
+
+    run.run("A separate new component can coexist with a covered one", []
+    {
+        const auto s = sample({
+            box({1}),
+            box({2}, 20, 0, 1)
+        });
+
+        const auto t = compareLayers(
+            sliceLayer(s, 0),
+            sliceLayer(s, 1)
+        );
+
+        return t.coverage() == Coverage::Partial &&
+               t.covered.area == 100 &&
+               t.exposed.area == 100 &&
+               t.exposed.loops.size() == 1;
+    });
+
+    run.run("Projected point and edge contacts contribute zero area", []
+    {
+        const auto check = [](double y, Kind kind)
+        {
+            const auto s = sample({
+                box({1}, 0, 0, 0, 1),
+                box({2}, 10, y, 1)
+            });
+
+            const auto t = compareLayers(
+                sliceLayer(s, 0),
+                sliceLayer(s, 1)
+            );
+
+            if (t.coverage() != Coverage::NoOverlap ||
+                t.contacts.empty())
+            {
+                return false;
+            }
+
+            for (const auto& c : t.contacts)
+            {
+                if (c.kind != kind)
+                    return false;
+            }
+
+            return t.covered.area == 0 &&
+                   t.exposed.area == 100;
+        };
+
+        return check(10, Kind::Point) &&
+               check(0, Kind::Edge);
+    });
+
+    run.run("A real hole in the lower layer provides no coverage", []
+    {
+        std::vector<SliceSolid> solids;
+
+        PartId id = 1;
+
+        for (int x = -1; x <= 1; ++x)
+        {
+            for (int y = -1; y <= 1; ++y)
+            {
+                if (x || y)
+                {
+                    solids.push_back(
+                        box({id++}, 10 * x, 10 * y, 0, 1)
+                    );
+                }
+            }
+        }
+
+        solids.push_back(box({id}, 0, 0, 1));
+
+        const auto s = sample(std::move(solids));
+
+        const auto lower = sliceLayer(s, 0);
+
+        const auto t = compareLayers(
+            lower,
+            sliceLayer(s, 1)
+        );
+
+        return lower.areas().value().total == 800 &&
+               lower.geometry->total.loops.size() == 2 &&
+               t.coverage() == Coverage::NoOverlap &&
+               t.exposed.area == 100;
+    });
+
+    run.run("Overlapping lower sources cover upper supports only once", []
+    {
+        const auto s = sample({
+            box({1}, 0, 0, 0, 1),
+            box({1, 1}, 0, 0, 0, 1),
+            box({1, 2}, 5, 0, 1)
+        });
+
+        const auto t = compareLayers(
+            sliceLayer(s, 0),
+            sliceLayer(s, 1)
+        );
+
+        return t.coverage() == Coverage::Partial &&
+               t.covered.area == 50 &&
+               t.exposed.area == 50;
+    });
+
+    run.run("Section failures are not reported as empty layers", []
+    {
+        const auto s = sample({
+            box({1}),
+            box({1, 2}, 20, 0, 1, 3, true)
+        });
+
+        const auto t = compareLayers(
+            sliceLayer(s, 0),
+            sliceLayer(s, 1)
+        );
+
+        return t.coverage() == Coverage::Unresolved &&
+               !t.covered.area &&
+               !t.exposed.area;
+    });
+
+    run.run("Reject reversed, skipped and unrelated layer pairs", []
+    {
+        const auto s = sample({box({1})});
+
+        const auto a = sliceLayer(s, 0);
+        const auto b = sliceLayer(s, 1);
+
+        const auto rejects = [](
+            const SliceLayer& lo,
+            const SliceLayer& hi
+        )
+        {
+            try
+            {
+                (void)compareLayers(lo, hi);
+            }
+            catch (const std::invalid_argument&)
+            {
+                return true;
+            }
+
+            return false;
+        };
+
+        return rejects(b, a) &&
+               rejects(a, a) &&
+               rejects(a, sliceLayer(s, 2)) &&
+               rejects(a, sliceLayer(sample({box({1})}), 1));
+    });
+
+    run.run("Projection rejects different heights inside one group", []
+    {
+        const auto s = sample({box({1})});
+
+        const auto a = sliceLayer(s, 0);
+        const auto b = sliceLayer(s, 1);
+
+        try
+        {
+            (void)projectRegionsXY(
+                {a.parts, b.parts},
+                {}
+            );
+        }
+        catch (const std::invalid_argument&)
+        {
+            return true;
+        }
+
+        return false;
     });
 
     return run.finish();

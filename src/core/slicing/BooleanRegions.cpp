@@ -171,8 +171,11 @@ namespace slicer::slicing
         };
     }
 
-    BooleanOverlay buildBooleanOverlay(
-        std::span<const RegionSet> a, std::span<const RegionSet> b)
+    static BooleanOverlay assembleOverlay(
+        PlaneRegions a,
+        PlaneRegions b,
+        bool project
+    )
     {
         BooleanOverlay out;
         std::vector<Segment2> lines;
@@ -190,15 +193,49 @@ namespace slicer::slicing
                 lines.push_back({{e.from.x, e.from.y}, {e.to.x, e.to.y}});
         };
 
-        for (const auto& r : a)
-            append(r);
-        out.firstB = lines.size();
-        for (const auto& r : b)
+        for (const auto& r : a.parts)
             append(r);
 
+        for (const auto& r : a.supports)
+            append(r);
+
+        out.firstB = lines.size();
+
+        // Only a projection permits distinct
+        // heights between groups.
+        if (project)
+            out.z.reset();
+
+        for (const auto& r : b.parts)
+            append(r);
+
+        for (const auto& r : b.supports)
+            append(r);
+
+        if (project)
+            out.z.reset();
+
         out.graph = buildArrangement(lines);
+
         label(out, lines);
+
         return out;
+    }
+
+    BooleanOverlay buildBooleanOverlay(
+        std::span<const RegionSet> a,
+        std::span<const RegionSet> b
+    )
+    {
+        return assembleOverlay({a}, {b}, false);
+    }
+
+    BooleanOverlay projectRegionsXY(
+        PlaneRegions a,
+        PlaneRegions b
+    )
+    {
+        return assembleOverlay(a, b, true);
     }
 
     BooleanResult selectBoolean(const BooleanOverlay& overlay, BooleanOp op)

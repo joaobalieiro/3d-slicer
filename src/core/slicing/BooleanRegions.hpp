@@ -25,7 +25,7 @@ namespace slicer::slicing
         std::vector<unsigned char> left; ///< State on the left of each half-edge.
         std::vector<bool> original;      ///< Vertices from original input endpoints.
         std::size_t firstB = 0;          ///< Source indices list A before B.
-        std::optional<double> z;         ///< Plane in mm, absent for two empty spans.
+        std::optional<double> z;         ///< Absent for XY projections or no inputs.
     };
 
     struct BooleanLoop
@@ -56,9 +56,30 @@ namespace slicer::slicing
         std::span<const RegionSet> b
     );
 
+    /// Borrowed sections of one plane, in source order.
+    struct PlaneRegions
+    {
+        std::span<const RegionSet> parts;
+        std::span<const RegionSet> supports{};
+    };
+
+    /**
+     * @brief Project two planes onto XY without changing their original Z.
+     *
+     * @pre Both blocks in each group contain unmodified classified sections.
+     * @throws std::invalid_argument for invalid regions or mixed Z within a group.
+     *
+     * Same cost and winding requirements as buildBooleanOverlay().
+     * Sources list A before B and parts before supports inside each group.
+     */
+    [[nodiscard]] BooleanOverlay projectRegionsXY(
+        PlaneRegions a,
+        PlaneRegions b
+    );
+
     /**
      * @brief Extract regularized material boundaries in O(H) time and space.
-     * @pre Input is an unmodified buildBooleanOverlay() result.
+     * @pre Input is an unmodified buildBooleanOverlay() or projectRegionsXY() result.
      * Paths index its graph. Point and line contacts have no material area.
      * Unresolved boundaries remain inspectable without publishing a net area.
      * The area filter targets half the binary64 digits for XY rounding.

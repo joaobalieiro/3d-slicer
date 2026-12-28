@@ -61,7 +61,7 @@ namespace slicer::slicing
 
     namespace
     {
-        void findContacts(LayerGeometry& g)
+        void findContacts(ContactMap& g)
         {
             const auto& graph = g.overlay.graph;
 
@@ -209,6 +209,70 @@ namespace slicer::slicing
         findContacts(g);
 
         return layer;
+    }
+
+    LayerTransition::Coverage LayerTransition::coverage() const noexcept
+    {
+        if (!covered.area || !exposed.area)
+            return Coverage::Unresolved;
+
+        if (*covered.area == 0)
+        {
+            return *exposed.area == 0
+                ? Coverage::Empty
+                : Coverage::NoOverlap;
+        }
+
+        return *exposed.area == 0
+            ? Coverage::Full
+            : Coverage::Partial;
+    }
+
+    LayerTransition compareLayers(
+        const SliceLayer& lower,
+        const SliceLayer& upper
+    )
+    {
+        if (!lower.scene ||
+            lower.scene != upper.scene ||
+            upper.interval.index == 0 ||
+            lower.interval.index != upper.interval.index - 1 ||
+            lower.interval.upper != upper.interval.lower)
+        {
+            throw std::invalid_argument(
+                "Expected adjacent layers of the same scene."
+            );
+        }
+
+        LayerTransition result;
+
+        result.revision = upper.scene->revision;
+
+        result.upperIndex = upper.interval.index;
+
+        if (!lower.areas() || !upper.areas())
+            return result;
+
+        // Use original segments instead of
+        // reusing rounded intersections.
+        result.overlay = projectRegionsXY(
+            {upper.parts, upper.supports},
+            {lower.parts, lower.supports}
+        );
+
+        result.covered = selectBoolean(
+            result.overlay,
+            BooleanOp::Intersection
+        );
+
+        result.exposed = selectBoolean(
+            result.overlay,
+            BooleanOp::DifferenceAB
+        );
+
+        findContacts(result);
+
+        return result;
     }
 
     namespace

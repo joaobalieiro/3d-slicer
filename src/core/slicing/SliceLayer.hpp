@@ -25,14 +25,18 @@ namespace slicer::slicing
         enum class Kind { Point, Edge };
 
         Kind kind;
-        std::size_t halfEdge; ///< Point at origin(h), or edge h/2 with part on left.
+        std::size_t halfEdge; ///< Point at origin(h), or edge h/2 with A on left.
     };
 
-    struct LayerGeometry
+    struct ContactMap
     {
         BooleanOverlay overlay;
-        BooleanResult parts, supports, overlap, total;
         std::vector<LayerContact> contacts;
+    };
+
+    struct LayerGeometry : ContactMap
+    {
+        BooleanResult parts, supports, overlap, total;
         std::vector<std::size_t> ends; ///< Exclusive source ends, parts first.
     };
 
@@ -72,6 +76,49 @@ namespace slicer::slicing
     [[nodiscard]] SliceLayer sliceLayer(
         std::shared_ptr<const SliceScene> scene,
         std::size_t index
+    );
+
+    /// Direct XY coverage only.
+    /// A is the upper layer, B the lower one.
+    struct LayerTransition : ContactMap
+    {
+        enum class Coverage
+        {
+            Unresolved,
+            Empty,
+            NoOverlap,
+            Partial,
+            Full
+        };
+
+        std::uint64_t revision = 0;
+
+        std::size_t upperIndex = 0;
+
+        /// A intersect B, in mm^2.
+        BooleanResult covered;
+
+        /// A minus B, in mm^2.
+        BooleanResult exposed;
+
+        [[nodiscard]] Coverage coverage() const noexcept;
+    };
+
+    /**
+     * @brief Compare adjacent samples of one immutable scene in XY.
+     *
+     * @pre Use unmodified sliceLayer() results, lower layer first.
+     *
+     * @throws std::invalid_argument for different scenes or nonadjacent indices.
+     *
+     * @return Unresolved coverage for incomplete or uncertain results.
+     *
+     * One projected overlay plus O(H) time and space for H half-edges.
+     * No mesh is sliced again. Allocation and topology errors propagate.
+     */
+    [[nodiscard]] LayerTransition compareLayers(
+        const SliceLayer& lower,
+        const SliceLayer& upper
     );
 
     /// Midpoint estimates. The plan includes empty intervals from the bed.
