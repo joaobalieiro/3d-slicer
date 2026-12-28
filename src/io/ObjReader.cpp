@@ -61,34 +61,21 @@ namespace slicer::io
             std::string_view& remaining
         )
         {
-            constexpr std::string_view separators = " \t";
-
-            const auto start =
-                remaining.find_first_not_of(separators);
-
-            if (start == std::string_view::npos)
+            // Only spaces and tabs separate fields in the supported syntax.
+            const auto space = [](char c) { return c == ' ' || c == '\t'; };
+            while (!remaining.empty() && space(remaining.front()))
             {
-                remaining = {};
-                return {};
+                remaining.remove_prefix(1);
             }
 
-            remaining.remove_prefix(start);
-
-            const auto end =
-                remaining.find_first_of(separators);
-
-            const auto token =
-                remaining.substr(0, end);
-
-            if (end == std::string_view::npos)
+            std::size_t size = 0;
+            while (size < remaining.size() && !space(remaining[size]))
             {
-                remaining = {};
-            }
-            else
-            {
-                remaining.remove_prefix(end);
+                ++size;
             }
 
+            const auto token = remaining.substr(0, size);
+            remaining.remove_prefix(size);
             return token;
         }
 

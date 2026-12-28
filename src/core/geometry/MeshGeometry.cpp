@@ -265,14 +265,31 @@ namespace slicer::geometry
                     return std::midpoint((std::min)({x, y, z}),
                                          (std::max)({x, y, z}));
                 };
-                const auto mid = first + (end - first) / 2;
+                // Split in place by the longest axis. Each child still
+                // bounds every vertex, including faces spanning the plane.
+                const auto count = end - first;
+                const double pivot = std::midpoint(
+                    box.minimum.*coord, box.maximum.*coord
+                );
                 auto begin = m_order.begin();
-                std::nth_element(begin + first, begin + mid, begin + end,
-                    [&](auto a, auto b)
-                    {
-                        const double x = key(a), y = key(b);
-                        return x == y ? a < b : x < y;
-                    });
+                const auto cut = std::partition(
+                    begin + first, begin + end,
+                    [&](std::size_t id) { return key(id) < pivot; }
+                );
+                auto mid = static_cast<std::size_t>(cut - begin);
+
+                // Keep the depth logarithmic for clusters and ties.
+                const auto minimum = count / 4;
+                if (mid - first < minimum || end - mid < minimum)
+                {
+                    mid = first + count / 2;
+                    std::nth_element(begin + first, begin + mid, begin + end,
+                        [&](auto a, auto b)
+                        {
+                            const double x = key(a), y = key(b);
+                            return x == y ? a < b : x < y;
+                        });
+                }
                 recurse(recurse, first, mid);
                 recurse(recurse, mid, end);
             }

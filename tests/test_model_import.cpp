@@ -2,7 +2,9 @@
 #include "app/ModelImport.hpp"
 
 #include <chrono>
+#include <exception>
 #include <filesystem>
+#include <iostream>
 #include <stdexcept>
 #include <thread>
 #include <utility>
@@ -27,9 +29,55 @@ namespace
     }
 }
 
-int main()
+// Accept native paths, including non-ASCII filenames on Windows.
+#if defined(_MSC_VER)
+int wmain(int argc, wchar_t* argv[])
+#else
+int main(int argc, char* argv[])
+#endif
 {
     using namespace slicer::tests;
+
+    // CTest runs without arguments. Timings never decide a test result.
+    if (argc > 1)
+    {
+        try
+        {
+            if (argc != 3 || std::filesystem::path(argv[1]) != "--benchmark")
+            {
+                std::cerr << "Usage: model_import_tests --benchmark FILE\n";
+                return 2;
+            }
+
+            using Clock = std::chrono::steady_clock;
+            using Ms = std::chrono::duration<double, std::milli>;
+            const std::filesystem::path path(argv[2]);
+            const auto t0 = Clock::now();
+            const auto model = slicer::io::loadImportedModel(path);
+            const auto t1 = Clock::now();
+            const auto& mesh = model.imported.mesh;
+            const slicer::scene::ObjectState object(mesh, model.bounds);
+            const auto t2 = Clock::now();
+            const auto upload = slicer::app::prepareUpload(mesh);
+            const auto t3 = Clock::now();
+
+            std::cout << "vertices=" << mesh.vertexCount()
+                      << " triangles=" << mesh.faceCount()
+                      << " draw_vertices=" << upload.vertexCount()
+                      << " bvh=" << (object.faceTree() != nullptr)
+                      << " load_ms=" << Ms(t1 - t0).count()
+                      << " scene_ms=" << Ms(t2 - t1).count()
+                      << " buffer_ms=" << Ms(t3 - t2).count()
+                      << " total_ms=" << Ms(t3 - t0).count() << '\n';
+            return 0;
+        }
+        catch (const std::exception& error)
+        {
+            std::cerr << error.what() << '\n';
+            return 1;
+        }
+    }
+
     TemporaryDirectory folder("slicer-import-task");
     const auto obj = folder.path() / std::filesystem::path(u8"pe\u00e7a 1.obj");
     const auto stl = folder.path() / "triangle.stl";

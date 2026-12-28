@@ -825,6 +825,34 @@ int main()
         })
     );
 
+    using slicer::geometry::FaceTree;
+
+    Mesh clustered;
+    clustered.addVertex({0, 0, 0});
+    clustered.addVertex({1, 0, 0});
+    clustered.addVertex({0, 1, 0});
+    clustered.addVertex({1000, 0, 0});
+    for (int i = 0; i < 63; ++i)
+    {
+        clustered.addFace(0, 1, 2);
+    }
+    clustered.addFace(3, 3, 3);
+
+    const FaceTree tree(clustered);
+    std::array<int, 64> hits{};
+    FaceTree::visit(clustered, &tree,
+        [](const auto&) { return true; },
+        [&](std::size_t id) { ++hits.at(id); return false; });
+
+    bool once = true;
+    for (int n : hits) once = once && n == 1;
+    record("BVH preserves each ID with tied centers and an outlier", once);
+
+    const bool found = FaceTree::visit(clustered, &tree,
+        [](const auto& box) { return box.maximum.x >= 1000; },
+        [](std::size_t id) { return id == 63; });
+    record("BVH retains the isolated degenerate face", found);
+
     // =========================================================
     // TEST SUMMARY
     // =========================================================
