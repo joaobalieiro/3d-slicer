@@ -354,6 +354,22 @@ namespace slicer::slicing
         }
     }
 
+    bool crossingAbove(const Segment2& a, const Segment2& b, double y)
+    {
+        if (!std::isfinite(y) ||
+            classifySegments(a, b) != SegmentRelation::Crossing)
+            throw std::invalid_argument("Expected a crossing and finite Y.");
+
+        // Test the numerator directly. The denominator is positive.
+        const auto w = weights(a, b);
+        Number<243> d;
+        d.add(w.start, scalar(a.from.y));
+        d.add(w.end, scalar(a.to.y));
+        d.add(w.start, scalar(y), -1);
+        d.add(w.end, scalar(y), -1);
+        return d.balance() > 0;
+    }
+
     std::vector<SegmentCut> buildSegmentCuts(
         std::span<const Segment2> edges,
         std::span<const SegmentPair> pairs

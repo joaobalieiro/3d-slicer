@@ -1212,7 +1212,11 @@ int main()
                 floating = j;
         }
 
-        if (m.totalMm3 != 792 ||
+        const auto v = classifyVoids(current.geometry->overlay).value();
+        if (v.pockets.size() != 1 ||
+            v.pockets[0].area != 32 ||
+            v.pockets[0].boundaries.size() != 2 ||
+            m.totalMm3 != 792 ||
             island >= g.offsets.at(5) ||
             floating < g.offsets.at(5) ||
             floating >= g.offsets.at(6) ||

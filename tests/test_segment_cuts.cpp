@@ -168,5 +168,29 @@ int main()
         return false;
     });
 
+    run.run("Compare exact crossing height before rounding", []
+    {
+        const Segment2 a{{0, 0}, {1, 1}};
+        const Segment2 b{{1, 0}, {0, 2}};
+        const double y = 2.0 / 3.0;
+        return crossingAbove(a, b, y) &&
+               !crossingAbove(b, a, std::nextafter(y, 1.0)) &&
+               !crossingAbove(a, {{0, 1}, {1, 0}}, 0.5);
+    });
+
+    run.run("Height comparison requires a proper crossing", [=]
+    {
+        try { (void)crossingAbove(base, {{4, 0}, {5, 1}}, 0); }
+        catch (const std::invalid_argument&) { return true; }
+        return false;
+    });
+
+    run.run("Non-finite comparison heights are invalid", [=]
+    {
+        try { (void)crossingAbove(base, {{2, -1}, {2, 1}}, Limits::infinity()); }
+        catch (const std::invalid_argument&) { return true; }
+        return false;
+    });
+
     return run.finish();
 }

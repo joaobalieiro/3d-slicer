@@ -43,6 +43,32 @@ namespace slicer::slicing
         std::optional<double> signedArea; ///< In mm^2. Negative for holes.
     };
 
+    /// Free space to the left of each boundary, in the input graph.
+    struct VoidSection
+    {
+        struct Pocket
+        {
+            double area; ///< Net free area in mm^2.
+            std::vector<BooleanLoop> boundaries; ///< Outer loop first.
+        };
+
+        std::vector<Pocket> pockets;
+        std::vector<BooleanLoop> exterior; ///< Boundaries of unbounded space.
+    };
+
+    /**
+     * @brief Classify the complement of the union in one XY section.
+     * @pre Use an unmodified buildBooleanOverlay() result.
+     * @throws std::invalid_argument for a nonempty XY projection.
+     * @return Empty optional for unresolved boundaries or net areas.
+     * A bounded pocket may still open through another layer.
+     * For H half-edges, U edge uses, C exterior walks and J ray
+     * candidates, O(H log(C+2) + U + J) time and O(H + U) space.
+     */
+    [[nodiscard]] std::optional<VoidSection> classifyVoids(
+        const BooleanOverlay& overlay
+    );
+
     struct BooleanResult
     {
         std::vector<BooleanLoop> loops;

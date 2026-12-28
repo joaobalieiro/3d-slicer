@@ -67,6 +67,16 @@ namespace slicer::slicing
     [[nodiscard]] int orient2D(const Segment2& s, Point2 p);
 
     /**
+     * @brief Test whether a proper crossing lies strictly above y in mm.
+     * @pre Same arithmetic requirements as classifySegments().
+     * @throws std::invalid_argument for a non-crossing or non-finite input.
+     * O(1) time and space for binary64.
+     */
+    [[nodiscard]] bool crossingAbove(
+        const Segment2& a, const Segment2& b, double y
+    );
+
+    /**
      * @brief Construct and order contacts for candidate pairs of edges.
      *
      * Uses classifySegments() preconditions. Each contact appears on both

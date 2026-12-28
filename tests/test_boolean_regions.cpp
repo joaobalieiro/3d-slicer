@@ -180,5 +180,88 @@ int main()
         return false;
     });
 
+    const auto frame = region({box(0, 0, 10, 10), hole});
+    const auto freeSpace = [](Group parts, Group supports = {})
+    {
+        return classifyVoids(buildBooleanOverlay(parts, supports)).value();
+    };
+
+    run.run("Empty space and a solid have no bounded pocket", [&]
+    {
+        const auto empty = freeSpace({});
+        const auto solid = freeSpace({a});
+        return empty.pockets.empty() && empty.exterior.empty() &&
+               solid.pockets.empty() && solid.exterior.size() == 1;
+    });
+
+    run.run("Subtract an island and ignore a separate solid", [&]
+    {
+        const auto v = freeSpace({frame, region({island}), corner});
+        return v.exterior.size() == 2 && v.pockets.size() == 1 &&
+               v.pockets[0].boundaries.size() == 2 &&
+               v.pockets[0].area == 12;
+    });
+
+    run.run("A support may split a pocket or fill it completely", [&]
+    {
+        const auto bar = region({box(4.5, 3, 1, 4)});
+        const auto v = freeSpace({frame}, {bar});
+        return v.pockets.size() == 2 &&
+               v.pockets[0].area == 6 && v.pockets[1].area == 6 &&
+               freeSpace({frame}, {plug}).pockets.empty();
+    });
+
+    run.run("A corner contact does not create a passage", [&]
+    {
+        const auto south = region({box(0, -10, 10, 10)});
+        const auto west = region({box(-10, 0, 10, 10)});
+        const auto north = region({box(0, 10, 10, 10)});
+        const auto v = freeSpace({south, west, north, edge});
+        return v.pockets.size() == 1 && v.pockets[0].area == 100 &&
+               freeSpace({south, west, north}).pockets.empty();
+    });
+
+    run.run("A tangent island stays in its own pocket", [&]
+    {
+        const auto d = region({{{3, 5}, {5, 4}, {6, 5}, {5, 6}}});
+        const auto v = freeSpace({frame, d});
+        return v.pockets.size() == 1 && v.pockets[0].area == 13 &&
+               v.pockets[0].boundaries.size() == 2;
+    });
+
+    run.run("Each island belongs to the deepest enclosing pocket", [&]
+    {
+        auto outer = box(2, 2, 16, 16);
+        auto inner = box(6, 6, 8, 8);
+        std::reverse(outer.begin(), outer.end());
+        std::reverse(inner.begin(), inner.end());
+        const auto v = freeSpace({region({
+            box(0, 0, 20, 20), outer, box(4, 4, 12, 12),
+            inner, box(8, 8, 4, 4)
+        })});
+        if (v.pockets.size() != 2)
+            return false;
+        const auto x = v.pockets[0].area;
+        const auto y = v.pockets[1].area;
+        return (x == 112 && y == 48) || (x == 48 && y == 112);
+    });
+
+    run.run("An XY projection is not a single section", [&]
+    {
+        const Group upper{frame};
+        const Group lower{plug};
+        const auto map = projectRegionsXY({upper}, {lower});
+        try { (void)classifyVoids(map); }
+        catch (const std::invalid_argument&) { return true; }
+        return false;
+    });
+
+    run.run("Unresolved free area is not an empty pocket list", [&]
+    {
+        const double e = std::ldexp(1.0, -49);
+        const auto insert = region({box(3 + e, 3 + e, 4 - 2*e, 4 - 2*e)});
+        return !classifyVoids(buildBooleanOverlay(Group{frame, insert}, {}));
+    });
+
     return run.finish();
 }

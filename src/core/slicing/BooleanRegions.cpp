@@ -340,13 +340,15 @@ namespace slicer::slicing
         return assembleOverlay(a, b, true);
     }
 
-    BooleanResult selectBoolean(const BooleanOverlay& overlay, BooleanOp op)
+    static BooleanResult boundaries(
+        const BooleanOverlay& overlay, unsigned states, std::vector<Sum>* terms
+    )
     {
         const auto& g = overlay.graph;
         const Id n = g.next.size();
         const auto inside = [&](Id h)
         {
-            return (static_cast<unsigned>(op) & (1u << overlay.left[h])) != 0;
+            return (states & (1u << overlay.left[h])) != 0;
         };
 
         BooleanResult result;
@@ -398,6 +400,8 @@ namespace slicer::slicing
                 total.add(u);
                 total.add(-v);
             }
+            if (terms)
+                terms->push_back(local);
             if (!collapsed)
                 loop.signedArea = local.area();
             valid &= loop.signedArea.has_value();
@@ -436,5 +440,219 @@ namespace slicer::slicing
                 result.area = a;
         }
         return result;
+    }
+
+    BooleanResult selectBoolean(const BooleanOverlay& overlay, BooleanOp op)
+    {
+        return boundaries(overlay, static_cast<unsigned>(op), nullptr);
+    }
+
+    // Place disconnected walks in the innermost surrounding pocket.
+    static bool attachIslands(
+        const BooleanOverlay& o,
+        std::span<const BooleanLoop> loops,
+        std::span<const Id> outer,
+        std::span<const Id> roots,
+        std::span<Id> owner
+    )
+    {
+        const auto& g = o.graph;
+        const Id none = loops.size();
+        struct Query { Point2 p; Id root, seen; bool odd = false; };
+        std::vector<Query> queries;
+        for (Id root : roots)
+        {
+            if (owner[root] != none)
+                continue;
+            // At the leftmost original vertex the negative X ray
+            // cannot cross this walk's own connected component.
+            std::optional<Point2> p;
+            Id h = root;
+            do
+            {
+                const Id v = g.origin(h);
+                if (o.original[v] && (!p || g.vertices[v].x < p->x))
+                    p = g.vertices[v];
+                h = g.next[h];
+            }
+            while (h != root);
+            if (!p)
+                return false;
+            queries.push_back({*p, root, none});
+        }
+        std::sort(queries.begin(), queries.end(), [](auto a, auto b)
+        {
+            return a.p.y < b.p.y;
+        });
+
+        // Internal split vertices occur twice on each input segment.
+        // XOR cancels their IDs, recovering the exact original endpoint.
+        auto ends = g.starts;
+        for (const auto& edge : g.edges)
+            for (Id k = 0; k < edge.useCount; ++k)
+                ends[g.uses[edge.firstUse + k].source] ^= edge.from ^ edge.to;
+
+        const auto line = [&](Id h)
+        {
+            const Id i = g.uses[g.edges[h / 2].firstUse].source;
+            return Segment2{g.vertices[g.starts[i]], g.vertices[ends[i]]};
+        };
+        const auto above = [&](Id h, double y)
+        {
+            const Id v = g.origin(h);
+            const double value = g.vertices[v].y;
+            if (value != y || o.original[v])
+                return value > y;
+            return crossingAbove(line(h), line(g.next[h ^ 1]), y);
+        };
+
+        std::vector<Query*> touched;
+        std::vector<double> left;
+        for (Id i = 0; i < outer.size(); ++i)
+        {
+            const auto& path = loops[outer[i]].path;
+            left.push_back(g.vertices[g.origin(path.front())].x);
+            touched.clear();
+            for (Id h : path)
+            {
+                const auto a = g.vertices[g.origin(h)];
+                const auto b = g.vertices[g.origin(h ^ 1)];
+                left[i] = (std::min)(left[i], a.x);
+                const auto [lo, hi] = std::minmax(a.y, b.y);
+                const auto s = line(h);
+                if (s.from.y == s.to.y)
+                    continue;
+
+                auto it = std::lower_bound(queries.begin(), queries.end(), lo,
+                    [](const Query& q, double y) { return q.p.y < y; });
+
+                for (; it != queries.end() && it->p.y <= hi; ++it)
+                {
+                    const auto p = it->p;
+                    if ((s.from.x >= p.x && s.to.x >= p.x) ||
+                        above(h, p.y) == above(h ^ 1, p.y) ||
+                        orient2D(s, p) != (s.to.y > s.from.y ? -1 : 1))
+                        continue;
+
+                    if (it->seen != i)
+                    {
+                        it->seen = i;
+                        touched.push_back(&*it);
+                    }
+                    it->odd = !it->odd;
+                }
+            }
+
+            // Among nested containers choose the innermost.
+            for (auto* q : touched)
+            {
+                if (!q->odd)
+                    continue;
+                q->odd = false;
+                auto& id = owner[q->root];
+                if (id != none && left[id] == left[i])
+                    return false;
+                if (id == none || left[i] > left[id])
+                    id = i;
+            }
+        }
+
+        return true;
+    }
+
+    std::optional<VoidSection> classifyVoids(const BooleanOverlay& o)
+    {
+        if (!o.z && !o.left.empty())
+            throw std::invalid_argument("Expected a single plane.");
+
+        // Select state 00. Only bounded regions have a finite area.
+        std::vector<Sum> terms;
+        auto loops = boundaries(o, 1u, &terms).loops;
+        VoidSection out;
+        bool bounded = false;
+        for (const auto& loop : loops)
+        {
+            if (!loop.signedArea)
+                return {};
+            bounded |= *loop.signedArea > 0;
+        }
+        if (!bounded)
+        {
+            out.exterior = std::move(loops);
+            return out;
+        }
+
+        const auto& g = o.graph;
+        const Id n = g.next.size(), none = loops.size();
+        std::vector<Id> outer;
+        std::vector<Id> walk(n, n), owner(n, none);
+        std::vector<Id> roots;
+
+        // Every edge has material on at least one side. On the free
+        // side next follows the same face, including tangent islands.
+        for (Id i = 0; i < loops.size(); ++i)
+        {
+            const auto& loop = loops[i];
+            const Id start = loop.path.front();
+            if (walk[start] == n)
+            {
+                roots.push_back(start);
+                Id h = start;
+                do
+                {
+                    walk[h] = start;
+                    h = g.next[h];
+                }
+                while (h != start);
+            }
+
+            if (*loop.signedArea > 0)
+            {
+                auto& id = owner[walk[start]];
+                if (id != none)
+                    return {};
+                id = outer.size();
+                outer.push_back(i);
+            }
+        }
+
+        if (!attachIslands(o, loops, outer, roots, owner))
+            return {};
+
+        out.pockets.resize(outer.size());
+        for (Id i = 0; i < loops.size(); ++i)
+        {
+            auto& loop = loops[i];
+            const Id id = owner[walk[loop.path.front()]];
+            if (id == none)
+            {
+                out.exterior.push_back(std::move(loop));
+                continue;
+            }
+
+            if (i == outer[id])
+                continue;
+
+            // Retain the original error bounds when subtracting islands.
+            auto& total = terms[outer[id]];
+            const auto& t = terms[i];
+            const double scale = total.scale + t.scale;
+            total.add(t.value);
+            total.add(t.correction);
+            total.scale = scale;
+            total.noise += t.noise;
+            out.pockets[id].boundaries.push_back(std::move(loop));
+        }
+
+        for (Id i = 0; i < outer.size(); ++i)
+        {
+            const auto area = terms[outer[i]].area();
+            if (!area || *area <= 0)
+                return {};
+            auto& p = out.pockets[i];
+            p.area = *area;
+            p.boundaries.insert(p.boundaries.begin(), std::move(loops[outer[i]]));
+        }
+        return out;
     }
 }
