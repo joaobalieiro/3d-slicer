@@ -40,7 +40,8 @@ namespace slicer::geometry
     Mesh makeRingMesh(
         std::span<const ProfileRing> rings,
         std::size_t n,
-        RingPlane plane)
+        RingPlane plane,
+        std::optional<math::Vector3> apex)
     {
         // =====================================================
         // PROFILE VALIDATION
@@ -175,7 +176,12 @@ namespace slicer::geometry
         // =====================================================
 
         const auto bottom = mesh.addVertex(base);
-        const auto end = mesh.addVertex(top);
+        if (apex && (!finitePoint(*apex) ||
+            !(math::dot(math::subtract(*apex, top), math::subtract(top, rings[k - 2].center)) > 0)))
+        {
+            throw std::invalid_argument("Invalid terminal apex.");
+        }
+        const auto end = mesh.addVertex(apex.value_or(top));
 
         // =====================================================
         // RING VERTICES

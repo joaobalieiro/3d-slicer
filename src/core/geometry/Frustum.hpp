@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <span>
+#include <optional>
 
 #include "Mesh.hpp"
 
@@ -48,6 +49,7 @@ namespace slicer::geometry
      *        Mitered cuts a constant-radius shaft at angle
      *        bisectors. Only straight sections may taper.
      *        Does not detect nonadjacent self-intersections.
+     * @param apex Optional point beyond the terminal ring for a conical end.
      *
      * @return Closed indexed mesh with K*N + 2 vertices
      *         and 2*K*N faces.
@@ -66,7 +68,8 @@ namespace slicer::geometry
     [[nodiscard]] Mesh makeRingMesh(
         std::span<const ProfileRing> rings,
         std::size_t n,
-        RingPlane plane
+        RingPlane plane,
+        std::optional<math::Vector3> apex = std::nullopt
     );
 
     /**

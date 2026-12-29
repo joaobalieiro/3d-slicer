@@ -9,6 +9,9 @@
 #include <utility>
 #include <array>
 #include <vector>
+#include <queue>
+#include <tuple>
+#include <set>
 
 namespace slicer::scene
 {
@@ -160,7 +163,8 @@ namespace slicer::scene
             const math::Matrix4* model = nullptr,
             const Contact* allowed = nullptr,
             bool self = false,
-            const geometry::FaceTree* tree = nullptr
+            const geometry::FaceTree* tree = nullptr,
+            bool tapered = false
         )
         {
             const auto& solid = *body.mesh;
@@ -234,6 +238,22 @@ namespace slicer::scene
                 }
             }
 
+            // Clip against the actual closing fan as a separate convex
+            // volume. The allowed contact plane and epsilon stay unchanged.
+            if (tapered)
+            {
+                const auto j = rings - 1;
+                auto& planes = bands.emplace_back();
+                planes.push_back({v[2 + j], math::scale(cap(j), -1)});
+                boxes.push_back({v[1], v[1]});
+                for (std::size_t i = 0; i < sides; ++i)
+                {
+                    boxes.back().include(v[2 + rings * i + j]);
+                    planes.push_back({v[1],
+                        geometry::faceUnitNormal(solid, 2 * rings * i + 1).value()});
+                }
+            }
+
             // Reuse temporary storage across triangles.
             std::vector<V> poly;
             std::vector<V> out;
@@ -259,7 +279,9 @@ namespace slicer::scene
                             mask & 4u ? b.z : a.z
                         }));
                     }
-                    return !apart(world, box);
+                    return !apart(world, box) && std::any_of(
+                        boxes.begin(), boxes.end(),
+                        [&](const Box& band) { return !apart(world, band); });
                 }
                 catch (const std::overflow_error&)
                 {
@@ -313,7 +335,7 @@ namespace slicer::scene
                         // the paired triangles of each lateral band.
                         const auto index = faceId % (2 * rings);
                         const auto band = index == 0 ? 0 :
-                            index == 1 ? rings - 2 : index / 2 - 1;
+                            index == 1 ? bands.size() - 1 : index / 2 - 1;
                         if (j <= band + 1 && band <= j + 1)
                         {
                             continue;
@@ -412,10 +434,13 @@ namespace slicer::scene
         }
         rings.push_back({math::add(t, math::scale(*n, tip)), p.shaftRadius});
         rings.push_back({math::add(t, math::scale(*n, p.tipHeight)), p.tipRadius});
-        rings.push_back({t, p.tipRadius});
+        const double inset = p.taperedContact
+            ? (std::min)(0.75 * p.tipHeight, 0.65 * p.tipRadius) : 0;
+        rings.push_back({math::add(t, math::scale(*n, inset)), p.tipRadius});
 
         return geometry::makeRingMesh(
-            rings, p.segments, geometry::RingPlane::Mitered
+            rings, p.segments, geometry::RingPlane::Mitered,
+            p.taperedContact ? std::optional<V>{t} : std::nullopt
         );
     }
 
@@ -452,7 +477,8 @@ namespace slicer::scene
         try
         {
             if (m_profile.spatial && intersects(
-                    body, m_profile.segments, *body.mesh, nullptr, nullptr, true))
+                    body, m_profile.segments, *body.mesh, nullptr, nullptr, true,
+                    nullptr, m_profile.taperedContact))
             {
                 m_trace->solid = Path::SelfHit;
                 return Path::SelfHit;
@@ -479,7 +505,8 @@ namespace slicer::scene
                 m_profile.segments,
                 object.mesh(),
                 &t.modelMatrix(),
-                &tip, false, object.faceTree()
+                &tip, false, object.faceTree(),
+                m_profile.spatial && m_profile.taperedContact
             )
                 ? Path::ModelHit
                 : Path::Clear;
@@ -547,7 +574,8 @@ namespace slicer::scene
                 if (intersects(
                         body,
                         draft.profile().segments,
-                        *peer.mesh
+                        *peer.mesh, nullptr, nullptr, false, nullptr,
+                        draft.profile().spatial && draft.profile().taperedContact
                     ))
                 {
                     return Path::PeerHit;
@@ -621,6 +649,285 @@ namespace slicer::scene
 
         return path;
     }
+
+    namespace
+    {
+        // Cheap conservative corridor tests in mesh coordinates. A blocked
+        // box may cost a detour. Only check() may approve a finished solid.
+        struct Corridor
+        {
+            V a, d, pad;
+
+            bool overlaps(const Box& box) const
+            {
+                double begin = 0, end = 1;
+                const auto slab = [&](double x, double v, double r,
+                                      double low, double high)
+                {
+                    low -= r;
+                    high += r;
+                    if (v == 0) return low <= x && x <= high;
+                    auto t = (low - x) / v;
+                    auto u = (high - x) / v;
+                    if (u < t) std::swap(t, u);
+                    begin = (std::max)(begin, t);
+                    end = (std::min)(end, u);
+                    return begin <= end;
+                };
+                return slab(a.x, d.x, pad.x, box.minimum.x, box.maximum.x) &&
+                       slab(a.y, d.y, pad.y, box.minimum.y, box.maximum.y) &&
+                       slab(a.z, d.z, pad.z, box.minimum.z, box.maximum.z);
+            }
+
+            bool hits(const geometry::Mesh& mesh, const geometry::FaceTree* tree,
+                      std::stop_token stop) const
+            {
+                return geometry::FaceTree::visit(mesh, tree,
+                    [&](const Box& b) { return overlaps(b); },
+                    [&](std::size_t i)
+                    {
+                        if (stop.stop_requested()) return true;
+                        const auto& face = mesh.faces()[i].indices;
+                        const auto& v = mesh.vertices();
+                        Box b{v[face[0]], v[face[0]]};
+                        b.include(v[face[1]]);
+                        b.include(v[face[2]]);
+                        return overlaps(b);
+                    });
+            }
+        };
+
+        // Keep the requested resolution. Reduce dimensions only when
+        // the larger envelope has no checked route.
+        std::vector<SupportProfile> sizesForIsland(SupportProfile p)
+        {
+            p.bends.clear();
+            p.spatial = true;
+            std::vector<SupportProfile> sizes{p};
+            const auto fit = [&](SupportProfile limit)
+            {
+                auto q = p;
+                q.footRadius = (std::min)(p.footRadius, limit.footRadius);
+                q.shaftRadius = (std::min)(p.shaftRadius, limit.shaftRadius);
+                q.tipRadius = (std::min)(p.tipRadius, limit.tipRadius);
+                q.footHeight = (std::min)(p.footHeight, limit.footHeight);
+                q.footTaperHeight = (std::min)(p.footTaperHeight, limit.footTaperHeight);
+                q.tipHeight = (std::min)(p.tipHeight, limit.tipHeight);
+                q.tipTaperHeight = (std::min)(p.tipTaperHeight, limit.tipTaperHeight);
+                const auto& last = sizes.back();
+                if (q.footRadius != last.footRadius || q.shaftRadius != last.shaftRadius ||
+                    q.tipRadius != last.tipRadius || q.footHeight != last.footHeight ||
+                    q.footTaperHeight != last.footTaperHeight || q.tipHeight != last.tipHeight ||
+                    q.tipTaperHeight != last.tipTaperHeight)
+                    sizes.push_back(std::move(q));
+            };
+            fit(supportPreset(SupportSize::Medium));
+            fit(supportPreset(SupportSize::Thin));
+            fit({1.0, 0.28, 0.13, 0.25, 0.35, 0.38, 0.16, p.segments});
+            fit({0.9, 0.22, 0.11, 0.20, 0.25, 0.25, 0.12, p.segments});
+            fit({0.75, 0.17, 0.10, 0.18, 0.24, 0.15, 0.10, p.segments});
+            fit({0.60, 0.12, 0.08, 0.15, 0.20, 0.10, 0.08, p.segments});
+            fit({0.50, 0.10, 0.06, 0.12, 0.15, 0.05, 0.05, p.segments});
+            return sizes;
+        }
+    }
+
+    std::optional<Support> SupportCollection::routeIsland(
+        const Support& seed, const ObjectState& object, const SceneState& scene,
+        std::stop_token stop, std::optional<SupportId> ignore,
+        const LayerCheck& layerCheck, std::optional<Support>* conflict) const
+    {
+        if (conflict) conflict->reset();
+        const auto& anchor = seed.anchor();
+        const auto point = anchor.worldPoint(object);
+        const auto normal = anchor.worldNormal(object);
+        const auto& requested = seed.profile();
+        if (stop.stop_requested() || !scene.printVolume() || !point || !normal ||
+            !(normal->z < 0 && point->z > 0) || !requested.spatial ||
+            !scene.printVolume()->check({*point, *point}).inside() ||
+            !(requested.footRadius > requested.shaftRadius &&
+              requested.shaftRadius > requested.tipRadius && requested.tipRadius > 0 &&
+              requested.footHeight > 0 && requested.footTaperHeight > 0 &&
+              requested.tipHeight > 0 && requested.tipTaperHeight > 0 &&
+              std::isfinite(requested.footRadius) && requested.segments >= 3 &&
+              std::isfinite(requested.footHeight + requested.footTaperHeight +
+                            requested.tipHeight + requested.tipTaperHeight)))
+            return std::nullopt;
+
+        const auto& inv = object.transform().inverseMatrix();
+        const auto x = math::transformDirection(inv, {1,0,0});
+        const auto y = math::transformDirection(inv, {0,1,0});
+        const auto z = math::transformDirection(inv, {0,0,1});
+        const V scale{std::hypot(x.x,y.x,z.x), std::hypot(x.y,y.y,z.y),
+                      std::hypot(x.z,y.z,z.z)};
+        const auto plate = buildPlateBounds(*scene.printVolume()).maximum;
+        const auto* pinned = std::get_if<FixedBase>(&seed.base());
+        std::vector<SupportResult> peers;
+        for (const auto& [id, peer] : m_items)
+        {
+            if (stop.stop_requested()) return std::nullopt;
+            if (id != ignore && peer.clearance(object, scene) == Path::Clear)
+                peers.push_back(peer.evaluate(object, scene));
+        }
+        const auto freeLine = [&](V a, V b, double radius)
+        {
+            if (stop.stop_requested()) return false;
+            const auto from = math::transformPoint(inv, a);
+            const auto to = math::transformPoint(inv, b);
+            const Corridor line{from, math::subtract(to, from), math::scale(scale, radius)};
+            if (line.hits(object.mesh(), object.faceTree(), stop)) return false;
+            const Corridor world{a, math::subtract(b, a), {radius,radius,radius}};
+            for (const auto& peer : peers)
+                if (world.overlaps(peer.bounds) && world.hits(*peer.mesh, nullptr, stop))
+                    return false;
+            return true;
+        };
+
+        for (auto p : sizesForIsland(requested))
+        {
+            if (stop.stop_requested()) break;
+            const double r = p.shaftRadius;
+            const double foot = p.footHeight + p.footTaperHeight + 2*r;
+            const V start = math::add(*point, math::scale(*normal,
+                p.tipHeight + p.tipTaperHeight + 2*r));
+            if (start.z <= foot) continue;
+
+            // Search downward, emit upward. The endpoints of each path
+            // are the two automatic elbows, not additional editor joints.
+            int trials = 0;
+            const auto attempt = [&](V base, std::vector<V> bends) -> std::optional<Support>
+            {
+                if (stop.stop_requested()) return std::nullopt;
+                if (++trials > 24) return std::nullopt;
+                auto q = p;
+                q.bends = std::move(bends);
+                for (int mode = int(p.taperedContact); mode <= 1; ++mode)
+                {
+                    q.taperedContact = mode == 1;
+                    Support draft(anchor, FixedBase{base.x, base.y}, q);
+                    const auto body = draft.evaluate(object, scene);
+                    if (!body.ready()) continue;
+                    if (body.aboveContact()) continue;
+                    const auto status = check(draft, object, scene, ignore);
+                    if (status == Path::Clear)
+                    {
+                        if (!stop.stop_requested() && (!layerCheck || layerCheck(body)))
+                            return draft;
+                        continue;
+                    }
+                    if (conflict && !*conflict && status != Path::Invalid)
+                        *conflict = draft;
+                    if (status != Path::ModelHit) break;
+                }
+                return std::nullopt;
+            };
+            const V initial{pinned ? pinned->x : start.x, pinned ? pinned->y : start.y, foot};
+            const auto lateral = [](V a, V b) { return std::hypot(a.x-b.x, a.y-b.y); };
+            const auto inside = [&](V a, double pad)
+            {
+                return std::abs(a.x) + pad <= plate.x && std::abs(a.y) + pad <= plate.y;
+            };
+            if (inside(initial, p.footRadius) && start.z-foot >= 0.30*lateral(start, initial))
+                if (auto result = attempt(initial, {})) return result;
+            if (!freeLine(start, start, r)) continue;
+
+            const auto column = [&](V a)
+            {
+                const V top{a.x,a.y,p.footHeight + p.footTaperHeight};
+                return inside(a, p.footRadius) &&
+                       freeLine({a.x,a.y,0}, top, p.footRadius) && freeLine(top, a, r);
+            };
+            const double step = r <= 0.10 ? 0.255 : (std::max)(0.38, 3.5*r);
+            // Try direct lines of sight to open columns before exploring
+            // a branching graph. Keep room for the foot taper and miter.
+            if (!pinned)
+            {
+                const double angle = std::atan2(start.y, start.x);
+                const double reach = (std::min)((start.z-foot) / 0.30, step*48);
+                for (double d = step; d <= reach && trials < 20; d += step)
+                {
+                    for (int i = 0; i < 16; ++i)
+                    {
+                        if (stop.stop_requested()) return std::nullopt;
+                        const auto a = angle + (i%2 ? -1 : 1)*((i+1)/2)*std::numbers::pi/8;
+                        V base{start.x+d*std::cos(a), start.y+d*std::sin(a), foot};
+                        if (!column(base)) continue;
+                        if (freeLine(start, base, r))
+                            if (auto result = attempt(base, {})) return result;
+                        for (double slope : {0.85, 0.55, 0.42, 0.30})
+                        {
+                            const V bend{base.x,base.y,start.z-d*slope};
+                            if (bend.z <= foot + r || !freeLine(start, bend, r) ||
+                                !freeLine(bend, base, r)) continue;
+                            if (auto result = attempt(base, {bend})) return result;
+                        }
+                    }
+                }
+            }
+
+            // A best-first search on successive height planes. Parents
+            // encode paths of arbitrary length. Bound work, not joint count.
+            struct Node { V pos; int x, y, level; std::size_t parent; double cost; };
+            using Entry = std::pair<double, std::size_t>;
+            std::priority_queue<Entry, std::vector<Entry>, std::greater<Entry>> todo;
+            std::vector<Node> nodes{{start, 0,0,0,0,0}};
+            std::set<std::tuple<int,int,int>> seen;
+            todo.emplace(0.0, 0);
+            const double dz = 0.43 * step;
+            for (int work = 0; !todo.empty() && work < 1500 && trials < 24; ++work)
+            {
+                if (stop.stop_requested()) return std::nullopt;
+                const auto index = todo.top().second;
+                todo.pop();
+                const auto node = nodes[index];
+                const V at = node.pos;
+                const V goal = pinned ? initial : V{at.x,at.y,foot};
+                if (index && at.z > foot && at.z-foot >= 0.30*lateral(at, goal) &&
+                    column(goal) && freeLine(at, goal, r))
+                {
+                    std::vector<V> path;
+                    for (auto k = index; k; k = nodes[k].parent) path.push_back(nodes[k].pos);
+                    path.push_back(start);
+                    std::vector<V> bends;
+                    // Remove unnecessary turns, retaining the actual
+                    // waypoints wherever a shortcut would cross an obstacle.
+                    V last = goal;
+                    for (std::size_t k = 0; k < path.size();)
+                    {
+                        auto j = path.size()-1;
+                        while (j > k && !freeLine(last, path[j], r)) --j;
+                        last = path[j];
+                        if (j+1 < path.size()) bends.push_back(last);
+                        k = j+1;
+                    }
+                    if (auto result = attempt(goal, bends)) return result;
+                    path.pop_back();
+                    if (path.size() != bends.size())
+                        if (auto result = attempt(goal, path)) return result;
+                }
+                const int layer = node.level+1;
+                const double height = start.z-dz*layer;
+                if (height <= foot + r) continue;
+                for (int i=-1; i<=1; ++i)
+                for (int j=-1; j<=1; ++j)
+                {
+                    const int u=node.x+i, v=node.y+j;
+                    const auto key = std::make_tuple(u,v,layer);
+                    if (seen.contains(key)) continue;
+                    const V b{start.x+u*step, start.y+v*step, height};
+                    if (!inside(b,r) || !freeLine(at,b,r)) continue;
+                    seen.insert(key);
+                    const double cost = node.cost + math::norm(math::subtract(at,b));
+                    const double estimate = pinned ? math::norm(math::subtract(initial,b)) :
+                        height-foot - 0.85*lateral(start,b);
+                    todo.emplace(cost + estimate, nodes.size());
+                    nodes.push_back({b,u,v,layer,index,cost});
+                }
+            }
+        }
+        return std::nullopt;
+    }
+
     // =========================================================
     // MANUAL SUPPORT ROUTE SUGGESTION
     // =========================================================
