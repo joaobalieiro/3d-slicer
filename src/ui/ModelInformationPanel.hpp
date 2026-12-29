@@ -4,6 +4,7 @@
 #include <QString>
 
 class QLabel;
+class Viewport;
 
 namespace slicer::io
 {
@@ -17,11 +18,9 @@ namespace slicer::io
  * Presents the source filename, detected file format,
  * vertex count, triangle count and Cartesian dimensions.
  *
- * Reads previously calculated geometric metadata without
- * copying mesh buffers or executing geometric algorithms.
- *
- * Does not own the imported model or retain a pointer
- * to its underlying geometry.
+ * Model labels use cached metadata. The optional stack control retains
+ * one immutable result and runs geometry calculations off the GUI thread.
+ * During the job it keeps the imported model alive by shared ownership.
  *
  * All interface operations must occur on the GUI thread.
  */
@@ -33,9 +32,10 @@ public:
      *
      * @param parent Optional parent widget responsible
      *        for ownership.
+     * @param viewport Enables slicing when attached to a workspace.
      */
     explicit ModelInformationPanel(
-        QWidget* parent = nullptr
+        QWidget* parent = nullptr, Viewport* viewport = nullptr
     );
 
     /**

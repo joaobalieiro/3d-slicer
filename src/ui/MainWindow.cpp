@@ -107,7 +107,7 @@ MainWindow::MainWindow(QWidget* parent)
     // =========================================================
 
     m_modelInformationPanel =
-        new ModelInformationPanel(tabs);
+        new ModelInformationPanel(tabs,m_viewport);
 
     tabs->addTab(
         m_modelInformationPanel,

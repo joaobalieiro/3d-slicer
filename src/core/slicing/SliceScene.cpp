@@ -10,7 +10,7 @@
 #include <stdexcept>
 #include <utility>
 
-#include "geometry/MeshTopology.hpp"
+#include <cstdint>
 
 namespace slicer::slicing
 {
@@ -112,6 +112,7 @@ namespace slicer::slicing
             const scene::AffineMap map(object.transform());
             const auto& local = object.mesh();
             auto world = std::make_shared<geometry::Mesh>();
+            world->reserveVertices(local.vertexCount());
             world->reserveFaces(local.faceCount());
 
             // Keep both index spaces intact, including unused OBJ vertices.
@@ -136,8 +137,92 @@ namespace slicer::slicing
             ++issue.count;
         }
 
+        // Capture only needs counts and the original duplicate witness.
+        // Bucket each directed occurrence by the smaller vertex. Store
+        // (larger vertex, 3 * face + corner) in one contiguous array.
+        template<class Index>
+        void inspectEdges(const geometry::Mesh& mesh, const SliceOrigin& source,
+                          Diagnostics& diagnostics, const StackControl& work)
+        {
+            struct Link { Index high, corner; };
+            const auto& faces = mesh.faces();
+            std::vector<Index> offsets(mesh.vertexCount()+1);
+            const auto visit = [&](auto use)
+            {
+                for (std::size_t i=0; i<faces.size(); ++i)
+                {
+                    if ((i & 16383u)==0) work.checkpoint();
+                    const auto& t = faces[i].indices;
+                    if (t[0]==t[1] || t[0]==t[2] || t[1]==t[2]) continue;
+                    for (unsigned e=0; e<3; ++e)
+                    {
+                        auto a=t[e], b=t[(e+1)%3];
+                        if (a>b) std::swap(a,b);
+                        use(a, static_cast<Index>(b), static_cast<Index>(3*i+e));
+                    }
+                }
+            };
+            visit([&](std::size_t a, Index, Index){ ++offsets[a]; });
+            Index total=0;
+            for (std::size_t i=0; i<offsets.size(); ++i)
+            {
+                if ((i & 65535u)==0) work.checkpoint();
+                total += offsets[i];
+                offsets[i] = total;
+            }
+            std::vector<Link> links(total);
+            // Filling from the end turns each end offset into a start.
+            visit([&](std::size_t a, Index b, Index c)
+            {
+                links[--offsets[a]] = {b,c};
+            });
+
+            std::size_t open=0, nonManifold=0, winding=0;
+            SliceDiagnostic duplicate{SliceIssue::DuplicateFace, source, {}, 0};
+            std::size_t firstDuplicate = faces.size();
+            for (std::size_t a=0; a<mesh.vertexCount(); ++a)
+            {
+                if ((a & 8191u)==0) work.checkpoint();
+                const auto begin=offsets[a], end=offsets[a+1];
+                if (begin==end) continue;
+                std::sort(links.begin()+begin, links.begin()+end,
+                          [](Link x, Link y) { return x.high<y.high; });
+                for (std::size_t i=begin, j; i<end; i=j)
+                {
+                    j=i+1;
+                    while (j<end && links[j].high==links[i].high) ++j;
+                    if (j-i==1) { ++open; continue; }
+                    if (j-i>2) { ++nonManifold; continue; }
+                    auto u=links[i].corner, v=links[i+1].corner;
+                    if (u>v) std::swap(u,v);
+                    const auto& left=faces[u/3].indices;
+                    const auto& right=faces[v/3].indices;
+                    winding += (left[u%3]==a)==(right[v%3]==a);
+                    // Match the full report's convention: visit the lower
+                    // face ID's first edge only, in original face order.
+                    if (u%3==0 && left[2]==right[(v%3+2)%3])
+                    {
+                        ++duplicate.count;
+                        if (u/3<firstDuplicate)
+                        {
+                            firstDuplicate=u/3;
+                            duplicate.face=v/3;
+                        }
+                    }
+                }
+            }
+            const auto report = [&](SliceIssue issue, std::size_t count)
+            {
+                if (count) diagnostics.push_back({issue, source, {}, count});
+            };
+            report(SliceIssue::OpenBoundary,open);
+            report(SliceIssue::NonManifoldEdge,nonManifold);
+            report(SliceIssue::InconsistentWinding,winding);
+            if (duplicate.count) diagnostics.push_back(duplicate);
+        }
+
         void inspectMesh(const SliceSolid& solid, Diagnostics& diagnostics,
-                         const geometry::Mesh* local)
+                         const geometry::Mesh* local, const StackControl& work)
         {
             const auto& mesh = *solid.mesh;
             const auto source = solid.origin;
@@ -151,6 +236,7 @@ namespace slicer::slicing
             {
                 try
                 {
+                    if ((i & 16383u)==0) work.checkpoint();
                     // Rotation can make collinear points appear noncollinear
                     // after rounding. An invertible pose preserves exact rank.
                     const double area = geometry::faceArea(mesh, i);
@@ -170,38 +256,12 @@ namespace slicer::slicing
             if (flat.count) diagnostics.push_back(flat);
             if (overflow.count) diagnostics.push_back(overflow);
 
-            const auto topology = geometry::analyzeTopology(mesh);
-            const auto report = [&](SliceIssue issue, std::size_t count)
-            {
-                if (count) diagnostics.push_back({issue, source, {}, count});
-            };
-            report(SliceIssue::OpenBoundary, topology.boundaryEdgeCount);
-            report(SliceIssue::NonManifoldEdge, topology.nonManifoldEdgeCount);
-            report(SliceIssue::InconsistentWinding,
-                   topology.inconsistentWindingEdgeCount);
-
-            // Two opposite copies of a triangle can pass every edge count.
-            // For a two-face edge compare its two triangles once, via the
-            // first edge of the lower face ID. Higher incidence is already
-            // diagnosed as non-manifold. No second hash table is needed.
-            SliceDiagnostic duplicate{SliceIssue::DuplicateFace, source, {}, 0};
-            for (std::size_t i = 0; i < mesh.faceCount(); ++i)
-            {
-                const auto& edges = topology.faceEdges[i];
-                if (!edges) continue;
-                const auto& pair = topology.edges[edges->front()].incidences;
-                if (pair.size() != 2) continue;
-                const auto other = pair[0].faceIndex == i
-                    ? pair[1].faceIndex : pair[0].faceIndex;
-                if (other <= i) continue;
-                const auto& a = mesh.faces()[i].indices;
-                const auto& b = mesh.faces()[other].indices;
-                if (std::is_permutation(a.begin(), a.end(), b.begin(), b.end()))
-                {
-                    recordFace(duplicate, other);
-                }
-            }
-            if (duplicate.count) diagnostics.push_back(duplicate);
+            work.checkpoint();
+            constexpr auto limit = (std::numeric_limits<std::uint32_t>::max)();
+            if (mesh.faceCount() <= limit/3 && mesh.vertexCount() <= limit)
+                inspectEdges<std::uint32_t>(mesh,source,diagnostics,work);
+            else
+                inspectEdges<std::size_t>(mesh,source,diagnostics,work);
         }
     }
 
@@ -209,8 +269,9 @@ namespace slicer::slicing
         std::span<const SlicePart> parts,
         const scene::SceneState& session,
         double height,
-        std::uint64_t revision)
+        std::uint64_t revision, StackControl work)
     {
+        work.checkpoint();
         const auto volume = session.printVolume();
         std::vector<SliceSolid> solids;
         std::optional<geometry::AABB> bounds;
@@ -246,7 +307,7 @@ namespace slicer::slicing
                 const auto check = volume->check(solid.bounds);
                 if (!check.inside()) diagnostics.push_back({check, solid.origin});
             }
-            inspectMesh(solid, diagnostics, local);
+            inspectMesh(solid, diagnostics, local, work);
             if (!bounds)
             {
                 bounds = solid.bounds;
@@ -271,7 +332,13 @@ namespace slicer::slicing
             {
                 try
                 {
-                    append({owner, worldCopy(part.object), *surface}, &part.object.mesh());
+                    work.checkpoint();
+                    auto mesh = worldCopy(part.object,work.stop);
+                    work.checkpoint();
+                    const bool unchanged = part.object.transform().modelMatrix().elements()
+                                         == math::identity().elements();
+                    append({owner, std::move(mesh), *surface},
+                           unchanged ? nullptr : &part.object.mesh());
                 }
                 catch (const std::overflow_error&)
                 {
@@ -288,6 +355,7 @@ namespace slicer::slicing
 
             for (const auto& [id, support] : part.supports.items())
             {
+                work.checkpoint();
                 const SliceOrigin source{part.id, id};
                 const auto body = support.evaluate(part.object, session);
                 if (!body.placement.ready())
@@ -313,6 +381,7 @@ namespace slicer::slicing
                 append({source, body.mesh, body.bounds}, nullptr);
             }
         }
+        work.checkpoint();
         return finish();
     }
 

@@ -1,6 +1,12 @@
 #include "ImportTestSupport.hpp"
 #include "geometry/MeshPrimitives.hpp"
 #include "slicing/SliceScene.hpp"
+#include "geometry/MeshTopology.hpp"
+#include "scene/PoseHistory.hpp"
+#include "slicing/SliceLayer.hpp"
+
+#include <random>
+#include <algorithm>
 
 #include <limits>
 #include <numbers>
@@ -534,6 +540,114 @@ namespace
                    has(data, SliceIssue::CrossPartSupportChecksPending, SliceOrigin{42});
         });
     }
+
+    void testStackWork(tests::TestRunner& run)
+    {
+        const auto cube = geometry::makeCube(10);
+        const auto object = placed(cube, {0, 0, 5});
+        const auto scene = capture(object, limits());
+        const auto preview = capture(object, SceneState{});
+
+        run.run("Compact capture matches reference edge counts and duplicate IDs", [&]
+        {
+            std::mt19937 random(449);
+            for (unsigned sample=0; sample<128; ++sample)
+            {
+                geometry::Mesh mesh;
+                for (int i=0; i<18; ++i)
+                    mesh.addVertex({double(i%5), double(i/5), double(i%3)});
+                for (unsigned i=0; i<sample%60+2; ++i)
+                {
+                    const auto a=random()%18, b=random()%18, c=random()%18;
+                    mesh.addFace(a,b,c);
+                    if (i%7==0) mesh.addFace(c,b,a);
+                }
+                const auto data=capture(placed(mesh,{0,0,3}),limits());
+                const auto topology=geometry::analyzeTopology(mesh);
+                std::size_t duplicateCount=0;
+                std::optional<std::size_t> witness;
+                for (std::size_t i=0; i<mesh.faceCount(); ++i)
+                {
+                    const auto& edges=topology.faceEdges[i];
+                    if (!edges) continue;
+                    const auto& pair=topology.edges[edges->front()].incidences;
+                    if (pair.size()!=2) continue;
+                    const auto other=pair[0].faceIndex==i ?
+                        pair[1].faceIndex : pair[0].faceIndex;
+                    if (other<=i) continue;
+                    const auto& a=mesh.faces()[i].indices;
+                    const auto& b=mesh.faces()[other].indices;
+                    if (std::is_permutation(a.begin(),a.end(),b.begin(),b.end()))
+                    {
+                        if (!duplicateCount) witness=other;
+                        ++duplicateCount;
+                    }
+                }
+                const auto matches=[&](SliceIssue issue, std::size_t count,
+                                       std::optional<std::size_t> face={})
+                {
+                    for (const auto& d : data->diagnostics)
+                    {
+                        const auto* item=std::get_if<SliceIssue>(&d.reason);
+                        if (item && *item==issue)
+                            return count>0 && d.count==count && d.face==face;
+                    }
+                    return count==0;
+                };
+                if (!matches(SliceIssue::OpenBoundary,topology.boundaryEdgeCount) ||
+                    !matches(SliceIssue::NonManifoldEdge,topology.nonManifoldEdgeCount) ||
+                    !matches(SliceIssue::InconsistentWinding,topology.inconsistentWindingEdgeCount) ||
+                    !matches(SliceIssue::DuplicateFace,duplicateCount,witness))
+                    return false;
+            }
+            return true;
+        });
+        run.run("Cancellation interrupts capture, measurement and inspection", [&]
+        {
+            std::stop_source stopped;
+            stopped.request_stop();
+            const StackControl work{stopped.get_token()};
+            const SupportCollection empty;
+            const SlicePart parts[]={{1,object,empty}};
+            const auto interrupted=[](auto task)
+            {
+                try { task(); }
+                catch (const SliceCancelled&) { return true; }
+                return false;
+            };
+            return interrupted([&]{ (void)captureSliceScene(parts,limits(),1,1,work); }) &&
+                   interrupted([&]{ (void)measureStack(scene,StackMode::MetricsOnly,work); }) &&
+                   interrupted([&]{ (void)inspectStack(preview,work); });
+        });
+        run.run("Progress counts finished layers without approving provisional geometry", [&]
+        {
+            std::atomic<std::size_t> count{};
+            const StackControl work{{},&count};
+            const auto measured=measureStack(scene,StackMode::WithDiagnostics,work);
+            if (!std::holds_alternative<StackMetrics>(measured) || count!=10) return false;
+            count=0;
+            const auto report=inspectStack(preview,work);
+            return count==10 && report.checked==10 && report.unresolved==0 &&
+                   !report.first && std::holds_alternative<StackFailure>(measureStack(preview));
+        });
+        run.run("Undo and redo invalidate captured versions even for the same pose", [&]
+        {
+            PoseHistory history;
+            auto pose=object.transform().pose();
+            history.reset(pose);
+            const auto version=history.revision();
+            history.record(pose);
+            if (history.revision()!=version) return false;
+            pose.translation.x+=1;
+            history.record(pose);
+            const auto accept=[](const auto&){};
+            return history.revision()==version+1 &&
+                   history.restore(PoseHistory::Direction::Undo,accept) &&
+                   history.revision()==version+2 &&
+                   history.restore(PoseHistory::Direction::Redo,accept) &&
+                   history.revision()==version+3;
+        });
+    }
 }
 
 int main()
@@ -543,5 +657,6 @@ int main()
     testParts(runner);
     testGeometry(runner);
     testSupports(runner);
+    testStackWork(runner);
     return runner.finish();
 }

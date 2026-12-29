@@ -58,6 +58,10 @@ namespace slicer::geometry
          */
         void reserveFaces(std::size_t count);
 
+        /// Reserve vertex storage without changing vertex IDs or size.
+        /// May invalidate references and throw on insufficient capacity.
+        void reserveVertices(std::size_t count) { m_vertices.reserve(count); }
+
         /**
          * @brief Inserts a vertex into the mesh.
          *

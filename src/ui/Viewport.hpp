@@ -653,6 +653,7 @@ private:
     // Persistent manual support definitions.
     // CPU geometry remains independent of the OpenGL context.
     friend class SupportPanel;
+    friend class StackPanel;
 
     // =========================================================
     // SUPPORT MANIPULATION

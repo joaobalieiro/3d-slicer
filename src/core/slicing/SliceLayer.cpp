@@ -631,10 +631,42 @@ namespace slicer::slicing
         };
     }
 
-    StackResult measureStack(
-        std::shared_ptr<const SliceScene> scene, StackMode mode
-    )
+    StackInspection inspectStack(std::shared_ptr<const SliceScene> scene,
+                                 StackControl work)
     {
+        work.checkpoint();
+        if (!scene || scene->state()==SliceState::Invalid)
+            throw std::invalid_argument("A usable capture is required.");
+        StackInspection report{};
+        std::vector<SectionSweep> sweeps;
+        sweeps.reserve(scene->solids.size());
+        for (const auto& solid : scene->solids)
+        {
+            work.checkpoint();
+            sweeps.emplace_back(solid, scene->plan, work);
+        }
+        for (std::size_t i=0; i<scene->plan.size(); ++i)
+        {
+            work.checkpoint();
+            auto layer=makeLayer(scene,i,sweeps);
+            const auto& g=layer.geometry;
+            if (!g || !g->parts.area || !g->supports.area || !g->overlap.area ||
+                !g->total.area || !g->overlay.graph.collapsed.empty())
+            {
+                if (!report.unresolved) report.first=i;
+                ++report.unresolved;
+            }
+            ++report.checked;
+            work.advance(report.checked);
+        }
+        work.checkpoint();
+        return report;
+    }
+
+    StackResult measureStack(
+        std::shared_ptr<const SliceScene> scene, StackMode mode, StackControl work)
+    {
+        work.checkpoint();
         using Reason = StackFailure::Reason;
 
         if (!scene || scene->state() == SliceState::Invalid)
@@ -652,7 +684,7 @@ namespace slicer::slicing
         std::vector<SectionSweep> sweeps;
         sweeps.reserve(scene->solids.size());
         for (const auto& solid : scene->solids)
-            sweeps.emplace_back(solid, out.plan);
+            sweeps.emplace_back(solid, out.plan, work);
 
         StackTracker tracker;
         if (mode == StackMode::WithSupport || mode == StackMode::WithDiagnostics)
@@ -669,6 +701,7 @@ namespace slicer::slicing
 
         for (std::size_t i = 0; i < out.plan.size(); ++i)
         {
+            work.checkpoint();
             auto layer = makeLayer(scene, i, sweeps);
 
             if (!layer.geometry)
@@ -712,6 +745,7 @@ namespace slicer::slicing
 
             if (out.support || out.voids)
                 tracker.append(out, layer);
+            work.advance(i+1);
         }
 
         if (out.voids)
@@ -732,6 +766,7 @@ namespace slicer::slicing
         out.addedMm3 = added.value();
 
         out.totalMm3 = total.value();
+        work.checkpoint();
 
         return out;
     }

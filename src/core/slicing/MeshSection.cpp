@@ -345,7 +345,7 @@ namespace slicer::slicing
         }
     }
 
-    SectionSweep::SectionSweep(SliceSolid solid, LayerPlan plan)
+    SectionSweep::SectionSweep(SliceSolid solid, LayerPlan plan, StackControl work)
         : m_solid(std::move(solid)), m_plan(plan)
     {
         if (!m_solid.mesh || !m_solid.mesh->faceCount() ||
@@ -357,6 +357,7 @@ namespace slicer::slicing
             box.minimum.z > box.maximum.z)
             throw std::invalid_argument("Invalid vertical bounds.");
 
+        work.checkpoint();
         m_first = firstSample(plan, box.minimum.z);
         m_stop = firstSample(plan, box.maximum.z);
         const auto& mesh = *m_solid.mesh;
@@ -373,6 +374,7 @@ namespace slicer::slicing
         for (auto f = count; f != 0;)
         {
             --f;
+            if ((f & 16383u)==0) work.checkpoint();
             const auto& ids = mesh.faces()[f].indices;
             const double a = vertices[ids[0]].z;
             const double b = vertices[ids[1]].z;

@@ -279,9 +279,22 @@ namespace slicer::slicing
         StackFailure
     >;
 
+    /// Section diagnostics only. No material total is inferred from a subset.
+    struct StackInspection
+    {
+        std::size_t checked{}, unresolved{};
+        std::optional<std::size_t> first{}; ///< First unresolved sample, zero-based.
+    };
+
+    /// Sweep a usable capture, retaining only the current layer and face schedule.
+    /// Throws SliceCancelled on cancellation and invalid_argument on an invalid scene.
+    [[nodiscard]] StackInspection inspectStack(
+        std::shared_ptr<const SliceScene> scene, StackControl work = {});
+
     /**
      * @brief Integrate an immutable scene from Z = 0 to plan.top() in mm.
      * @return Complete metrics or the first failure, never partial volumes.
+     * @throws SliceCancelled if cancelled before publishing the complete stack.
      * @throws std::logic_error for inconsistent Boolean topology.
      *
      * Each of N samples is sliced once, using one SectionSweep per
@@ -299,6 +312,7 @@ namespace slicer::slicing
      */
     [[nodiscard]] StackResult measureStack(
         std::shared_ptr<const SliceScene> scene,
-        StackMode mode = StackMode::MetricsOnly
+        StackMode mode = StackMode::MetricsOnly,
+        StackControl work = {}
     );
 }

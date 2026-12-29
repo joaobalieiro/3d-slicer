@@ -1,6 +1,8 @@
 #pragma once
 
 #include <cstddef>
+#include <atomic>
+#include <exception>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -13,6 +15,29 @@
 
 namespace slicer::slicing
 {
+    /// Cooperative termination. A cancelled job publishes no partial result.
+    struct SliceCancelled final : std::exception
+    {
+        const char* what() const noexcept override { return "Slicing cancelled."; }
+    };
+
+    /// One job per counter. The caller owns the optional counter until return.
+    /// The counter measures completed sampled layers, excluding capture.
+    struct StackControl
+    {
+        std::stop_token stop{};
+        std::atomic<std::size_t>* completed{};
+
+        void checkpoint() const
+        {
+            if (stop.stop_requested()) throw SliceCancelled{};
+        }
+        void advance(std::size_t count) const noexcept
+        {
+            if (completed) completed->store(count,std::memory_order_relaxed);
+        }
+    };
+
     /** @brief One geometric integration interval in world millimeters. */
     struct LayerInterval
     {
@@ -161,15 +186,17 @@ namespace slicer::slicing
      * @param session Applied limits. No camera, cut or draft is consulted.
      * @param height Nominal layer height in mm.
      * @param revision Scene and parameter revision for future result matching.
+     * @param work Optional cancellation token. Capture does not count layers.
+     * @throws SliceCancelled if a stop request is observed.
      * @return Immutable data that can outlive every input. Inspect state()
      *         before using it. Rejected supports are identified and excluded.
      *
      * @pre No concurrent access to the mutable support caches during capture.
      * @throws std::bad_alloc or std::length_error on storage failure.
      *
-     * Expected O(V + F) geometry work plus support validation and O(P log P)
-     * ID checks for P parts. Topology hashing can take O(F^2) in the worst
-     * case. O(V + F + P) geometry storage plus diagnostics, independent of
+     * O(V + F log(1+D)) for maximum vertex degree D, plus validation of
+     * supports and O(P log P) ID checks for P parts. Storage for geometry
+     * and incidence buckets is O(V + F + P), independent of
      * the layer count. This does not certify manifold vertices, global
      * orientation, self-intersections or material occupancy.
      */
@@ -177,7 +204,8 @@ namespace slicer::slicing
         std::span<const SlicePart> parts,
         const scene::SceneState& session,
         double height,
-        std::uint64_t revision
+        std::uint64_t revision,
+        StackControl work = {}
     );
 
     struct MeshIsland

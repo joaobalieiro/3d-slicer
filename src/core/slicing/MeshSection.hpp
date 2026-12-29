@@ -112,7 +112,8 @@ namespace slicer::slicing
     class SectionSweep final
     {
     public:
-        SectionSweep(SliceSolid solid, LayerPlan plan);
+        /// Throws SliceCancelled at a scheduling checkpoint if requested.
+        SectionSweep(SliceSolid solid, LayerPlan plan, StackControl work = {});
 
         /// Advance once, including empty layers. Discard on a failed cut.
         /// @throws std::out_of_range after the last layer.

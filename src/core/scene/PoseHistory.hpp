@@ -8,6 +8,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 
 namespace slicer::scene
@@ -34,6 +35,9 @@ namespace slicer::scene
     public:
         using Pose = Transform::Pose;
 
+        /// Changes only on a reset, a committed edit, undo or redo.
+        [[nodiscard]] std::uint64_t revision() const noexcept { return m_revision; }
+
         /**
          * @brief Supported history navigation directions.
          */
@@ -53,6 +57,7 @@ namespace slicer::scene
          */
         void reset(const Pose& initial) noexcept
         {
+            ++m_revision;
             m_first = 0;
             m_cursor = 0;
             m_last = 0;
@@ -249,6 +254,7 @@ namespace slicer::scene
             m_changes[
                 (m_first + m_cursor) % CAPACITY
             ] = std::move(op);
+            ++m_revision;
         }
 
     public:
@@ -342,6 +348,7 @@ namespace slicer::scene
 
             // Commit cursor movement only after success.
             m_cursor = next;
+            ++m_revision;
 
             return true;
         }
@@ -362,6 +369,7 @@ namespace slicer::scene
         > m_changes{};
 
         // Physical index of the oldest reachable pose.
+        std::uint64_t m_revision = 0;
         std::size_t m_first = 0;
 
         // Logical index of the current committed pose.
