@@ -629,5 +629,99 @@ int main()
         return r.clean() && r.loops.size() == 300 && r.loops.front().front() == 4*299;
     });
 
+    run.run("Bucket boundaries keep close crossings in exact X order", []
+    {
+        MeshSection s{{6}, 0};
+        constexpr std::size_t pairs = 144;
+        for (std::size_t i = 0; i < pairs; ++i)
+        {
+            const double x = 4.0 * static_cast<double>(pairs - i);
+            const double x1 = std::nextafter(x, x + 1.0);
+            const auto k = 4 * i;
+            s.segments.push_back({{x1, 0, {k,k}}, {x+2, 2, {k+1,k+1}}, 2*i});
+            s.segments.push_back({{x, 2, {k+2,k+2}}, {x+2, 0, {k+3,k+3}}, 2*i+1});
+        }
+        const auto r = buildContours(std::move(s));
+        if (r.diagnostics.size() != 5 * pairs)
+            return false;
+        for (std::size_t j = 0; j < pairs; ++j)
+        {
+            const auto i = pairs - 1 - j;
+            const auto& d = r.diagnostics[4*pairs + j];
+            if (d.issue != ContourIssue::Crossing || d.segment != 2*i+1 || d.other != 2*i)
+                return false;
+        }
+        return true;
+    });
+
+    run.run("Extreme finite bounds retain every open end", []
+    {
+        MeshSection s{{3}, 0};
+        const auto limit = (std::numeric_limits<double>::max)();
+        for (std::size_t i = 0; i < 256; ++i)
+        {
+            const auto k = 2*i;
+            const double x = i == 0 ? -limit : i == 1 ? limit : static_cast<double>(i);
+            s.segments.push_back({{x, 0, {k,k}}, {x, 1, {k+1,k+1}}, i});
+        }
+        const auto r = buildContours(std::move(s));
+        return r.diagnostics.size() == 512 &&
+            std::all_of(r.diagnostics.begin(), r.diagnostics.end(),
+                [](const auto& d) { return d.issue == ContourIssue::OpenEnd; });
+    });
+
+    run.run("A subnormal projection range keeps distinct coordinates", []
+    {
+        MeshSection s{{4}, 1};
+        const auto step = (std::numeric_limits<double>::denorm_min)();
+        for (std::size_t i = 0; i < 192; ++i)
+        {
+            const auto k = 2*i;
+            const double x = step * static_cast<double>(191 - i);
+            s.segments.push_back({{x, 0, {k,k}}, {x, 1, {k+1,k+1}}, i});
+        }
+        const auto r = buildContours(std::move(s));
+        return r.diagnostics.size() == 384 && !has(r, ContourIssue::ContactOrAmbiguity);
+    });
+
+    run.run("A directed joint turning back along the same line stays ambiguous", []
+    {
+        for (bool reverse : {false, true})
+        {
+            MeshSection s{{4}, 0};
+            s.segments.push_back({{0, 0, {0,0}}, {3, 3, {1,1}}, 0});
+            s.segments.push_back({{3, 3, {1,1}}, {1, 1, {2,2}}, 1});
+            if (reverse)
+                for (auto& e : s.segments)
+                    std::swap(e.from, e.to);
+            const auto r = buildContours(std::move(s));
+            if (!has(r, ContourIssue::ContactOrAmbiguity) ||
+                r.diagnostics.size() != 3 || !r.loops.empty())
+                return false;
+        }
+        return true;
+    });
+
+    run.run("Large shuffled contours keep a sharp corner and a straight seam", []
+    {
+        MeshSection s{{8}, 0};
+        for (std::size_t i = 0; i < 64; ++i)
+        {
+            const auto k = i * 5;
+            const double x = 6 * static_cast<double>((i * 13) % 64);
+            addLoop(s, {{x,0,{k,k}}, {x+2,0,{k+1,k+1}}, {x+4,0,{k+2,k+2}},
+                        {x+1,1,{k+3,k+3}}, {x,2,{k+4,k+4}}});
+        }
+        std::reverse(s.segments.begin(), s.segments.end());
+        const auto r = buildContours(std::move(s));
+        if (!r.clean() || r.loops.size() != 64)
+            return false;
+        for (std::size_t i = 0; i < 64; ++i)
+            if (r.loops[i].size() != 5 || signedArea(r, r.loops[i]) != 3 ||
+                r.section.segments[r.loops[i].front()].face != i * 5)
+                return false;
+        return true;
+    });
+
     return run.finish();
 }

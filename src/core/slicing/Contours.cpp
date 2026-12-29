@@ -92,6 +92,66 @@ namespace slicer::slicing
         // SEGMENT INTERSECTION CLASSIFICATION
         // =====================================================
 
+        // Partition only the index list. The full coordinates and source
+        // indices still order every bucket, including coincident endpoints.
+        template<class Low, class Less>
+        void orderProjection(std::vector<std::size_t>& order, Low low, Less less)
+        {
+            using Id = std::size_t;
+            const auto n = order.size();
+            if (n < 192)
+            {
+                std::sort(order.begin(), order.end(), less);
+                return;
+            }
+
+            double lo = low(order.front()), hi = lo;
+            for (const auto i : order)
+            {
+                const double x = low(i);
+                lo = (std::min)(lo, x);
+                hi = (std::max)(hi, x);
+            }
+
+            const Id count = (std::min)(n / 4, Id{16384});
+            const double span = hi - lo;
+            if (!std::isnormal(span))
+            {
+                std::sort(order.begin(), order.end(), less);
+                return;
+            }
+
+            const double scale = static_cast<double>(count) / span;
+            if (!std::isnormal(scale))
+            {
+                std::sort(order.begin(), order.end(), less);
+                return;
+            }
+
+            const auto bin = [&](Id i)
+            {
+                return (std::min)(static_cast<Id>((low(i) - lo) * scale), count - 1);
+            };
+            std::vector<Id> offsets(count);
+            for (Id i : order)
+                ++offsets[bin(i)];
+            Id sum = 0;
+            for (auto& offset : offsets)
+                sum += std::exchange(offset, sum);
+
+            std::vector<Id> sorted(n);
+            for (Id i : order)
+                sorted[offsets[bin(i)]++] = i;
+            Id first = 0;
+            for (Id last : offsets)
+            {
+                if (last - first > 1)
+                    std::sort(sorted.data() + first, sorted.data() + last, less);
+                first = last;
+            }
+            order.swap(sorted);
+        }
+
         // The caller already checked overlap in X.
         std::optional<ContourIssue> conflict(
             const SectionSegment& a,
@@ -119,16 +179,39 @@ namespace slicer::slicing
                 return std::nullopt;
             }
 
-            // When the boxes meet at one common directed endpoint,
-            // a side test at the exact start is zero, so this pair
-            // cannot cross. A matching key alone is insufficient.
+            // At a shared directed joint one signed distance is exactly
+            // zero. If both edges continue across their major axis,
+            // intersection and backtracking are both excluded.
             const auto joint = [](const SectionPoint& p, const SectionPoint& q)
             {
                 return p.key == q.key && p.x == q.x && p.y == q.y;
             };
-            if (low == high && (std::max)(left(a), left(b)) == (std::min)(right(a), right(b)) &&
-                (joint(a.from, b.to) || joint(b.from, a.to)))
-                return std::nullopt;
+            const auto alongX = [](const SectionSegment& edge)
+            {
+                return std::abs(edge.to.x - edge.from.x) >=
+                       std::abs(edge.to.y - edge.from.y);
+            };
+            const auto separated = [&]
+            {
+                const bool splitX =
+                    (std::max)(left(a), left(b)) == (std::min)(right(a), right(b));
+                const bool splitY = low == high;
+                return (splitX && splitY) ||
+                       (splitX && alongX(a) && alongX(b)) ||
+                       (splitY && !alongX(a) && !alongX(b));
+            };
+            if (joint(a.from, b.to))
+            {
+                if (separated() || side(a, b.from) || side(b, a.to) || side(b, a.from))
+                    return std::nullopt;
+                return ContourIssue::ContactOrAmbiguity;
+            }
+            if (joint(b.from, a.to))
+            {
+                if (separated() || side(b, a.from) || side(a, b.to) || side(a, b.from))
+                    return std::nullopt;
+                return ContourIssue::ContactOrAmbiguity;
+            }
 
             const int u = side(a, b.from);
             const int v = side(a, b.to);
@@ -158,27 +241,8 @@ namespace slicer::slicing
             // triangle seam. Reject possible backtracking.
             if (shared)
             {
-                const auto alongX = [](const SectionSegment& edge)
-                {
-                    return std::abs(edge.to.x - edge.from.x) >=
-                           std::abs(edge.to.y - edge.from.y);
-                };
-
-                const bool splitX =
-                    (std::max)(left(a), left(b)) ==
-                    (std::min)(right(a), right(b));
-
-                const bool splitY = low == high;
-
-                // Consecutive edges strictly separated on their
-                // major axis can only meet at the shared endpoint.
-                const bool separated =
-                    (splitX && splitY) ||
-                    (splitX && alongX(a) && alongX(b)) ||
-                    (splitY && !alongX(a) && !alongX(b));
-
                 if (
-                    separated ||
+                    separated() ||
                     u ||
                     v ||
                     w ||
@@ -329,7 +393,7 @@ namespace slicer::slicing
             const auto a = left(edges[i]), b = left(edges[j]);
             return a == b ? i < j : a < b;
         };
-        std::sort(order.begin(), order.end(), beforeX);
+        orderProjection(order, [&](auto i) { return left(edges[i]); }, beforeX);
         const auto bottom = [](const SectionSegment& e) { return (std::min)(e.from.y, e.to.y); };
         const auto top = [](const SectionSegment& e) { return (std::max)(e.from.y, e.to.y); };
         bool useY = false;
@@ -350,7 +414,7 @@ namespace slicer::slicing
         if (densePairs > 16.0 * static_cast<double>(order.size()))
         {
             auto byY = order;
-            std::sort(byY.begin(), byY.end(), [&](auto i, auto j)
+            orderProjection(byY, [&](auto i) { return bottom(edges[i]); }, [&](auto i, auto j)
             {
                 const auto a = bottom(edges[i]), b = bottom(edges[j]);
                 return a == b ? i < j : a < b;
