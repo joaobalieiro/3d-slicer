@@ -263,5 +263,77 @@ int main()
         return !classifyVoids(buildBooleanOverlay(Group{frame, insert}, {}));
     });
 
+    run.run("Shuffled single-solid edges keep canonical graph IDs", [&]
+    {
+        auto s = region({box(0, 0, 10, 10), hole, island}).contours.section;
+        std::swap(s.segments[0], s.segments[10]);
+        std::swap(s.segments[2], s.segments[7]);
+        std::swap(s.segments[1], s.segments[5]);
+        std::vector<Segment2> lines;
+        for (const auto& e : s.segments)
+            lines.push_back({{e.from.x, e.from.y}, {e.to.x, e.to.y}});
+        const Group group{classifyRegions(std::move(s))};
+        const auto ref = buildArrangement(lines);
+        const auto o = buildBooleanOverlay(group, {});
+        const auto& g = o.graph;
+        if (g.vertices != ref.vertices || g.next != ref.next || g.starts != ref.starts ||
+            g.collapsed != ref.collapsed || g.edges.size() != ref.edges.size() ||
+            g.uses.size() != ref.uses.size() || !verify(o, Op::Union, 88))
+            return false;
+        for (std::size_t i = 0; i < g.edges.size(); ++i)
+        {
+            const auto& x = g.edges[i];
+            const auto& y = ref.edges[i];
+            if (x.from != y.from || x.to != y.to || x.firstUse != y.firstUse ||
+                x.useCount != y.useCount || g.uses[i].source != ref.uses[i].source ||
+                g.uses[i].reversed != ref.uses[i].reversed)
+                return false;
+        }
+        return true;
+    });
+
+    run.run("One nonempty support keeps the B mask and its material links", [&]
+    {
+        const Group empty{region({})};
+        const Group solid{region({}), region({box(0, 0, 10, 10), hole, island})};
+        const auto layer = buildBooleanOverlay(empty, solid);
+        const auto xy = projectRegionsXY({empty}, {empty, solid});
+        const auto light = projectRegionsXY({empty}, {empty, solid}, false);
+        if (!verify(layer, Op::GroupA, 0) || !verify(layer, Op::GroupB, 88) ||
+            layer.firstB || layer.z != 1 || xy.z || light.z || xy.left != layer.left ||
+            xy.left != light.left || !xy.material.empty() || !light.lowerMaterial.empty() ||
+            xy.lowerMaterial.size() != 24)
+            return false;
+        for (std::size_t h = 0; h < xy.left.size(); ++h)
+        {
+            const auto src = xy.graph.uses[xy.graph.edges[h / 2].firstUse].source;
+            const std::size_t owner = src < 8 ? 0 : 8;
+            if (xy.lowerMaterial[h] != (xy.left[h] ? owner : 12))
+                return false;
+        }
+        return true;
+    });
+
+    run.run("Empty inputs on another plane still reject the overlay", [&]
+    {
+        try { (void)buildBooleanOverlay(Group{a}, Group{region({}, 2)}); }
+        catch (const std::invalid_argument&) { return true; }
+        return false;
+    });
+
+    run.run("Mixed signs of zero preserve the chosen endpoint", [&]
+    {
+        auto s = a.contours.section;
+        s.segments[2].to.x = -0.0;
+        const Group group{classifyRegions(std::move(s))};
+        const auto o = buildBooleanOverlay(group, {});
+        const auto ref = buildArrangement(std::vector<Segment2>{
+            {{0, 0}, {10, 0}}, {{10, 0}, {10, 10}},
+            {{10, 10}, {-0.0, 10}}, {{0, 10}, {0, 0}}
+        });
+        return verify(o, Op::Union, 100) && o.graph.vertices == ref.vertices &&
+               std::signbit(o.graph.vertices.at(3).x) == std::signbit(ref.vertices.at(3).x);
+    });
+
     return run.finish();
 }

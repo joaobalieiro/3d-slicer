@@ -150,6 +150,8 @@ namespace slicer::slicing
             };
 
             std::vector<Fragment> fragments;
+            fragments.reserve(s.size());
+            out.starts.reserve(s.size());
             Id k = 0;
             for (Id i = 0; i < s.size(); ++i)
             {
@@ -179,6 +181,8 @@ namespace slicer::slicing
                            std::tie(b.a, b.b, b.source);
                 });
 
+            out.uses.reserve(fragments.size());
+            out.edges.reserve(s.size());
             for (const auto& f : fragments)
             {
                 if (out.edges.empty() || out.edges.back().from != f.a ||
@@ -211,15 +215,21 @@ namespace slicer::slicing
                        (a.to.y == a.from.y && a.to.x > a.from.x);
             };
 
+            // Bucket outgoing rays by vertex. A cycle on one or two rays
+            // has a unique predecessor relation, irrespective of angle.
             std::vector<Id> rays(2 * out.edges.size());
-            std::iota(rays.begin(), rays.end(), Id{0});
-            std::sort(rays.begin(), rays.end(), [&](Id i, Id j)
+            std::vector<Id> offsets(out.vertices.size() + 1);
+            for (const auto& edge : out.edges)
             {
-                const auto u = out.origin(i);
-                const auto v = out.origin(j);
-                if (u != v)
-                    return u < v;
+                ++offsets[edge.from + 1];
+                ++offsets[edge.to + 1];
+            }
+            std::partial_sum(offsets.begin(), offsets.end(), offsets.begin());
+            for (Id h = 0; h < rays.size(); ++h)
+                rays[offsets[out.origin(h)]++] = h;
 
+            const auto before = [&](Id i, Id j)
+            {
                 const auto a = ray(i);
                 const auto b = ray(j);
                 if (upper(a) != upper(b))
@@ -228,15 +238,15 @@ namespace slicer::slicing
                 // Both source lines contain the exact vertex.
                 const int turn = orient2D(a, b.to);
                 return turn ? turn > 0 : i < j;
-            });
+            };
 
             out.next.resize(rays.size());
-            for (Id begin = 0; begin < rays.size();)
+            Id begin = 0;
+            for (Id v = 0; v < out.vertices.size(); ++v)
             {
-                Id end = begin + 1;
-                while (end < rays.size() &&
-                       out.origin(rays[end]) == out.origin(rays[begin]))
-                    ++end;
+                const Id end = offsets[v];
+                if (end - begin > 2)
+                    std::sort(rays.begin() + begin, rays.begin() + end, before);
 
                 // Clockwise predecessor of the twin keeps the face on the left.
                 for (Id i = begin; i < end; ++i)

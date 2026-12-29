@@ -30,6 +30,100 @@ namespace slicer::slicing
             std::array<Domain, 2> enclosing{};
         };
 
+        // One classified solid has disjoint, directed cycles. Each vertex
+        // has exactly one incoming and one outgoing source. No cuts, radial
+        // sorting or new winding tests are required for a single plane.
+        bool singleSolid(BooleanOverlay& out, const ContourSet& set,
+                         std::span<const Segment2> lines)
+        {
+            const Id n = lines.size();
+            struct Link { Id prev, next, forward; };
+            std::vector<Link> links(n, {n, n, n});
+            Id count = 0;
+            for (const auto& loop : set.loops)
+            {
+                if (loop.size() < 3)
+                    return false;
+                Id i = loop.back();
+                for (Id j : loop)
+                {
+                    if (i >= n || j >= n || links[i].next != n ||
+                        lines[i].from == lines[i].to)
+                        return false;
+                    const auto a = lines[i].to, b = lines[j].from;
+                    // The general path may choose either sign of a shared zero.
+                    if (a != b || std::signbit(a.x) != std::signbit(b.x) ||
+                        std::signbit(a.y) != std::signbit(b.y))
+                        return false;
+                    links[i].next = j;
+                    links[j].prev = i;
+                    i = j;
+                    ++count;
+                }
+            }
+            if (count != n)
+                return false;
+
+            // Match splitEdges' first encounter order, including shuffled input.
+            auto& g = out.graph;
+            std::vector<Id> source;
+            source.reserve(n);
+            g.vertices.reserve(n);
+            g.starts.assign(n, n);
+            const auto vertex = [&](Id i, Point2 p)
+            {
+                if (g.starts[i] == n)
+                {
+                    g.starts[i] = g.vertices.size();
+                    g.vertices.push_back(p);
+                    source.push_back(i);
+                }
+            };
+            for (Id i = 0; i < n; ++i)
+            {
+                vertex(i, lines[i].from);
+                vertex(links[i].next, lines[i].to);
+            }
+
+            // Emit the canonical (smaller, larger) edge pairs in lexical
+            // order. Each vertex has at most two higher neighbours.
+            g.edges.reserve(n);
+            g.uses.reserve(n);
+            out.original.assign(n, true);
+            out.left.assign(2 * n, 0);
+            const unsigned char material = out.firstB ? 1 : 2;
+            for (Id v = 0; v < n; ++v)
+            {
+                const Id i = source[v];
+                const Id prev = links[i].prev;
+                const Id a = g.starts[prev], b = g.starts[links[i].next];
+                const auto emit = [&](Id w, Id k, bool reversed)
+                {
+                    if (w <= v)
+                        return;
+                    const Id h = 2 * g.edges.size() + Id(reversed);
+                    links[k].forward = h;
+                    g.edges.push_back({v, w, g.uses.size(), 1});
+                    g.uses.push_back({k, reversed});
+                    out.left[h] = material;
+                };
+                if (a < b)
+                    emit(a, prev, true);
+                emit(b, i, false);
+                if (a >= b)
+                    emit(a, prev, true);
+            }
+
+            g.next.resize(2 * n);
+            for (const auto& link : links)
+            {
+                const Id h = link.forward, k = links[link.next].forward;
+                g.next[h] = k;
+                g.next[k ^ 1] = h ^ 1;
+            }
+            return true;
+        }
+
         // Each exterior or island owns its immediate holes.
         // The first segment plus one reserves zero for empty space.
         std::vector<Domain> domainsOf(PlaneRegions a)
@@ -98,6 +192,7 @@ namespace slicer::slicing
 
             std::vector<Component> parts;
             std::vector<Id> queue;
+            queue.reserve(n);
             out.left.assign(n, 4);
 
             const auto visit = [&](Id h, Depth d)
@@ -178,7 +273,9 @@ namespace slicer::slicing
                     const auto p = it->point;
                     if (s.from.x >= p.x && s.to.x >= p.x)
                         continue;
-                    if (orient2D(s, p) != delta)
+                    // The entire segment is strictly left of the query
+                    // or a robust orientation test decides the crossing.
+                    if ((s.from.x >= p.x || s.to.x >= p.x) && orient2D(s, p) != delta)
                         continue;
 
                     const Id group = i >= out.firstB;
@@ -276,6 +373,7 @@ namespace slicer::slicing
     {
         BooleanOverlay out;
         std::vector<Segment2> lines;
+        const ContourSet* single = nullptr;
         const auto append = [&](const RegionSet& r)
         {
             const auto& s = r.contours.section;
@@ -286,6 +384,12 @@ namespace slicer::slicing
                 throw std::invalid_argument("Invalid region or plane mismatch.");
 
             out.z = s.z;
+            if (!s.segments.empty())
+            {
+                single = lines.empty() ? &r.contours : nullptr;
+                if (lines.empty())
+                    lines.reserve(s.segments.size());
+            }
             for (const auto& e : s.segments)
                 lines.push_back({{e.from.x, e.from.y}, {e.to.x, e.to.y}});
         };
@@ -312,7 +416,15 @@ namespace slicer::slicing
         if (project)
             out.z.reset();
 
-        out.graph = buildArrangement(lines);
+        // Every input, even an empty one, must pass the plane checks above.
+        if (single && singleSolid(out, *single, lines))
+        {
+            if (!project || !trackMaterial)
+                return out;
+            // A tracked projection also needs the original component links.
+        }
+        else
+            out.graph = buildArrangement(lines);
 
         std::array<std::vector<Domain>, 2> domains;
         if (project && trackMaterial)

@@ -1,6 +1,8 @@
 #include "Regions.hpp"
 
+#include <algorithm>
 #include <cmath>
+#include <numeric>
 #include <limits>
 #include <utility>
 
@@ -66,6 +68,99 @@ namespace slicer::slicing
         // =====================================================
         // POINT-IN-POLYGON CLASSIFICATION
         // =====================================================
+
+        struct Bounds
+        {
+            double left, right, bottom, top;
+
+            bool mayContain(const SectionPoint& p) const
+            {
+                // Match the strict leftmost test and the half-open Y ray.
+                // Equality on the right can still require a predicate.
+                return left < p.x && p.x <= right && bottom <= p.y && p.y < top;
+            }
+        };
+
+        // Partition loop indices only. The original contour and summation
+        // orders are observable in areas, diagnostics and parent indices.
+        class LoopIndex
+        {
+            using Id = std::size_t;
+            static constexpr Id leafSize = 12;
+            const std::vector<Bounds>& boxes;
+            std::vector<Id> order;
+            std::vector<Bounds> nodes;
+
+            void build(Id first, Id last)
+            {
+                if (last - first <= leafSize)
+                    return;
+
+                auto box = boxes[order[first]];
+                for (Id k = first + 1; k < last; ++k)
+                {
+                    const auto& b = boxes[order[k]];
+                    box.left = (std::min)(box.left, b.left);
+                    box.right = (std::max)(box.right, b.right);
+                    box.bottom = (std::min)(box.bottom, b.bottom);
+                    box.top = (std::max)(box.top, b.top);
+                }
+
+                const Id mid = first + (last - first) / 2;
+                nodes[mid] = box;
+                const bool x = box.right * 0.5 - box.left * 0.5 >=
+                               box.top * 0.5 - box.bottom * 0.5;
+                const auto coordinate = [&](Id i)
+                {
+                    return x ? boxes[i].left : boxes[i].bottom;
+                };
+                std::nth_element(order.begin() + first, order.begin() + mid,
+                    order.begin() + last, [&](Id a, Id b)
+                    {
+                        return coordinate(a) < coordinate(b);
+                    });
+                build(first, mid);
+                build(mid, last);
+            }
+
+            template<class Visit>
+            void query(const SectionPoint& p, Id first, Id last, const Visit& visit) const
+            {
+                if (last - first <= leafSize)
+                {
+                    for (Id k = first; k < last; ++k)
+                    {
+                        const Id i = order.empty() ? k : order[k];
+                        if (boxes[i].mayContain(p))
+                            visit(i);
+                    }
+                    return;
+                }
+
+                const Id mid = first + (last - first) / 2;
+                if (!nodes[mid].mayContain(p))
+                    return;
+                query(p, first, mid, visit);
+                query(p, mid, last, visit);
+            }
+
+        public:
+            explicit LoopIndex(const std::vector<Bounds>& bounds) : boxes(bounds)
+            {
+                if (boxes.size() <= leafSize)
+                    return;
+                order.resize(boxes.size());
+                nodes.resize(boxes.size());
+                std::iota(order.begin(), order.end(), Id{0});
+                build(0, boxes.size());
+            }
+
+            template<class Visit>
+            void query(const SectionPoint& p, const Visit& visit) const
+            {
+                query(p, 0, boxes.size(), visit);
+            }
+        };
 
         // Cast a ray towards positive X.
         // The half-open Y interval counts a crossing at a
@@ -168,6 +263,8 @@ namespace slicer::slicing
 
         std::vector<RegionBoundary> boundaries;
 
+        std::vector<Bounds> bounds;
+        bounds.reserve(count);
         left.reserve(count);
 
         boundaries.reserve(count);
@@ -186,6 +283,7 @@ namespace slicer::slicing
                 edges[loop.front()].from;
 
             auto sample = origin;
+            Bounds box{origin.x, origin.x, origin.y, origin.y};
 
             Sum local;
 
@@ -200,6 +298,9 @@ namespace slicer::slicing
                 {
                     sample = e.from;
                 }
+                box.right = (std::max)(box.right, e.from.x);
+                box.bottom = (std::min)(box.bottom, e.from.y);
+                box.top = (std::max)(box.top, e.from.y);
 
                 const double u =
                     (e.from.x - origin.x) *
@@ -231,6 +332,8 @@ namespace slicer::slicing
                 return result;
             }
 
+            box.left = sample.x;
+            bounds.push_back(box);
             left.push_back(sample);
 
             boundaries.push_back({
@@ -245,49 +348,41 @@ namespace slicer::slicing
         // Clean loops have disjoint boundaries.
         // All containers of a given loop form a chain.
         // Its immediate container has the greatest minimum X.
+        const LoopIndex index(bounds);
         for (std::size_t i = 0; i < count; ++i)
         {
             auto& current = boundaries[i];
 
-            for (std::size_t j = 0; j < count; ++j)
+            std::size_t uncertain = count;
+            index.query(left[i], [&](std::size_t j)
             {
-                // A strict container must extend farther left
-                // than the enclosed contour.
-                if (left[j].x >= left[i].x)
+                if (j >= uncertain)
+                    return;
+
+                const auto hit = inside(set, set.loops[j], left[i]);
+                if (!hit)
                 {
-                    continue;
-                }
-
-                const auto hit = inside(
-                    set,
-                    set.loops[j],
-                    left[i]
-                );
-
-                if (!hit.has_value())
-                {
-                    result.diagnostic = RegionDiagnostic{
-                        RegionIssue::UncertainContainment,
-                        i,
-                        j
-                    };
-
-                    return result;
+                    // Return the first failure in input order.
+                    uncertain = j;
+                    return;
                 }
 
                 if (*hit)
                 {
                     ++current.depth;
-
-                    if (
-                        !current.parent ||
-                        left[j].x >
-                            left[*current.parent].x
-                    )
-                    {
+                    if (!current.parent ||
+                        left[j].x > left[*current.parent].x ||
+                        (left[j].x == left[*current.parent].x && j < *current.parent))
                         current.parent = j;
-                    }
                 }
+            });
+
+            if (uncertain != count)
+            {
+                result.diagnostic = RegionDiagnostic{
+                    RegionIssue::UncertainContainment, i, uncertain
+                };
+                return result;
             }
 
             // =================================================

@@ -789,5 +789,56 @@ int main()
         }
     );
 
+    run.run("Spatial partition preserves shuffled parents and nested islands", []
+    {
+        MeshSection s{{7}, 2};
+        for (int k = 0; k < 64; ++k)
+        {
+            const double x = (k * 13 % 8) * 16;
+            const double y = (k / 8) * 16;
+            square(s, x + 4, y + 4, 2);
+            square(s, x, y, 10);
+            square(s, x + 2, y + 2, 6, true);
+        }
+        const auto r = classifyRegions(std::move(s));
+        if (r.area != 64 * 68 || r.boundaries.size() != 192)
+            return false;
+        for (std::size_t i = 0; i < 192; i += 3)
+        {
+            const auto& b = r.boundaries;
+            if (b[i].depth != 2 || b[i].parent != i + 2 ||
+                b[i + 1].depth != 0 || b[i + 1].parent ||
+                b[i + 2].depth != 1 || b[i + 2].parent != i + 1)
+                return false;
+        }
+        return true;
+    });
+
+    run.run("Indexed containment preserves the first uncertain pair", []
+    {
+        MeshSection s{{7}, 2};
+        for (int k = 0; k < 32; ++k)
+            square(s, -5 - 2 * k, k % 3, 1);
+        loop(s, {{0, 0}, {10, 10}, {0, 10}});
+        loop(s, {{8 - 9e-14, 8}, {8.2, 9}, {8.5, 9}});
+        for (int k = 0; k < 32; ++k)
+            square(s, 11 + k * 2, 7, 1);
+        const auto r = classifyRegions(std::move(s));
+        return !r.area && r.boundaries.empty() && r.diagnostic &&
+               r.diagnostic->issue == RegionIssue::UncertainContainment &&
+               r.diagnostic->loop == 33 && r.diagnostic->other == 32;
+    });
+
+    run.run("Equal X bounds and disjoint Y spans cannot create parents", []
+    {
+        MeshSection s{{7}, 2};
+        for (int k = 0; k < 100; ++k)
+            square(s, k % 2, k * 3, 1);
+        const auto r = classifyRegions(std::move(s));
+        return r.area == 100 && r.boundaries.size() == 100 &&
+               std::all_of(r.boundaries.begin(), r.boundaries.end(),
+                   [](const auto& b) { return !b.parent && b.depth == 0; });
+    });
+
     return run.finish();
 }

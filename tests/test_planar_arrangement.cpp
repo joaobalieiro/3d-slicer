@@ -149,5 +149,20 @@ int main()
         return rejectsLine({{0, 0}, {1, std::numeric_limits<double>::infinity()}});
     });
 
+    run.run("High-valence hub and degree-two chains share no walks", []
+    {
+        Lines s;
+        for (int i = 0; i < 32; ++i)
+        {
+            const double x = i;
+            s.push_back({{0, 0}, {1, x}});
+            s.push_back({{1, x}, {2, 2 * x}});
+        }
+        s.push_back({{3, 0}, {4, 0}});
+        const auto g = buildArrangement(s);
+        return g.vertices.size() == 67 && g.edges.size() == 65 &&
+               areas(g) == std::vector<double>{0, 0};
+    });
+
     return run.finish();
 }
