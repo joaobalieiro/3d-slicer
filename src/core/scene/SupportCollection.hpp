@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <stop_token>
+#include <functional>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -274,6 +276,18 @@ namespace slicer::scene
          * @return False for an unknown ID.
          */
         bool select(std::optional<SupportId> id);
+
+        using LayerCheck = std::function<bool(const SupportResult&)>;
+
+        /// Search ascending routes in world mm. A failed bounded search
+        /// does not prove that the selected island is inaccessible.
+        [[nodiscard]] std::optional<Support> routeIsland(
+            const Support& seed, const ObjectState& object,
+            const SceneState& scene, std::stop_token stop = {},
+            std::optional<SupportId> ignore = std::nullopt,
+            const LayerCheck& layerCheck = {},
+            std::optional<Support>* conflict = nullptr
+        ) const;
 
         /**
          * @brief Searches for a one-joint detour

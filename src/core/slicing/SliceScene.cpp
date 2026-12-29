@@ -416,6 +416,92 @@ namespace slicer::slicing
         }
     }
 
+    namespace
+    {
+        // Only a strictly interior witness can certify positive area.
+        // Reject roundoff-sized distances to the boundary, including vertices.
+        bool containsSample(const RegionSet& r, Point2 p)
+        {
+            const double eps = 128 * std::numeric_limits<double>::epsilon() *
+                (std::max)({1.0, std::abs(p.x), std::abs(p.y)});
+            bool inside = false;
+            for (const auto& edge : r.contours.section.segments)
+            {
+                const auto& a = edge.from;
+                const auto& b = edge.to;
+                const double dx = b.x-a.x, dy = b.y-a.y;
+                const double cross = dx*(p.y-a.y) - dy*(p.x-a.x);
+                if (!std::isfinite(cross)) return false;
+                if (std::abs(cross) <= eps*(std::abs(dx)+std::abs(dy)) &&
+                    p.x >= (std::min)(a.x,b.x)-eps && p.x <= (std::max)(a.x,b.x)+eps &&
+                    p.y >= (std::min)(a.y,b.y)-eps && p.y <= (std::max)(a.y,b.y)+eps)
+                    return false;
+                if ((a.y > p.y) != (b.y > p.y) && (cross > 0) == (dy > 0))
+                    inside = !inside;
+            }
+            return inside;
+        }
+
+        // For a single closed shaft, the middle of the common bounds
+        // is often interior to both sections, even on coincident edges.
+        bool continuous(const RegionSet& low, const RegionSet& high)
+        {
+            if (!low.area || !high.area || *low.area <= 0 || *high.area <= 0)
+                return false;
+            if (low.contours.loops.size()==1 && high.contours.loops.size()==1)
+            {
+                const auto bounds = [](const RegionSet& r)
+                {
+                    const auto& edges = r.contours.section.segments;
+                    const auto a = edges.front().from;
+                    geometry::AABB box{{a.x,a.y,0},{a.x,a.y,0}};
+                    for (const auto& e : edges) box.include({e.from.x,e.from.y,0});
+                    return box;
+                };
+                const auto a = bounds(low), b = bounds(high);
+                const Point2 mid{
+                    std::midpoint((std::max)(a.minimum.x,b.minimum.x),
+                                  (std::min)(a.maximum.x,b.maximum.x)),
+                    std::midpoint((std::max)(a.minimum.y,b.minimum.y),
+                                  (std::min)(a.maximum.y,b.maximum.y))};
+                if (containsSample(low, mid) && containsSample(high, mid)) return true;
+            }
+            const auto map = projectRegionsXY({std::span(&high,1)}, {std::span(&low,1)});
+            if (!map.graph.collapsed.empty() || map.left.empty()) return false;
+            std::vector<bool> covered(map.firstB);
+            for (std::size_t h=0; h<map.left.size(); ++h)
+                if (map.left[h]==3) covered.at(map.material.at(h)) = true;
+            for (std::size_t h=0; h<map.left.size(); ++h)
+                if ((map.left[h]&1) && !(map.left[h^1]&1) &&
+                    !covered.at(map.material.at(h))) return false;
+            return std::find(covered.begin(),covered.end(),true) != covered.end();
+        }
+    }
+
+    bool reachesIsland(const scene::SupportResult& body, const LayerPlan& plan,
+                       const MeshIsland& target, std::stop_token stop)
+    {
+        if (!body.ready() || body.aboveContact() || stop.stop_requested() ||
+            plan.status()!=PlanStatus::Ready || target.layer>=plan.size()) return false;
+        try
+        {
+            const SliceSolid solid{{1,1}, body.mesh, body.bounds};
+            auto lower = classifyRegions(sectionMesh(solid,0));
+            SectionSweep sweep(solid,plan);
+            for (std::size_t i=0; i<target.layer; ++i)
+            {
+                if (stop.stop_requested()) return false;
+                auto upper = classifyRegions(sweep.next());
+                if (!continuous(lower,upper)) return false;
+                lower = std::move(upper);
+            }
+            return lower.area && *lower.area>0 &&
+                   containsSample(lower,{target.point.x,target.point.y});
+        }
+        catch (const std::logic_error&) { return false; }
+        catch (const std::overflow_error&) { return false; }
+    }
+
     IslandReport findMeshIslands(const scene::ObjectState& object,
                                 std::span<const SliceSolid> supports,
                                 double height, std::stop_token stop)

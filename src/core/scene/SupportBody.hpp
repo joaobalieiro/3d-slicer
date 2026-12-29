@@ -127,6 +127,9 @@ namespace slicer::scene
          */
         bool spatial{};
 
+        // A short final taper ends at the exact face anchor.
+        bool taperedContact{};
+
         /**
          * @brief Validates the intermediate shaft joints.
          *

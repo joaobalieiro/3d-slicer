@@ -3,6 +3,7 @@
 
 #include "ImportTestSupport.hpp"
 #include "scene/SupportCollection.hpp"
+#include "slicing/SliceScene.hpp"
 #include "scene/PoseHistory.hpp"
 #include "geometry/MeshTopology.hpp"
 
@@ -1501,6 +1502,204 @@ int main()
         large.applyPrintVolume({500, 500, 25});
         return body.approach(part2, large) == Approach::Clear &&
                body.clearance(part2, large) == Approach::ModelHit;
+    });
+
+    runner.run("An unobstructed spatial island needs no user bends or resizing", [&]
+    {
+        auto q = supportPreset(SupportSize::Medium);
+        q.spatial = true;
+        const Support seed(pick(4,6), ProjectedBase{}, q);
+        SupportCollection g;
+        const auto result = g.routeIsland(seed, object, scene);
+        return result && result->profile().bends.empty() &&
+               result->profile().shaftRadius == q.shaftRadius &&
+               !result->profile().taperedContact && g.items().empty() &&
+               result->anchor().weights() == seed.anchor().weights() &&
+               g.check(*result, object, scene) == Approach::Clear;
+    });
+
+    runner.run("A low island automatically fits smaller dimensions without moving the tip", [&]
+    {
+        auto copy = object;
+        auto pose = copy.transform().pose();
+        pose.translation.z = -10;
+        copy.setPose(pose);
+        const auto hit = SupportAnchor::pick(copy, {{4,6,0},{0,0,1},5}).value();
+        auto q = supportPreset(SupportSize::Thick);
+        q.spatial = true;
+        q.bends.push_back({4,6,8});
+        SupportCollection g;
+        const Support seed(hit, ProjectedBase{}, q);
+        const auto result = g.routeIsland(seed, copy, scene);
+        if (!result || result->profile().shaftRadius >= q.shaftRadius ||
+            seed.profile().bends.size()!=1 || !result->profile().bends.empty()) return false;
+        const auto body = result->evaluate(copy, scene);
+        return body.ready() && !body.aboveContact() && result->profile().spatial &&
+               body.mesh->vertices()[1].z == hit.worldPoint(copy)->z &&
+               g.insert(*result, copy, scene).has_value();
+    });
+
+    runner.run("Five alternating obstacles require a genuine multi-joint detour", [&]
+    {
+        geometry::Mesh maze;
+        const auto wall = [&](double left, double right, double height)
+        {
+            const auto k = maze.addVertex({left, -8, height});
+            maze.addVertex({left, 8, height});
+            maze.addVertex({right, 8, height});
+            maze.addVertex({right, -8, height});
+            maze.addFace(k, k+1, k+2);
+            maze.addFace(k+2, k+3, k);
+        };
+        wall(-8, 8, 14);
+        for (int i=0; i<5; ++i)
+            wall(i%2 ? -0.35 : -8, i%2 ? 8 : 0.35, 11-2.0*i);
+        ObjectState local(maze, geometry::boundingBox(maze).value());
+        const auto hit = SupportAnchor::pick(local, {{0,0,13},{0,0,1},2}).value();
+        SceneState narrow;
+        narrow.applyPrintVolume({7,2.4,16});
+        SupportProfile q{0.9,0.22,0.11,0.20,0.25,0.25,0.12,24};
+        q.spatial = true;
+        SupportCollection g;
+        const auto result = g.routeIsland(Support(hit, ProjectedBase{}, q), local, narrow);
+        if (!result || result->profile().bends.size() < 4 ||
+            result->evaluate(local, narrow).aboveContact()) return false;
+        double z = 0;
+        for (const auto& b : result->profile().bends)
+        {
+            if (!(z < b.z && b.z < 14)) return false;
+            z = b.z;
+        }
+        return g.insert(*result,local,narrow).has_value();
+    });
+
+    runner.run("A tapered tip is closed and carries its apex on the original contact", [&]
+    {
+        auto q = supportPreset(SupportSize::Thin);
+        q.spatial = q.taperedContact = true;
+        const Support item(pick(4,6),ProjectedBase{},q);
+        const auto body = item.evaluate(object,scene);
+        if (!body.ready() || body.aboveContact()) return false;
+        const auto report = geometry::analyzeTopology(*body.mesh);
+        return report.nonManifoldEdgeCount==0 && report.inconsistentWindingEdgeCount==0 &&
+               report.boundaryEdgeCount==0 && body.mesh->vertices()[1].z==12 &&
+               item.clearance(object,scene)==Approach::Clear;
+    });
+
+    runner.run("An off-axis face inside the terminal cone is a collision", [&]
+    {
+        auto mesh = part;
+        const auto k = mesh.addVertex({4.012,6.000,11.96});
+        mesh.addVertex({4.022,6.000,11.96});
+        mesh.addVertex({4.012,6.010,11.96});
+        mesh.addFace(k,k+1,k+2);
+        const ObjectState local(mesh, geometry::boundingBox(mesh).value());
+        const auto hit = SupportAnchor::pick(local, {{4,6,0},{0,0,1},20}).value();
+        auto q = supportPreset(SupportSize::Thin);
+        q.spatial = q.taperedContact = true;
+        const Support item(hit,ProjectedBase{},q);
+        return item.approach(local,scene)==Approach::Clear &&
+               item.clearance(local,scene)==Approach::ModelHit;
+    });
+
+    runner.run("An obstacle near the rim can be cleared without moving the anchor", [&]
+    {
+        auto mesh = part;
+        const auto k = mesh.addVertex({4.10,6.000,11.98});
+        mesh.addVertex({4.12,6.000,11.98});
+        mesh.addVertex({4.10,6.010,11.98});
+        mesh.addFace(k,k+1,k+2);
+        const ObjectState local(mesh, geometry::boundingBox(mesh).value());
+        const auto hit = SupportAnchor::pick(local, {{4,6,0},{0,0,1},20}).value();
+        auto q = supportPreset(SupportSize::Thin);
+        q.spatial = true;
+        SupportCollection g;
+        const Support seed(hit,ProjectedBase{},q);
+        const auto result = g.routeIsland(seed,local,scene);
+        return g.check(seed,local,scene)==Approach::ModelHit &&
+               result && result->profile().taperedContact &&
+               result->anchor().faceIndex()==hit.faceIndex() &&
+               g.check(*result,local,scene)==Approach::Clear;
+    });
+
+    runner.run("A sealed sheet never permits a route through the model", [&]
+    {
+        auto mesh = part;
+        auto k = mesh.addVertex({-40,-40,5});
+        mesh.addVertex({-40,40,5});
+        mesh.addVertex({40,40,5});
+        mesh.addVertex({40,-40,5});
+        mesh.addFace(k,k+1,k+2);
+        mesh.addFace(k,k+2,k+3);
+        const ObjectState local(mesh,geometry::boundingBox(mesh).value());
+        const auto hit = SupportAnchor::pick(local,{{4,6,9},{0,0,1},6}).value();
+        auto q = supportPreset(SupportSize::Thin);
+        q.spatial = true;
+        SupportCollection g;
+        return !g.routeIsland(Support(hit,ProjectedBase{},q),local,scene) && g.items().empty();
+    });
+
+    runner.run("Fixed bases and existing supports remain constraints during search", [&]
+    {
+        auto q = supportPreset(SupportSize::Thin);
+        q.spatial = true;
+        SupportCollection g;
+        const Support seed(pick(4,6),FixedBase{3,6},q);
+        const auto found = g.routeIsland(seed,object,scene);
+        if (!found || std::get<FixedBase>(found->base()).x!=3) return false;
+        const auto id = g.insert(*found,object,scene);
+        if (!id || !g.select(id)) return false;
+        return !g.routeIsland(seed,object,scene) && g.selected()==id && g.items().size()==1 &&
+               g.routeIsland(seed,object,scene,{},id).has_value();
+    });
+
+    runner.run("Cancelled, stale and standard requests never change the collection", [&]
+    {
+        auto q = supportPreset(SupportSize::Thin);
+        q.spatial = true;
+        const Support seed(pick(4,6),ProjectedBase{},q);
+        SupportCollection g;
+        std::stop_source stop;
+        stop.request_stop();
+        const ObjectState replacement(part, box);
+        return !g.routeIsland(seed,object,scene,stop.get_token()) &&
+               !g.routeIsland(first,object,scene) &&
+               !g.routeIsland(seed,replacement,scene) && g.items().empty();
+    });
+
+    runner.run("Automatic approval checks every preceding section and the original XY", [&]
+    {
+        using namespace slicer::slicing;
+        auto q = supportPreset(SupportSize::Thin);
+        q.taperedContact = q.spatial = true;
+        const auto hit = pick(4,6);
+        const auto body = Support(hit,ProjectedBase{},q).evaluate(object,scene);
+        const LayerPlan plan(16,0.05);
+        MeshIsland marker{240,hit,hit.worldPoint(object).value()};
+        if (!reachesIsland(body,plan,marker)) return false;
+        std::stop_source cancel;
+        cancel.request_stop();
+        if (reachesIsland(body,plan,marker,cancel.get_token())) return false;
+        marker.point.x += 0.4;
+        return !reachesIsland(body,plan,marker);
+    });
+
+    runner.run("A gap beneath an otherwise matching contact cannot pass the layer check", [&]
+    {
+        using namespace slicer::slicing;
+        auto q = supportPreset(SupportSize::Thin);
+        q.spatial = true;
+        const auto hit = pick(4,6);
+        auto body = Support(hit,ProjectedBase{},q).evaluate(object,scene);
+        if (!body.ready()) return false;
+        // Keep only the terminal section. The previous plane hits the
+        // support but no solid material connects it to the plate.
+        body.mesh = std::make_shared<const geometry::Mesh>(
+            geometry::makeFrustum({4,6,10},{4,6,12},{0.3,0.15,24},
+                                  geometry::RingPlane::ParallelToBed));
+        body.bounds = geometry::boundingBox(*body.mesh).value();
+        const MeshIsland marker{240,hit,hit.worldPoint(object).value()};
+        return !reachesIsland(body,LayerPlan(16,0.05),marker);
     });
 
     return runner.finish();

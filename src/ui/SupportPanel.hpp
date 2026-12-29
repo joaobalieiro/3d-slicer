@@ -172,6 +172,13 @@ public:
         useIsland = new QPushButton("Use island");
         useIsland->hide();
         form->addRow(islandNumber, useIsland);
+        routeNote = new QLabel;
+        routeNote->setWordWrap(true);
+        routeNote->hide();
+        form->addRow(routeNote);
+        routeTimer = new QTimer(this);
+        routeTimer->setInterval(30);
+        connect(routeTimer, &QTimer::timeout, this, [this] { receiveRoute(); });
 
         islandTimer = new QTimer(this);
         islandTimer->setInterval(60);
@@ -187,6 +194,7 @@ public:
         });
         connect(islandNumber, &QSpinBox::valueChanged, this, [this](int n)
         {
+            if (routeJob.valid()) discard("Island changed. Click Use island to start.");
             highlightIsland(n - 1);
         });
         connect(useIsland, &QPushButton::clicked, this, [this]
@@ -235,6 +243,7 @@ public:
                 {
                     if (i < 8)
                     {
+                        requestedSize.reset();
                         const QSignalBlocker block(sizes);
                         sizes->setCurrentIndex(3);
                     }
@@ -247,6 +256,7 @@ public:
         {
             if (index < 0 || index >= 3) return;
             using namespace slicer::scene;
+            requestedSize.reset();
             const auto dimensions = supportPreset(static_cast<SupportSize>(index));
             // Size does not change the base, the selected route or any joints.
             writeDimensions(dimensions);
@@ -276,13 +286,29 @@ public:
         // =====================================================
 
         spatial = new QCheckBox("Spatial route");
+        spatial->setToolTip("Use island can move the foot, fit the tip and add joints. "
+                            "A saved support still requires confirmation.");
         form->addRow(spatial);
+        tapered = new QCheckBox("Tapered contact");
+        tapered->setToolTip("Finish the tip with a short cone to touch a curved surface "
+                            "at the selected point. Tip radius is measured before the cone.");
+        tapered->setEnabled(false);
+        form->addRow(tapered);
+        connect(tapered, &QCheckBox::toggled, this, [this](bool on)
+        {
+            requestedSize.reset();
+            if (!anchor) lastProfile.taperedContact = on;
+            discard("Contact changed. Preview before saving.");
+        });
         connect(spatial, &QCheckBox::toggled, this, [this](bool enabled)
         {
             if (!anchor)
             {
                 lastProfile.spatial = enabled;
             }
+            requestedSize.reset();
+            tapered->setEnabled(enabled);
+            if (!enabled) tapered->setChecked(false);
             discard("Route mode changed. Preview before saving.");
         });
 
@@ -376,6 +402,7 @@ public:
 
         connect(&v, &Viewport::supportPreviewChanged, this, [this]
         {
+            cancelRoute();
             if (v.m_grab)
             {
                 save->setEnabled(false);
@@ -418,12 +445,18 @@ public:
                     dimensions[i] = fields[i]->text();
                 const int size = sizes->currentIndex();
                 const bool mode = spatial->isChecked();
+                const bool cone = tapered->isChecked();
+                const auto preferred = requestedSize;
                 load(std::nullopt);
                 {
                     const QSignalBlocker holdSize(sizes);
                     const QSignalBlocker holdMode(spatial);
                     sizes->setCurrentIndex(size);
                     spatial->setChecked(mode);
+                    const QSignalBlocker holdCone(tapered);
+                    tapered->setEnabled(mode);
+                    tapered->setChecked(mode && cone);
+                    requestedSize = preferred;
                     for (std::size_t i = 0; i < dimensions.size(); ++i)
                         fields[i]->setText(dimensions[i]);
                 }
@@ -547,6 +580,7 @@ public:
         // before the pending definition can be committed.
         const auto changed = [this]
         {
+            if (routeJob.valid()) discard("Scene changed. Choose a route again.");
             refreshStatus();
 
             if (!fixed->isChecked())
@@ -586,6 +620,7 @@ public:
 
     ~SupportPanel() override
     {
+        routeStop.request_stop();
         islandStop.request_stop();
     }
 
@@ -637,8 +672,130 @@ private:
     slicer::math::Matrix4 islandPose;
     std::vector<Solid> savedBodies;
 
+    using Route = std::optional<slicer::scene::Support>;
+    QCheckBox* tapered;
+    QTimer* routeTimer;
+    QLabel* routeNote;
+    std::stop_source routeStop;
+    struct RouteResult { Route solution, conflict; };
+    std::future<RouteResult> routeJob;
+    std::optional<Profile> requestedSize;
+
+    void cancelRoute()
+    {
+        routeStop.request_stop();
+        routeTimer->stop();
+        routeJob = {};
+        routeNote->hide();
+    }
+
+    void startRoute(slicer::scene::Support draft, bool island)
+    {
+        if (!v.m_model || !v.m_object) return;
+        cancelRoute();
+        routeStop = std::stop_source{};
+        if (island)
+        {
+            // Do not ratchet down the preferred size on successive islands.
+            if (!requestedSize) requestedSize = draft.profile();
+            draft = slicer::scene::Support(draft.anchor(), slicer::scene::ProjectedBase{},
+                                           *requestedSize);
+        }
+        std::optional<slicer::slicing::MeshIsland> target;
+        if (island)
+            target = v.m_islands.at(static_cast<std::size_t>(islandNumber->value()-1));
+        auto task = std::make_shared<std::packaged_task<RouteResult()>>(
+            [model = v.m_model, owner = *v.m_object, group = v.m_supports,
+             scene = v.m_scene, ignore = v.m_supports.selected(),
+             target, height = layerHeight->value(),
+             seed = std::move(draft), stop = routeStop.get_token()]
+            {
+                (void)model; // Own the borrowed mesh until the search exits.
+                using namespace slicer::slicing;
+                RouteResult answer;
+                const auto bounds = owner.surfaceBounds();
+                if (!bounds) return answer;
+                const LayerPlan plan(bounds->maximum.z, height);
+                answer.solution = group.routeIsland(seed, owner, scene, stop, ignore,
+                    [&](const slicer::scene::SupportResult& body)
+                    {
+                        return !target || reachesIsland(body,plan,*target,stop);
+                    }, &answer.conflict);
+                return answer;
+            });
+        routeJob = task->get_future();
+        QThreadPool::globalInstance()->start([task] { (*task)(); });
+        save->setEnabled(false);
+        routeNote->setText("Finding an ascending route to the plate...");
+        routeNote->show();
+        message->setText(routeNote->text());
+        routeTimer->start();
+    }
+
+    void receiveRoute()
+    {
+        if (!routeJob.valid() ||
+            routeJob.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+            return;
+        routeTimer->stop();
+        try
+        {
+            auto result = routeJob.get();
+            auto& route = result.solution;
+            if (!v.m_object || !anchor || v.m_grab || !spatial->isChecked())
+                return cancelRoute();
+            if (!route)
+            {
+                if (!v.m_supportPreview && result.conflict)
+                {
+                    v.m_supportPreview = std::move(result.conflict);
+                    v.m_node = 0;
+                    synchronizeEditor(*v.m_supportPreview);
+                }
+                if (v.m_supportPreview) refreshPreview();
+                const auto note = save->isEnabled()
+                    ? "No new ascending route found. Previous preview retained."
+                    : "No clear route found. Adjust the gizmo, dimensions or model pose.";
+                routeNote->setText(note);
+                message->setText(note);
+                return;
+            }
+            const auto& p = route->profile();
+            constexpr auto bytes = slicer::render::RenderMesh::bytesPerTriangle;
+            if (p.segments > (std::numeric_limits<int>::max)() / bytes / 2 /
+                             (8 + p.bends.size()))
+                return discard("Route exceeds the GPU buffer capacity.");
+            if (route->anchor().faceIndex() != anchor->faceIndex() ||
+                route->anchor().weights() != anchor->weights() ||
+                !route->anchor().worldPoint(*v.m_object))
+                return discard("Contact changed. Select the island again.");
+            v.m_supportPreview = std::move(*route);
+            v.m_node = 0;
+            synchronizeEditor(*v.m_supportPreview);
+            refreshPreview(); // Revalidate against the live scene.
+            if (!save->isEnabled())
+            {
+                routeNote->setText(message->text());
+                return;
+            }
+            const auto& chosen = v.m_supportPreview->profile();
+            const auto note = QString("Clear route. %1 extra joint(s). Shaft radius %2 mm. "
+                                      "Review the fit and click %3.")
+                .arg(static_cast<qulonglong>(chosen.bends.size()))
+                .arg(millimeters(chosen.shaftRadius)).arg(save->text());
+            message->setText(note);
+            routeNote->setText(note);
+        }
+        catch (const std::exception& e)
+        {
+            discard(QString::fromUtf8(e.what()));
+        }
+    }
+
     void clearIslands(const QString& reason = {})
     {
+        if (routeJob.valid()) discard("Route cancelled.");
+        routeNote->hide();
         watching = false;
         islandStop.request_stop();
         islandTimer->stop();
@@ -777,6 +934,7 @@ private:
         const auto target = v.m_islands[index].anchor;
         islandNumber->setValue(index + 1);
         emit v.supportPicked(target);
+        if (spatial->isChecked()) run(false, true, true);
     }
 
     void showHeightNotice(const slicer::scene::Support& item, bool clear)
@@ -810,6 +968,7 @@ private:
      */
     void discard(const QString& text)
     {
+        cancelRoute();
         v.m_supportPreview.reset();
         heightNotice->hide();
 
@@ -826,7 +985,10 @@ private:
      */
     void write(const Profile& p)
     {
+        const QSignalBlocker blockTip(tapered);
         spatial->setChecked(p.spatial);
+        tapered->setEnabled(p.spatial);
+        tapered->setChecked(p.spatial && p.taperedContact);
         QStringList lines;
 
         for (const auto& b : p.bends)
@@ -1215,13 +1377,15 @@ private:
      */
     void run(
         bool commit,
-        bool suggest = false
+        bool suggest = false,
+        bool island = false
     )
     {
         using namespace slicer::scene;
 
         try
         {
+            cancelRoute();
             if (!anchor ||
                 !v.m_object ||
                 !v.m_scene.printVolume())
@@ -1262,6 +1426,7 @@ private:
                 static_cast<std::size_t>(n)
             };
             profile.spatial = spatial->isChecked();
+            profile.taperedContact = profile.spatial && tapered->isChecked();
 
             // =================================================
             // MANUAL JOINT COORDINATES
@@ -1355,6 +1520,7 @@ private:
             // ROUTE SUGGESTION
             // =================================================
 
+            if (island) return startRoute(std::move(draft), true);
             if (suggest)
             {
                 auto route = v.m_supports.suggest(
@@ -1366,6 +1532,7 @@ private:
 
                 if (!route)
                 {
+                    if (profile.spatial && v.m_model) return startRoute(std::move(draft), false);
                     message->setText(
                         "No sampled route passed. Adjust the gizmo or try manual joints."
                     );

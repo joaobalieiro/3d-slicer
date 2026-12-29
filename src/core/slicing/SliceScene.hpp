@@ -187,6 +187,12 @@ namespace slicer::slicing
         math::Vector3 point; ///< Actual entry on the original surface in world mm.
     };
 
+    /// Require positive overlap from the plate through the preceding
+    /// sample, with the island's interior point inside that last section.
+    [[nodiscard]] bool reachesIsland(
+        const scene::SupportResult& body, const LayerPlan& plan,
+        const MeshIsland& target, std::stop_token stop = {});
+
     struct IslandReport
     {
         std::vector<MeshIsland> points;
