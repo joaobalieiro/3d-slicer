@@ -6,6 +6,7 @@
 #include <limits>
 #include <map>
 #include <optional>
+#include <span>
 #include <vector>
 
 #include "SliceScene.hpp"
@@ -31,6 +32,20 @@ namespace slicer::slicing
         SectionPoint from, to;
         std::size_t face; ///< Original triangle index.
     };
+
+    namespace detail
+    {
+        // Slot 2*i names the start of segment i, 2*i+1 its end.
+        struct KeyRef
+        {
+            SectionKey key;
+            std::size_t slot;
+        };
+
+        // Compare the opposite endpoint as well when grouping segments.
+        void orderKeys(std::vector<KeyRef>& refs,
+                       std::span<const SectionSegment> segments = {});
+    }
 
     enum class SectionIssue
     {

@@ -2,12 +2,69 @@
 
 #include <algorithm>
 #include <cmath>
-#include <map>
+#include <bit>
 #include <stdexcept>
 #include <utility>
 
 namespace slicer::slicing
 {
+    void detail::orderKeys(std::vector<KeyRef>& refs, std::span<const SectionSegment> segments)
+    {
+        const auto other = [&](const KeyRef& r) -> const SectionKey&
+        {
+            const auto& e = segments[r.slot / 2];
+            return r.slot % 2 ? e.from.key : e.to.key;
+        };
+        const auto less = [&](const KeyRef& a, const KeyRef& b)
+        {
+            if (a.key[0] != b.key[0]) return a.key[0] < b.key[0];
+            if (a.key[1] != b.key[1]) return a.key[1] < b.key[1];
+            if (!segments.empty() && other(a) != other(b)) return other(a) < other(b);
+            return a.slot < b.slot;
+        };
+
+        if (std::is_sorted(refs.begin(), refs.end(), less)) return;
+        constexpr unsigned bits = 10;
+        constexpr std::size_t bins = 1u << bits;
+        if (refs.size() < bins)
+        {
+            std::sort(refs.begin(), refs.end(), less);
+            return;
+        }
+
+        // Partition on the most significant varying bits of the first
+        // integer key. No shift, rounding or tolerance is applied to XY.
+        auto lo = refs.front().key[0], hi = lo;
+        for (const auto& r : refs)
+        {
+            lo = (std::min)(lo, r.key[0]);
+            hi = (std::max)(hi, r.key[0]);
+        }
+        if (lo == hi)
+        {
+            std::sort(refs.begin(), refs.end(), less);
+            return;
+        }
+        const auto width = static_cast<unsigned>(std::bit_width(hi - lo));
+        const auto shift = width > bits ? width - bits : 0;
+        const auto bin = [&](const KeyRef& r) { return (r.key[0] - lo) >> shift; };
+        std::array<std::size_t, bins> offsets{};
+        for (const auto& r : refs) ++offsets[bin(r)];
+        std::size_t sum = 0;
+        for (auto& offset : offsets) sum += std::exchange(offset, sum);
+
+        std::vector<KeyRef> sorted(refs.size());
+        for (const auto& r : refs) sorted[offsets[bin(r)]++] = r;
+        std::size_t first = 0;
+        for (const auto last : offsets)
+        {
+            if (last - first > 1)
+                std::sort(sorted.data() + first, sorted.data() + last, less);
+            first = last;
+        }
+        refs.swap(sorted);
+    }
+
     // The direct cut and the sweep share all geometric decisions.
     template<class Next>
     static MeshSection intersectFaces(
@@ -90,20 +147,7 @@ namespace slicer::slicing
             };
         };
 
-        // =====================================================
-        // CANDIDATE SEGMENTS
-        // =====================================================
-
-        struct Candidate
-        {
-            SectionSegment segment;
-            bool removed = false;
-        };
-
-        std::map<
-            std::array<SectionKey, 2>,
-            Candidate
-        > pending;
+        std::vector<SectionSegment> pending;
 
         // =====================================================
         // TRIANGLE TRAVERSAL
@@ -215,83 +259,60 @@ namespace slicer::slicing
                 continue;
             }
 
-            // =================================================
-            // DUPLICATE AND TANGENCY HANDLING
-            // =================================================
-
-            // Canonicalize only the lookup key.
-            // Keep the directed segment.
-            std::array<SectionKey, 2> key{
-                from->key,
-                to->key
-            };
-
-            if (key[1] < key[0])
-            {
-                std::swap(key[0], key[1]);
-            }
-
-            auto [it, fresh] = pending.try_emplace(
-                key,
-                Candidate{
-                    {*from, *to, f}
-                }
-            );
-
-            if (fresh)
-            {
-                continue;
-            }
-
-            auto& old = it->second;
-
-            const auto other =
-                old.segment.face;
-
-            const auto& previous =
-                mesh.faces()[other].indices;
-
-            // Two distinct faces rising from the same
-            // horizontal edge contribute opposite
-            // directions at a tangential ridge.
-            const bool ridge =
-                !old.removed &&
-                from->isVertex() &&
-                to->isVertex() &&
-                old.segment.from.key == to->key &&
-                !std::is_permutation(
-                    ids.begin(),
-                    ids.end(),
-                    previous.begin(),
-                    previous.end()
-                );
-
-            old.removed = true;
-
-            if (!ridge)
-            {
-                result.diagnostics.push_back({
-                    SectionIssue::DuplicateSegment,
-                    f,
-                    other
-                });
-            }
+            pending.push_back({*from, *to, f});
         }
 
-        // =====================================================
-        // FINAL SECTION
-        // =====================================================
-
-        for (const auto& entry : pending)
+        // Keep the undirected order separate from directed geometry. The low
+        // bit selects the smaller endpoint. No points are copied during sort.
+        using Ref = detail::KeyRef;
+        std::vector<Ref> order;
+        order.reserve(pending.size());
+        for (std::size_t i = 0; i < pending.size(); ++i)
         {
-            if (!entry.second.removed)
+            const auto& e = pending[i];
+            const bool flip = e.to.key < e.from.key;
+            order.push_back({flip ? e.to.key : e.from.key, 2 * i + flip});
+        }
+        const auto high = [&](const Ref& r) -> const SectionKey&
+        {
+            const auto& e = pending[r.slot / 2];
+            return r.slot % 2 ? e.from.key : e.to.key;
+        };
+
+        detail::orderKeys(order, pending);
+
+        // For a repeated key, only the second incidence may cancel a ridge.
+        // Any additional incidence still refers to the original face.
+        result.segments.reserve(order.size());
+        const auto initial = result.diagnostics.size();
+        for (std::size_t i = 0; i < order.size();)
+        {
+            const auto& first = pending[order[i].slot / 2];
+            auto j = i + 1;
+            while (j < order.size() && order[j].key == order[i].key &&
+                   high(order[i]) == high(order[j]))
             {
-                result.segments.push_back(
-                    entry.second.segment
-                );
+                const auto& edge = pending[order[j].slot / 2];
+                const auto& a = mesh.faces()[first.face].indices;
+                const auto& b = mesh.faces()[edge.face].indices;
+                const bool ridge = j == i + 1 && edge.from.isVertex() && edge.to.isVertex() &&
+                    first.from.key == edge.to.key &&
+                    !std::is_permutation(b.begin(), b.end(), a.begin(), a.end());
+                if (!ridge)
+                    result.diagnostics.push_back({
+                        SectionIssue::DuplicateSegment, edge.face, first.face
+                    });
+                ++j;
             }
+            if (j == i + 1) result.segments.push_back(first);
+            i = j;
         }
 
+        // Each face can produce at most one diagnostic. Restore traversal
+        // order when deferred duplicate checks added any.
+        if (result.diagnostics.size() != initial)
+            std::sort(result.diagnostics.begin(), result.diagnostics.end(),
+                [](const auto& a, const auto& b) { return a.face < b.face; });
         return result;
     }
 

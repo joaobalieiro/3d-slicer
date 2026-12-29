@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
-#include <map>
 #include <stdexcept>
 #include <utility>
 
@@ -11,25 +10,6 @@ namespace slicer::slicing
 {
     namespace
     {
-        // =====================================================
-        // DIRECTED GRAPH NODE
-        // =====================================================
-
-        struct Node
-        {
-            SectionPoint point;
-
-            std::size_t first;
-
-            std::size_t in = 0;
-            std::size_t out = 0;
-
-            std::size_t arrivals = 0;
-            std::size_t departures = 0;
-
-            bool blocked = false;
-        };
-
         // =====================================================
         // SIGNED DISTANCE CLASSIFICATION
         // =====================================================
@@ -139,15 +119,24 @@ namespace slicer::slicing
                 return std::nullopt;
             }
 
+            // When the boxes meet at one common directed endpoint,
+            // a side test at the exact start is zero, so this pair
+            // cannot cross. A matching key alone is insufficient.
+            const auto joint = [](const SectionPoint& p, const SectionPoint& q)
+            {
+                return p.key == q.key && p.x == q.x && p.y == q.y;
+            };
+            if (low == high && (std::max)(left(a), left(b)) == (std::min)(right(a), right(b)) &&
+                (joint(a.from, b.to) || joint(b.from, a.to)))
+                return std::nullopt;
+
             const int u = side(a, b.from);
             const int v = side(a, b.to);
+            if (u * v > 0) return std::nullopt;
 
             const int w = side(b, a.from);
             const int t = side(b, a.to);
-
-            // Both endpoints lie strictly
-            // on the same side of a supporting line.
-            if (u * v > 0 || w * t > 0)
+            if (w * t > 0)
             {
                 return std::nullopt;
             }
@@ -228,193 +217,196 @@ namespace slicer::slicing
 
         const auto n = edges.size();
 
-        std::map<SectionKey, Node> nodes;
+        if (n == 0) return result;
 
         std::vector<std::size_t> next(n, n);
-
-        std::vector<std::size_t> order;
-
-        // =====================================================
-        // VERTEX REGISTRATION
-        // =====================================================
-
-        const auto bind = [&](
-            const SectionPoint& p,
-            std::size_t i
-        ) -> Node&
+        std::vector<std::size_t> roots, order;
+        roots.reserve(n);
+        order.reserve(n);
+        const auto invalid = [](const SectionSegment& e)
         {
-            if (
-                !std::isfinite(p.x) ||
-                !std::isfinite(p.y)
-            )
-            {
-                throw std::invalid_argument(
-                    "Non-finite section point."
-                );
-            }
-
-            auto& node = nodes.try_emplace(
-                p.key,
-                Node{p, i}
-            ).first->second;
-
-            // A shared indexed edge must always
-            // reproduce exactly the same intersection.
-            if (
-                node.point.x != p.x ||
-                node.point.y != p.y
-            )
-            {
-                node.blocked = true;
-
-                result.diagnostics.push_back({
-                    ContourIssue::KeyMismatch,
-                    i,
-                    node.first,
-                    p.key
-                });
-            }
-
-            return node;
+            return e.from.key == e.to.key ||
+                (e.from.x == e.to.x && e.from.y == e.to.y);
         };
 
-        // =====================================================
-        // GRAPH CONSTRUCTION
-        // =====================================================
-
-        for (std::size_t i = 0; i < n; ++i)
+        // Each occurrence points into the original section. Even slots
+        // depart, odd slots arrive. Ties follow input registration order.
         {
-            const auto& e = edges[i];
-
-            auto& a = bind(e.from, i);
-            auto& b = bind(e.to, i);
-
-            a.out = i;
-            b.in = i;
-
-            ++a.departures;
-            ++b.arrivals;
-
-            if (
-                e.from.key == e.to.key ||
-                (
-                    e.from.x == e.to.x &&
-                    e.from.y == e.to.y
-                )
-            )
+            std::vector<detail::KeyRef> endpoints;
+            endpoints.reserve(2 * n);
+            std::vector<ContourDiagnostic> registration;
+            for (std::size_t i = 0; i < n; ++i)
             {
-                a.blocked = b.blocked = true;
+                const auto& e = edges[i];
+                if (!std::isfinite(e.from.x) || !std::isfinite(e.from.y) ||
+                    !std::isfinite(e.to.x) || !std::isfinite(e.to.y))
+                    throw std::invalid_argument("Non-finite section point.");
+                endpoints.push_back({e.from.key, 2 * i});
+                endpoints.push_back({e.to.key, 2 * i + 1});
+                if (invalid(e))
+                    registration.push_back({ContourIssue::InvalidSegment, i});
+                else
+                    order.push_back(i);
+            }
 
-                result.diagnostics.push_back({
-                    ContourIssue::InvalidSegment,
-                    i
+            detail::orderKeys(endpoints);
+            const auto point = [&](std::size_t slot) -> const SectionPoint&
+            {
+                const auto& edge = edges[slot / 2];
+                return slot % 2 ? edge.to : edge.from;
+            };
+
+            for (std::size_t i = 0; i < endpoints.size();)
+            {
+                const auto& first = endpoints[i];
+                const auto& p = point(first.slot);
+                std::size_t in = n, out = n;
+                bool blocked = false;
+                auto j = i;
+                do
+                {
+                    const auto slot = endpoints[j].slot;
+                    const auto k = slot / 2;
+                    const auto& q = point(slot);
+                    if (p.x != q.x || p.y != q.y)
+                    {
+                        blocked = true;
+                        registration.push_back({
+                            ContourIssue::KeyMismatch, k, first.slot / 2, first.key
+                        });
+                    }
+                    blocked |= invalid(edges[k]);
+                    if (slot % 2) in = k;
+                    else out = k;
+                    ++j;
+                }
+                while (j < endpoints.size() && endpoints[j].key == first.key);
+
+                // Roots stay in key order even for partial inspections.
+                if (out != n) roots.push_back(out);
+                if (!blocked)
+                {
+                    const auto degree = j - i;
+                    if (degree == 2 && in != n && out != n)
+                        next[in] = out;
+                    else
+                    {
+                        const auto issue = degree == 1 ? ContourIssue::OpenEnd
+                            : degree == 2 ? ContourIssue::WrongDirection
+                                          : ContourIssue::Branch;
+                        result.diagnostics.push_back({issue, first.slot / 2, {}, first.key});
+                    }
+                }
+                i = j;
+            }
+
+            // Emit endpoint mismatches before invalid-segment errors on
+            // the same edge, and all registration errors before degrees.
+            if (!registration.empty())
+            {
+                const auto rank = [&](const ContourDiagnostic& d)
+                {
+                    if (!d.node) return 2;
+                    return *d.node == edges[d.segment].from.key ? 0 : 1;
+                };
+                std::sort(registration.begin(), registration.end(), [&](const auto& a, const auto& b)
+                {
+                    return a.segment == b.segment ? rank(a) < rank(b) : a.segment < b.segment;
                 });
-
-                continue;
+                result.diagnostics.insert(result.diagnostics.begin(),
+                    registration.begin(), registration.end());
             }
-
-            order.push_back(i);
-        }
-
-        // =====================================================
-        // DEGREE VALIDATION AND SUCCESSOR MAPPING
-        // =====================================================
-
-        // n denotes a missing or rejected successor.
-        for (const auto& [key, node] : nodes)
-        {
-            if (node.blocked)
-            {
-                continue;
-            }
-
-            if (
-                node.arrivals == 1 &&
-                node.departures == 1
-            )
-            {
-                next[node.in] = node.out;
-
-                continue;
-            }
-
-            const auto degree =
-                node.arrivals +
-                node.departures;
-
-            const auto issue =
-                degree == 1
-                    ? ContourIssue::OpenEnd
-                    : degree == 2
-                        ? ContourIssue::WrongDirection
-                        : ContourIssue::Branch;
-
-            result.diagnostics.push_back({
-                issue,
-                node.first,
-                {},
-                key
-            });
         }
 
         // =====================================================
         // GEOMETRIC CONFLICT DETECTION
         // =====================================================
 
-        // Compare only pairs whose X intervals overlap.
-        std::sort(
-            order.begin(),
-            order.end(),
-            [&](auto i, auto j)
-            {
-                const double a = left(edges[i]);
-                const double b = left(edges[j]);
-
-                return a == b ? i < j : a < b;
-            }
-        );
-
-        for (
-            std::size_t p = 0;
-            p < order.size();
-            ++p
-        )
+        // Keep the canonical X order for diagnostic identity. Switch to Y
+        // only if X produces a long run and Y has fewer projected pairs.
+        const auto beforeX = [&](std::size_t i, std::size_t j)
         {
-            const auto i = order[p];
+            const auto a = left(edges[i]), b = left(edges[j]);
+            return a == b ? i < j : a < b;
+        };
+        std::sort(order.begin(), order.end(), beforeX);
+        const auto bottom = [](const SectionSegment& e) { return (std::min)(e.from.y, e.to.y); };
+        const auto top = [](const SectionSegment& e) { return (std::max)(e.from.y, e.to.y); };
+        bool useY = false;
+        constexpr std::size_t lookahead = 32;
+        double densePairs = 0;
+        for (std::size_t p = lookahead; p < order.size(); ++p)
+        {
+            if (left(edges[order[p]]) > right(edges[order[p - lookahead]])) continue;
 
-            for (
-                std::size_t q = p + 1;
-                q < order.size();
-                ++q
-            )
+            const auto it = order.begin() + static_cast<std::ptrdiff_t>(p);
+            const auto limit = right(edges[order[p - lookahead]]);
+            const auto last = std::upper_bound(it, order.end(), limit,
+                [&](double value, auto k) { return value < left(edges[k]); });
+            densePairs += static_cast<double>(last - it) + (lookahead - 1);
+        }
+        // A rare long edge need not trigger a second sort. Only pay for
+        // alternate ordering if long runs alone exceed a linear budget.
+        if (densePairs > 16.0 * static_cast<double>(order.size()))
+        {
+            auto byY = order;
+            std::sort(byY.begin(), byY.end(), [&](auto i, auto j)
             {
-                const auto j = order[q];
-
-                if (
-                    left(edges[j]) >
-                    right(edges[i])
-                )
-                {
-                    break;
-                }
-
-                if (
-                    const auto issue = conflict(
-                        edges[i],
-                        edges[j]
-                    )
-                )
-                {
-                    result.diagnostics.push_back({
-                        *issue,
-                        i,
-                        j
-                    });
-
-                    next[i] = next[j] = n;
-                }
+                const auto a = bottom(edges[i]), b = bottom(edges[j]);
+                return a == b ? i < j : a < b;
+            });
+            // This estimate affects performance only. Endpoints count as
+            // overlaps, including zero-width intervals.
+            double pairsY = 0;
+            for (auto pos = byY.begin(); pos != byY.end() && pairsY < densePairs; ++pos)
+            {
+                const auto last = std::upper_bound(pos + 1, byY.end(), top(edges[*pos]),
+                    [&](double value, auto k) { return value < bottom(edges[k]); });
+                pairsY += static_cast<double>(last - (pos + 1));
+            }
+            if (pairsY < densePairs)
+            {
+                order.swap(byY);
+                useY = true;
             }
         }
+
+        const auto start = result.diagnostics.size();
+        const auto scan = [&](auto low, auto high)
+        {
+            for (std::size_t p = 0; p < order.size(); ++p)
+            {
+                const auto i = order[p];
+                const auto limit = high(edges[i]);
+                for (std::size_t q = p + 1; q < order.size(); ++q)
+                {
+                    const auto j = order[q];
+                    if (low(edges[j]) > limit) break;
+                    if (useY && (left(edges[j]) > right(edges[i]) ||
+                                 left(edges[i]) > right(edges[j]))) continue;
+
+                    const bool flip = useY && beforeX(j, i);
+                    const auto a = flip ? j : i;
+                    const auto b = flip ? i : j;
+                    if (const auto issue = conflict(edges[a], edges[b]))
+                    {
+                        result.diagnostics.push_back({*issue, a, b});
+                        next[i] = next[j] = n;
+                    }
+                }
+            }
+        };
+        if (useY)
+        {
+            scan(bottom, top);
+            std::sort(result.diagnostics.begin() + static_cast<std::ptrdiff_t>(start),
+                      result.diagnostics.end(), [&](const auto& a, const auto& b)
+            {
+                return a.segment == b.segment ? beforeX(*a.other, *b.other)
+                                              : beforeX(a.segment, b.segment);
+            });
+        }
+        else scan(left, right);
 
         // =====================================================
         // DIRECTED CYCLE EXTRACTION
@@ -424,21 +416,13 @@ namespace slicer::slicing
         // preserving its winding.
         std::vector<bool> seen(n);
 
-        for (const auto& entry : nodes)
+        for (const auto root : roots)
         {
-            const auto& node = entry.second;
-
-            if (
-                !node.departures ||
-                seen[node.out]
-            )
-            {
-                continue;
-            }
+            if (seen[root]) continue;
 
             Contour path;
 
-            auto i = node.out;
+            auto i = root;
 
             while (
                 i != n &&
@@ -453,7 +437,7 @@ namespace slicer::slicing
             }
 
             if (
-                i == node.out &&
+                i == root &&
                 path.size() >= 3
             )
             {

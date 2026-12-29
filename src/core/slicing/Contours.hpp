@@ -73,11 +73,10 @@ namespace slicer::slicing
      *
      * Allocation errors propagate.
      *
-     * For N segments, P pairs overlapping in X
-     * and D diagnostics:
-     *
-     * Time complexity: O(N log(N + 1) + P).
-     * Space complexity: O(N + D).
+     * For N segments, P projected pairs on the selected axis, C
+     * conflicting pairs and D diagnostics, time is O(N log(N+1) + P)
+     * plus O(C log(C+1)) when restoring X order after a Y sweep.
+     * Space complexity is O(N + D). Dense crossings can be quadratic.
      */
     [[nodiscard]] ContourSet buildContours(
         MeshSection section

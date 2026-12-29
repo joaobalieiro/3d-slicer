@@ -627,5 +627,73 @@ int main()
         return false;
     });
 
+    run.run("Duplicate groups and invalid faces retain input diagnostic order", [&]
+    {
+        geometry::Mesh m;
+        for (double x : {0.0, 2.0})
+        {
+            m.addVertex({x, 0, 0});
+            m.addVertex({x + 1, 0, 0});
+            m.addVertex({x, 1, 1});
+        }
+        m.addFace(3, 4, 5);
+        m.addFace(0, 1, 2);
+        m.addFace(4, 3, 5);
+        m.addFace(1, 1, 2);
+        m.addFace(0, 1, 2);
+        m.addFace(3, 4, 5);
+        const auto s = cut(m, 0);
+        const auto& d = s.diagnostics;
+        return s.segments.empty() && d.size() == 4 &&
+               d[0].issue == SectionIssue::DuplicateSegment && d[0].face == 2 && d[0].otherFace == 0 &&
+               d[1].issue == SectionIssue::DegenerateFace && d[1].face == 3 && !d[1].otherFace &&
+               d[2].issue == SectionIssue::DuplicateSegment && d[2].face == 4 && d[2].otherFace == 1 &&
+               d[3].issue == SectionIssue::DuplicateSegment && d[3].face == 5 && d[3].otherFace == 0;
+    });
+
+    run.run("Third incidence after tangency still identifies the first face", [&]
+    {
+        geometry::Mesh m;
+        m.addVertex({0, 0, 0});
+        m.addVertex({1, 0, 0});
+        m.addVertex({0, 1, 1});
+        m.addVertex({0, -1, 1});
+        m.addVertex({1, 1, 2});
+        m.addFace(0, 1, 2);
+        m.addFace(1, 0, 3);
+        m.addFace(0, 1, 4);
+        const auto s = cut(m, 0);
+        return s.segments.empty() && s.diagnostics.size() == 1 &&
+               s.diagnostics[0].issue == SectionIssue::DuplicateSegment &&
+               s.diagnostics[0].face == 2 && s.diagnostics[0].otherFace == 0;
+    });
+
+    run.run("Large reversed face order keeps canonical endpoint keys and winding", [&]
+    {
+        geometry::Mesh m;
+        constexpr std::size_t count = 1501;
+        for (std::size_t i = 0; i < count; ++i)
+        {
+            const auto x = static_cast<double>(i);
+            m.addVertex({x, 0, 0});
+            m.addVertex({x, 1, 0});
+            m.addVertex({x, 0, 1});
+        }
+        for (auto i = count; i > 0; --i)
+        {
+            const auto a = 3 * (i - 1);
+            m.addFace(a + 1, a, a + 2);
+        }
+        const auto s = cut(m, 0);
+        if (!clean(s, count)) return false;
+        for (std::size_t i = 0; i < count; ++i)
+        {
+            const auto& e = s.segments[i];
+            if (e.face != count - i - 1 || e.from.key != SectionKey{3*i+1, 3*i+1} ||
+                e.to.key != SectionKey{3*i, 3*i}) return false;
+        }
+        return true;
+    });
+
     return run.finish();
 }

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <utility>
 
 using namespace slicer;
 using namespace slicer::slicing;
@@ -550,6 +551,83 @@ int main()
             return false;
         }
     );
+
+    run.run("Disjoint contours sharing an X interval retain their winding and order", []
+    {
+        MeshSection s{{6}, 0};
+        for (std::size_t i = 0; i < 512; ++i)
+        {
+            const double y = 2 * static_cast<double>(i);
+            const auto k = (std::numeric_limits<std::size_t>::max)() - 4 * i - 3;
+            addLoop(s, {
+                {0,y,{k,k}}, {1,y,{k+1,k+1}}, {1,y+1,{k+2,k+2}}, {0,y+1,{k+3,k+3}}
+            });
+        }
+        s.segments[0].from.key = {0, 0};
+        s.segments[3].to.key = {0, 0};
+        const auto r = buildContours(std::move(s));
+        if (!r.clean() || r.loops.size() != 512 || r.loops.front()[0] != 0 ||
+            r.loops.at(1)[0] != 4 * 511) return false;
+        for (const auto& loop : r.loops)
+            if (loop.size() != 4 || signedArea(r, loop) != 1) return false;
+        return true;
+    });
+
+    run.run("The Y sweep returns crossings in original X order after degree issues", []
+    {
+        MeshSection s{{1}, 0};
+        constexpr std::size_t count = 128;
+        for (std::size_t i = 0; i < count; ++i)
+        {
+            const double y = 3 * static_cast<double>(count-i);
+            const auto k = 4 * i;
+            s.segments.push_back({{0,y,{k,k}}, {4,y+1,{k+1,k+1}}, 2*i});
+            s.segments.push_back({{1,y+1,{k+2,k+2}}, {3,y,{k+3,k+3}}, 2*i+1});
+        }
+        const auto r = buildContours(std::move(s));
+        if (r.diagnostics.size() != count * 5 || !r.loops.empty()) return false;
+        for (std::size_t i = 0; i < count; ++i)
+        {
+            const auto& issue = r.diagnostics[4*count+i];
+            if (issue.issue != ContourIssue::Crossing ||
+                issue.segment != 2*i || issue.other != 2*i+1) return false;
+        }
+        return true;
+    });
+
+    run.run("Mismatches precede the invalid segment even when both keys coincide", [&]
+    {
+        auto s = square;
+        s.segments.push_back({{1,1,a.key}, {2,1,a.key}, 42});
+        const auto r = buildContours(std::move(s));
+        const auto& ds = r.diagnostics;
+        return ds.size() == 3 &&
+               ds[0].issue == ContourIssue::KeyMismatch && ds[0].other == 0 &&
+               ds[1].issue == ContourIssue::KeyMismatch && ds[1].other == 0 &&
+               ds[2].issue == ContourIssue::InvalidSegment && ds[2].segment == 4;
+    });
+
+    run.run("Unrelated endpoints sharing a coordinate are not welded", []
+    {
+        MeshSection s{{2}, 1};
+        s.segments.push_back({{0,0,{0,0}}, {1,1,{1,1}}, 0});
+        s.segments.push_back({{1,1,{2,2}}, {2,2,{3,3}}, 1});
+        const auto r = buildContours(std::move(s));
+        return has(r, ContourIssue::ContactOrAmbiguity) && has(r, ContourIssue::OpenEnd);
+    });
+
+    run.run("Many endpoints with one first index retain distinct second indices", []
+    {
+        MeshSection s{{2}, 1};
+        for (std::size_t i = 0; i < 300; ++i)
+        {
+            const auto k = 4 * (300-i);
+            const double x = 3 * static_cast<double>(i);
+            addLoop(s, {{x,0,{9,k}},{x+1,0,{9,k+1}},{x+1,1,{9,k+2}},{x,1,{9,k+3}}});
+        }
+        const auto r = buildContours(std::move(s));
+        return r.clean() && r.loops.size() == 300 && r.loops.front().front() == 4*299;
+    });
 
     return run.finish();
 }
