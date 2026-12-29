@@ -85,10 +85,9 @@ void main()
     float intensity =
         ambientStrength + diffuseStrength * diffuse;
 
-    // Invalid interactive previews remain visible
-    // even on poorly illuminated surfaces.
-    vec3 color = uInvalid
-        ? vec3(1.0, 0.05, 0.035) * (0.55 + 0.45 * intensity)
+    // Keep the red channel fully lit even on backlit conflicts.
+    vec3 color = (uSupport && uInvalid)
+        ? vec3(1.0, 0.015 + 0.065 * diffuse, 0.02 + 0.03 * diffuse)
         : baseColor * intensity;
 
     fragColor = vec4(color, 1.0);

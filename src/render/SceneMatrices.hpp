@@ -11,6 +11,7 @@
 #include "scene/SupportCollection.hpp"
 
 #include <memory>
+#include <stdexcept>
 #include <vector>
 
 namespace slicer::render
@@ -113,7 +114,60 @@ namespace slicer::render
     };
 
     /**
-     * @brief Collects valid supports and an optional
+     * @brief Returns drawable geometry in world mm, never permission to save.
+     * Reuse cached meshes for collisions. Only the display path may show
+     * a constructible body extending beyond the current print volume.
+     */
+    [[nodiscard]] inline std::shared_ptr<const geometry::Mesh> supportDisplayMesh(
+        const scene::Support& item,
+        const scene::ObjectState& object,
+        const scene::SceneState& scene,
+        geometry::AABB* bounds = nullptr)
+    {
+        const auto result = item.evaluate(object, scene);
+        if (result.ready())
+        {
+            if (bounds)
+            {
+                *bounds = result.bounds;
+            }
+            return result.mesh;
+        }
+
+        const auto& placement = result.placement;
+        if (!placement.axis ||
+            (placement.status != scene::BaseStatus::FootOutsidePlate &&
+             placement.status != scene::BaseStatus::ContactOutsideVolume &&
+             result.status != scene::BodyStatus::OutsideVolume))
+        {
+            return {};
+        }
+
+        try
+        {
+            auto mesh = std::make_shared<const geometry::Mesh>(
+                scene::profiledBody(
+                    *placement.axis, item.anchor(), object, item.profile()
+                )
+            );
+            if (bounds)
+            {
+                *bounds = geometry::boundingBox(*mesh).value();
+            }
+            return mesh;
+        }
+        catch (const std::logic_error&)
+        {
+            return {};
+        }
+        catch (const std::overflow_error&)
+        {
+            return {};
+        }
+    }
+
+    /**
+     * @brief Collects drawable supports and an optional
      *        uncommitted preview.
      *
      * @param references Initial world bounds in mm.
@@ -136,8 +190,7 @@ namespace slicer::render
         const scene::SceneState& scene,
         const scene::SupportCollection& supports,
         const std::optional<scene::Support>& preview,
-        std::optional<scene::SupportId> replacing = std::nullopt,
-        bool dragging = false)
+        std::optional<scene::SupportId> replacing = std::nullopt)
     {
         SupportFrame frame{references, {}};
 
@@ -146,86 +199,44 @@ namespace slicer::render
             return frame;
         }
 
-        const auto append = [&](
-            const scene::Support& item,
-            bool selected,
-            scene::SupportId id,
-            bool invalid)
-        {
-            const auto result = item.evaluate(
-                *object,
-                scene
-            );
-
-            if (result.ready())
-            {
-                frame.bounds.include(
-                    result.bounds.minimum
-                );
-
-                frame.bounds.include(
-                    result.bounds.maximum
-                );
-
-                frame.draws.push_back({
-                    result.mesh,
-                    selected,
-                    id,
-                    invalid
-                });
-            }
-        };
-
         using Path = scene::Support::Approach;
-
-        const bool valid =
-            preview &&
-            supports.check(
-                *preview,
-                *object,
-                scene,
-                replacing
-            ) == Path::Clear;
-
-        // During direct manipulation, a geometrically
-        // drawable collision can be displayed in red.
-        const bool showPreview =
-            valid ||
-            (
-                dragging &&
-                preview &&
-                preview->evaluate(
-                    *object,
-                    scene
-                ).ready()
-            );
+        geometry::AABB draftBounds{};
+        const auto draft = preview
+            ? supportDisplayMesh(*preview, *object, scene, &draftBounds)
+            : nullptr;
 
         for (const auto& [id, item] : supports.items())
         {
-            if ((!showPreview || replacing != id) &&
-                supports.status(
-                    id,
-                    *object,
-                    scene
-                ) == Path::Clear)
+            if (draft && replacing == id)
             {
-                append(
-                    item,
+                continue;
+            }
+
+            geometry::AABB bounds{};
+            if (const auto mesh = supportDisplayMesh(item, *object, scene, &bounds))
+            {
+                frame.bounds.include(bounds.minimum);
+                frame.bounds.include(bounds.maximum);
+                frame.draws.push_back({
+                    mesh,
                     supports.selected() == id,
                     id,
-                    false
-                );
+                    supports.status(id, *object, scene) != Path::Clear
+                });
             }
         }
 
-        if (showPreview)
+        // ID zero excludes the draft from picking and the committed scene.
+        if (draft)
         {
-            append(
-                *preview,
+            frame.bounds.include(draftBounds.minimum);
+            frame.bounds.include(draftBounds.maximum);
+            frame.draws.push_back({
+                draft,
                 false,
                 0,
-                !valid
-            );
+                supports.check(*preview, *object, scene, replacing) != Path::Clear
+            });
         }
 
         return frame;

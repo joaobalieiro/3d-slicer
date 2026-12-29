@@ -449,6 +449,7 @@ bool Viewport::beginGizmoDrag(const QPointF& position)
 {
     if (
         !m_transformGizmo ||
+        m_supportPreview ||
         !isObjectSelected() ||
         !m_renderer ||
         !m_functionsReady
@@ -860,18 +861,15 @@ bool Viewport::syncSupport()
 {
     const auto id = m_supports.selected();
 
-    if (!id ||
-        !m_object ||
-        (m_supportPreview && !m_grab))
+    const auto& preview = activeSupportPreview();
+    if ((!id && !preview) || !m_object || !m_transformGizmo)
     {
         return false;
     }
 
     try
     {
-        const auto& s = m_supportPreview
-            ? *m_supportPreview
-            : m_supports.items().at(*id);
+        const auto& s = preview ? *preview : m_supports.items().at(*id);
 
         const auto placement =
             slicer::scene::evaluateSupportBase(
@@ -935,13 +933,11 @@ bool Viewport::syncSupport()
             );
         }
 
-        const bool bad = m_grab
-            ? m_grab->bad
-            : m_supports.status(
-                *id,
-                *m_object,
-                m_scene
-            ) != slicer::scene::Support::Approach::Clear;
+        using Approach = slicer::scene::Support::Approach;
+        const bool bad = (m_grab && m_grab->bad) ||
+            (preview
+                ? m_supports.check(s, *m_object, m_scene, id)
+                : m_supports.status(*id, *m_object, m_scene)) != Approach::Clear;
 
         // Reuse the original world-axis gizmo projection.
         const slicer::scene::Transform pivot(
@@ -977,8 +973,7 @@ void Viewport::moveSupport(QPointF point)
 
     auto& g = *m_grab;
 
-    m_supportPreview.reset();
-
+    g.candidate.reset();
     g.bad = false;
 
     update();
@@ -1004,11 +999,11 @@ void Viewport::moveSupport(QPointF point)
 
     const auto id = m_supports.selected();
 
-    const auto& s =
-        m_supports.items().at(*id);
+    // Always use the press-time definition, including unsaved joints.
+    const auto& s = m_supportPreview
+        ? *m_supportPreview
+        : m_supports.items().at(*id);
 
-    // Always start from the committed definition.
-    // This prevents cumulative cursor drift.
     auto profile = s.profile();
 
     auto base = s.base();
@@ -1148,14 +1143,10 @@ void Viewport::moveSupport(QPointF point)
     // TEMPORARY GEOMETRY AND COLLISION VALIDATION
     // =========================================================
 
-    m_supportPreview.emplace(
-        target,
-        base,
-        std::move(profile)
-    );
+    g.candidate.emplace(target, base, std::move(profile));
 
     g.bad = m_supports.check(
-        *m_supportPreview,
+        *g.candidate,
         *m_object,
         m_scene,
         id
@@ -1176,12 +1167,14 @@ bool Viewport::supportEvent(QEvent* event)
     {
         m_grab.reset();
 
-        m_supportPreview.reset();
-
         m_transformGizmo->setHighlightedAxis(
             std::nullopt
         );
 
+        if (m_supportPreview)
+        {
+            emit supportPreviewChanged();
+        }
         update();
     };
 
@@ -1220,15 +1213,22 @@ bool Viewport::supportEvent(QEvent* event)
                     // before recording a single operation.
                     moveSupport(e->position());
 
-                    const bool saved =
-                        !m_grab->bad &&
-                        m_supportPreview &&
-                        m_history.change(
-                            m_supports,
-                            std::move(m_supportPreview),
-                            *m_object,
-                            m_scene
+                    auto& candidate = m_grab->candidate;
+                    bool saved = false;
+                    if (candidate && !m_grab->bad && id && !m_supportPreview)
+                    {
+                        // Direct edits of a committed support keep one undo step.
+                        saved = m_history.change(
+                            m_supports, std::move(candidate), *m_object, m_scene
                         );
+                    }
+                    else if (candidate && slicer::render::supportDisplayMesh(
+                                 *candidate, *m_object, m_scene))
+                    {
+                        // A conflict or an explicit preview stays in the editor.
+                        // A new insertion always requires Add support.
+                        m_supportPreview = std::move(candidate);
+                    }
 
                     stop();
 
@@ -1251,8 +1251,7 @@ bool Viewport::supportEvent(QEvent* event)
                 type == QEvent::KeyPress
             )
             {
-                // Interruptions discard the temporary
-                // support without recording history.
+                // Discard only the drag candidate, preserving the editor draft.
                 stop();
 
                 if (type == QEvent::KeyPress)
@@ -1262,7 +1261,7 @@ bool Viewport::supportEvent(QEvent* event)
             }
         }
 
-        if (!id || !m_object || m_drag)
+        if ((!id && !m_supportPreview) || !m_object || m_drag)
         {
             return false;
         }
@@ -1277,7 +1276,7 @@ bool Viewport::supportEvent(QEvent* event)
                 static_cast<QKeyEvent*>(event);
 
             if (
-                key->key() == Qt::Key_Delete &&
+                id && key->key() == Qt::Key_Delete &&
                 key->modifiers() == Qt::NoModifier
             )
             {
@@ -1291,6 +1290,7 @@ bool Viewport::supportEvent(QEvent* event)
                     )
                 )
                 {
+                    m_supportPreview.reset();
                     stop();
 
                     emit supportsChanged(false);
@@ -1307,7 +1307,6 @@ bool Viewport::supportEvent(QEvent* event)
         if (
             type != QEvent::MouseButtonPress ||
             !m_referenceBounds ||
-            m_supportPreview ||
             !width() ||
             !height()
         )
@@ -1353,7 +1352,8 @@ bool Viewport::supportEvent(QEvent* event)
                 m_object.get(),
                 m_scene,
                 m_supports,
-                std::nullopt
+                m_supportPreview,
+                id
             );
 
         const auto matrices =
@@ -1374,6 +1374,11 @@ bool Viewport::supportEvent(QEvent* event)
             matrices.view,
             matrices.projection
         };
+
+        if (m_supportPreview)
+        {
+            emit supportPreviewChanged();
+        }
 
         if (axis)
         {
@@ -2035,9 +2040,8 @@ void Viewport::paintGL()
                 m_object.get(),
                 m_scene,
                 m_supports,
-                m_supportPreview,
-                m_supports.selected(),
-                m_grab.has_value()
+                activeSupportPreview(),
+                m_supports.selected()
             );
 
         const auto matrices =
@@ -2110,6 +2114,23 @@ void Viewport::paintGL()
             {
                 try
                 {
+                    // A conflicting draft may coincide exactly with a saved
+                    // support or lie inside the model. Draw its full silhouette
+                    // without altering the scene depth used by later passes.
+                    const bool overlay = draw.invalid && !draw.id;
+                    if (overlay)
+                    {
+                        m_gl->glDepthFunc(GL_ALWAYS);
+                        m_gl->glDepthMask(GL_FALSE);
+                    }
+                    const auto restoreDepth = qScopeGuard([this, overlay]
+                    {
+                        if (overlay)
+                        {
+                            m_gl->glDepthMask(GL_TRUE);
+                            m_gl->glDepthFunc(GL_LESS);
+                        }
+                    });
                     m_renderer->renderMesh(
                         *m_gl,
                         matrices.world,
@@ -2476,7 +2497,7 @@ void Viewport::mouseMoveEvent(
         event->buttons() == Qt::NoButton
     )
     {
-        if (isObjectSelected() || m_supports.selected())
+        if (isObjectSelected() || m_supports.selected() || m_supportPreview)
         {
             m_transformGizmo->updateHover(
                 event->position()

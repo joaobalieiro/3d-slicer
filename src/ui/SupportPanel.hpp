@@ -2,6 +2,7 @@
 
 #include "Viewport.hpp"
 #include "render/RenderMesh.hpp"
+#include "render/SceneMatrices.hpp"
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -15,6 +16,7 @@
 #include <QStringList>
 #include <QScrollArea>
 #include <QSlider>
+#include <QSignalBlocker>
 #include <QShortcut>
 #include <QTabWidget>
 #include <QVariant>
@@ -279,6 +281,19 @@ public:
             }
         );
 
+        connect(&v, &Viewport::supportPreviewChanged, this, [this]
+        {
+            if (v.m_grab)
+            {
+                save->setEnabled(false);
+            }
+            else if (v.m_supportPreview)
+            {
+                synchronizeEditor(*v.m_supportPreview);
+                refreshPreview();
+            }
+        });
+
         // Select an existing support or start a new one.
         connect(
             list,
@@ -305,6 +320,12 @@ public:
             [this](const Anchor& target)
             {
                 load(std::nullopt);
+                v.m_node = 0;
+                if (v.m_objectSelected)
+                {
+                    v.m_objectSelected = false;
+                    emit v.transformStateChanged();
+                }
 
                 anchor = target;
 
@@ -427,9 +448,7 @@ public:
 
             if (v.m_supportPreview)
             {
-                discard(
-                    "Scene changed. Preview again before saving."
-                );
+                refreshPreview();
             }
         };
 
@@ -603,7 +622,7 @@ private:
     }
 
     /**
-     * @brief Reports hidden supports without changing
+     * @brief Reports support conflicts without changing
      *        selection or pending edits.
      *
      * Uses cached geometry and collision results
@@ -614,7 +633,7 @@ private:
         using Approach = slicer::scene::Support::Approach;
 
         int row = 1;
-        int hidden = 0;
+        int conflicts = 0;
 
         for (const auto& entry : v.m_supports.items())
         {
@@ -634,7 +653,7 @@ private:
 
             if (path != Approach::Clear)
             {
-                ++hidden;
+                ++conflicts;
 
                 if (path == Approach::WrongSide)
                 {
@@ -678,8 +697,8 @@ private:
 
         if (index >= 0)
         {
-            const auto title = hidden
-                ? QString("Supports (!%1)").arg(hidden)
+            const auto title = conflicts
+                ? QString("Supports (!%1)").arg(conflicts)
                 : QStringLiteral("Supports");
 
             if (tabs->tabText(index) != title)
@@ -751,34 +770,87 @@ private:
             )
         );
 
-        const auto& item =
-            v.m_supports.items().at(*id);
+        synchronizeEditor(v.m_supports.items().at(*id));
+        discard("Selected. Preview changes before applying.");
+    }
+
+    /// Programmatic field updates must not trigger the manual-edit discard slots.
+    void synchronizeEditor(const slicer::scene::Support& item)
+    {
+        const QSignalBlocker blockMode(spatial);
+        const QSignalBlocker blockJoints(joints);
+        const QSignalBlocker blockBase(fixed);
 
         anchor = item.anchor();
-
         write(item.profile());
 
-        if (const auto* xy =
-                std::get_if<slicer::scene::FixedBase>(
-                    &item.base()
-                ))
+        const auto* xy = std::get_if<slicer::scene::FixedBase>(&item.base());
+        fixed->setChecked(xy != nullptr);
+        fields[8]->setEnabled(xy != nullptr);
+        fields[9]->setEnabled(xy != nullptr);
+        if (xy)
         {
-            fixed->setChecked(true);
-
-            fields[8]->setText(
-                millimeters(xy->x)
-            );
-
-            fields[9]->setText(
-                millimeters(xy->y)
-            );
+            fields[8]->setText(millimeters(xy->x));
+            fields[9]->setText(millimeters(xy->y));
         }
         else
         {
             showBase();
         }
+    }
 
-        discard("Selected. Preview changes before applying.");
+    /// Only confirmation depends on clearance. Routing and editing stay available.
+    void refreshPreview()
+    {
+        using namespace slicer::scene;
+        using Path = Support::Approach;
+        if (!v.m_supportPreview || !v.m_object || !v.m_scene.printVolume())
+        {
+            return discard("Apply print limits and Shift-click the model.");
+        }
+        const auto& draft = *v.m_supportPreview;
+        const auto path = v.m_supports.check(
+            draft, *v.m_object, v.m_scene, v.m_supports.selected()
+        );
+        save->setEnabled(!v.m_grab && path == Path::Clear);
+
+        QString reason;
+        switch (path)
+        {
+        case Path::Clear:
+            message->setText("No collision detected. Ready to save.");
+            v.update();
+            return;
+        case Path::SelfHit:
+            reason = "Self collision.";
+            break;
+        case Path::ModelHit:
+            reason = "Model collision.";
+            break;
+        case Path::PeerHit:
+            reason = "Support collision.";
+            break;
+        case Path::WrongSide:
+            reason = "Wrong side of the surface.";
+            break;
+        case Path::Blocked:
+            reason = "Blocked route.";
+            break;
+        case Path::Invalid:
+        {
+            const auto body = draft.evaluate(*v.m_object, v.m_scene);
+            if (body.placement.status == BaseStatus::FootOutsidePlate)
+                reason = "The foot extends beyond the bed.";
+            else if (body.status == BodyStatus::OutsideVolume ||
+                     body.placement.status == BaseStatus::ContactOutsideVolume)
+                reason = "The support exceeds the print volume.";
+            else
+                reason = "Invalid support geometry.";
+            break;
+        }
+        }
+        message->setText(reason + " Adjust the gizmo or use Suggest new route.");
+        v.update();
     }
 
     /**
@@ -974,39 +1046,20 @@ private:
 
                 if (!route)
                 {
-                    return discard(
-                        "No sampled route passed. "
-                        "Try manual joints."
+                    message->setText(
+                        "No sampled route passed. Adjust the gizmo or try manual joints."
                     );
+                    return;
                 }
 
-                const auto xy =
-                    std::get<FixedBase>(route->base());
-
-                write(route->profile());
-
-                fixed->setChecked(true);
-
-                fields[8]->setText(
-                    millimeters(xy.x)
-                );
-
-                fields[9]->setText(
-                    millimeters(xy.y)
-                );
-
-                // Publish the preview only after the editor
-                // has been synchronized with the candidate.
                 v.m_supportPreview = std::move(*route);
-
-                save->setEnabled(true);
-
-                message->setText(
-                    "Suggested route. Review and save."
-                );
-
-                v.update();
-
+                v.m_node = 0;
+                synchronizeEditor(*v.m_supportPreview);
+                refreshPreview();
+                if (save->isEnabled())
+                {
+                    message->setText("Suggested route. Review and save.");
+                }
                 return;
             }
 
@@ -1025,97 +1078,26 @@ private:
                 );
             }
 
-            const auto result = draft.evaluate(
-                owner,
-                v.m_scene
-            );
-
-            if (!result.ready())
+            if (!slicer::render::supportDisplayMesh(draft, owner, v.m_scene))
             {
-                if (result.placement.status ==
-                    BaseStatus::StaleAnchor)
+                if (!point)
                 {
                     return discard(
-                        "Previous model. Delete this support "
-                        "or start a new one."
+                        "Previous model. Delete this support or start a new one."
                     );
                 }
-
-                if (result.placement.status ==
-                    BaseStatus::FootOutsidePlate)
-                {
-                    return discard(
-                        "The foot extends beyond the bed."
-                    );
-                }
-
-                if (result.status ==
-                    BodyStatus::OutsideVolume)
-                {
-                    return discard(
-                        "Part of the support exceeds the volume."
-                    );
-                }
-
                 return discard(
                     "Check dimensions and leave enough room between turns."
                 );
             }
 
-            const auto path = v.m_supports.check(
-                draft,
-                owner,
-                v.m_scene,
-                v.m_supports.selected()
-            );
-
-            if (path == Support::Approach::SelfHit)
-            {
-                return discard("Self collision. Separate the shaft sections.");
-            }
-
-            if (path == Support::Approach::ModelHit)
-            {
-                return discard(
-                    "Model collision. Move the base or contact."
-                );
-            }
-
-            if (path == Support::Approach::PeerHit)
-            {
-                return discard(
-                    "Support collision. Separate the supports."
-                );
-            }
-
-            if (path == Support::Approach::WrongSide)
-            {
-                return discard(
-                    "Try Suggest new route or move "
-                    "the last joint outward."
-                );
-            }
-
-            if (path != Support::Approach::Clear)
-            {
-                return discard(
-                    "Blocked or invalid centerline. "
-                    "Change the base or contact."
-                );
-            }
-
-            if (!commit)
+            // Recheck on confirmation as well as on every completed edit.
+            if (!commit || v.m_grab || v.m_supports.check(
+                    draft, owner, v.m_scene, v.m_supports.selected()
+                ) != Support::Approach::Clear)
             {
                 v.m_supportPreview = std::move(draft);
-
-                save->setEnabled(true);
-
-                message->setText(
-                    "No collision detected. Ready to save."
-                );
-
-                v.update();
-
+                refreshPreview();
                 return;
             }
 

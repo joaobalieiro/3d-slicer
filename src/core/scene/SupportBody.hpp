@@ -184,36 +184,15 @@ namespace slicer::scene
         const ObjectState& object, const SupportProfile& p);
 
     /**
-     * @brief Builds a closed mesh with one extra ring per shaft joint.
-     *
-     * @param anchor Original surface binding.
-     * @param object Current owner or pose preview.
-     * @param base Fixed or projected position on the bed.
-     * @param p Positive dimensions with foot > shaft > tip in radius,
-     *        space for a positive shaft height and at least three sides.
-     * @param scene Session with an active print volume.
-     *
-     * @return Independent world-space mesh in mm.
-     *         No collision or union test.
-     *
-     * @throws std::invalid_argument For invalid placement
-     *         or dimensions.
-     * @throws std::out_of_range If the mesh exceeds
-     *         the print volume.
-     * @throws std::domain_error For collapsed or reversed faces.
-     * @throws std::overflow_error For unrepresentable geometry.
-     * @throws std::length_error If storage capacity
-     *         would be exceeded.
-     * @throws std::bad_alloc If allocation fails.
-     *
-     * O(K*N) time and output space for K rings and N sides.
+     * @brief Builds the world-space shape before print limits are checked.
+     *        The editor also draws this shape for an out-of-bounds foot.
+     * @param axis Finite bed and surface endpoints, with positive contact Z.
      */
-    [[nodiscard]] inline geometry::Mesh makeProfiledSupport(
+    [[nodiscard]] inline geometry::Mesh profiledBody(
+        const SupportAxis& axis,
         const SupportAnchor& anchor,
         const ObjectState& object,
-        const SupportBase& base,
-        const SupportProfile& p,
-        const SceneState& scene)
+        const SupportProfile& p)
     {
         // =====================================================
         // PROFILE VALIDATION
@@ -230,39 +209,12 @@ namespace slicer::scene
             );
         }
 
-        // =====================================================
-        // PLACEMENT VALIDATION
-        // =====================================================
-
-        const auto placement = evaluateSupportBase(
-            anchor,
-            object,
-            base,
-            p.footRadius,
-            scene
-        );
-
-        if (!placement.ready())
-        {
-            throw std::invalid_argument(
-                "Invalid support placement."
-            );
-        }
-
-        const auto& axis = *placement.axis;
-
         const auto& start = axis.base;
         const auto& end = axis.contact;
 
         if (p.spatial)
         {
-            auto mesh = spatialBody(axis, anchor, object, p);
-            const auto box = geometry::boundingBox(mesh).value();
-            if (!scene.printVolume()->check(box).inside())
-            {
-                throw std::out_of_range("Support exceeds the print volume.");
-            }
-            return mesh;
+            return spatialBody(axis, anchor, object, p);
         }
 
         const double h = end.z;
@@ -391,11 +343,67 @@ namespace slicer::scene
             p.tipRadius
         });
 
-        auto mesh = geometry::makeRingMesh(
+        return geometry::makeRingMesh(
             rings,
             p.segments,
             geometry::RingPlane::ParallelToBed
         );
+    }
+
+    /**
+     * @brief Builds a closed mesh with one extra ring per shaft joint.
+     *
+     * @param anchor Original surface binding.
+     * @param object Current owner or pose preview.
+     * @param base Fixed or projected position on the bed.
+     * @param p Positive dimensions with foot > shaft > tip in radius,
+     *        space for a positive shaft height and at least three sides.
+     * @param scene Session with an active print volume.
+     *
+     * @return Independent world-space mesh in mm.
+     *         No collision or union test.
+     *
+     * @throws std::invalid_argument For invalid placement
+     *         or dimensions.
+     * @throws std::out_of_range If the mesh exceeds
+     *         the print volume.
+     * @throws std::domain_error For collapsed or reversed faces.
+     * @throws std::overflow_error For unrepresentable geometry.
+     * @throws std::length_error If storage capacity
+     *         would be exceeded.
+     * @throws std::bad_alloc If allocation fails.
+     *
+     * O(K*N) time and output space for K rings and N sides.
+     */
+    [[nodiscard]] inline geometry::Mesh makeProfiledSupport(
+        const SupportAnchor& anchor,
+        const ObjectState& object,
+        const SupportBase& base,
+        const SupportProfile& p,
+        const SceneState& scene)
+    {
+        // =====================================================
+        // PLACEMENT VALIDATION
+        // =====================================================
+
+        const auto placement = evaluateSupportBase(
+            anchor,
+            object,
+            base,
+            p.footRadius,
+            scene
+        );
+
+        if (!placement.ready())
+        {
+            throw std::invalid_argument(
+                "Invalid support placement."
+            );
+        }
+
+        const auto& axis = *placement.axis;
+
+        auto mesh = profiledBody(axis, anchor, object, p);
 
         // =====================================================
         // COMPLETE GEOMETRY VALIDATION

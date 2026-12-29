@@ -175,6 +175,9 @@ public:
      */
     Q_SIGNAL void supportCancelled();
 
+    /** @brief Synchronizes a pending support edit without changing history. */
+    Q_SIGNAL void supportPreviewChanged();
+
     /**
      * @brief Refreshes the support editor after
      *        selection, editing or history restoration.
@@ -661,9 +664,18 @@ private:
         slicer::math::Matrix4 projection;
 
         bool bad = false;
+        std::optional<slicer::scene::Support> candidate{};
     };
 
     std::optional<Grab> m_grab;
+
+    /// During a drag the editor's original draft remains the rollback point.
+    const std::optional<slicer::scene::Support>& activeSupportPreview() const
+    {
+        return m_grab && m_grab->candidate
+            ? m_grab->candidate
+            : m_supportPreview;
+    }
 
     /// Local half-space shared by model rendering and picking only.
     std::array<float, 4> m_cut{};
@@ -683,8 +695,7 @@ private:
     bool supportEvent(QEvent* event);
 
     /**
-     * @brief Rebuilds the draft from the original
-     *        committed support definition.
+     * @brief Rebuilds the candidate from the definition at mouse press.
      *
      * @param point Cursor position in logical pixels.
      */

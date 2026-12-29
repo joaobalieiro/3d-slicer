@@ -905,8 +905,9 @@ int main()
         group.select(id);
 
         record(
-            "A new preview cannot share an existing contact",
-            collect().draws.size() == 1 &&
+            "A colliding draft stays visible but cannot be inserted",
+            collect().draws.size() == 2 &&
+            !group.insert(*preview, owner, scene) &&
             group.items().size() == 1
         );
 
@@ -935,26 +936,41 @@ int main()
         // INVALID INTERACTIVE PREVIEW
         // =====================================================
 
-        const auto rejected =
-            slicer::render::prepareSupportFrame(
-                {},
-                &owner,
-                scene,
-                group,
-                preview,
-                std::nullopt,
-                true
-            );
+        const auto rejected = collect();
 
         record(
-            "Only interactive dragging displays a rejected draft",
+            "A rejected draft remains red without a committed ID",
             rejected.draws.size() == 2 &&
             rejected.draws.back().invalid &&
+            !rejected.draws.back().id &&
             !rejected.draws.front().invalid &&
             group.items().size() == 1
         );
 
         const auto originalPreview = preview;
+
+        preview.emplace(anchor, FixedBase{31, 0}, p);
+        const auto outside = slicer::render::prepareSupportFrame(
+            {}, &owner, scene, group, preview, id
+        );
+
+        record(
+            "An out-of-bounds foot stays editable without changing the saved mesh",
+            outside.draws.size() == 1 && outside.draws.front().invalid &&
+            !outside.draws.front().id && outside.bounds.maximum.x >= 33.0 &&
+            !preview->evaluate(owner, scene).ready() &&
+            group.items().size() == 1 && group.selected() == id
+        );
+
+        preview.emplace(anchor, FixedBase{10, 0}, p);
+        const auto blockedEdit = slicer::render::prepareSupportFrame(
+            {}, &owner, scene, group, preview, id
+        );
+        record(
+            "A blocked edit replaces the old draw only while previewing",
+            blockedEdit.draws.size() == 1 && blockedEdit.draws.front().invalid &&
+            !blockedEdit.draws.front().id && group.items().size() == 1
+        );
 
         preview.emplace(
             SupportAnchor::pick(
@@ -966,6 +982,12 @@ int main()
         );
 
         const auto both = collect();
+
+        record(
+            "Correcting the draft removes the warning without adding a support",
+            both.draws.size() == 2 && !both.draws.back().invalid &&
+            !both.draws.back().id && group.items().size() == 1
+        );
 
         preview = originalPreview;
 
@@ -988,7 +1010,7 @@ int main()
 
         record(
             "Edit preview replaces only the selected draw",
-            editing.draws.size() == 1 &&
+            editing.draws.size() == 1 && !editing.draws.front().invalid &&
             first.draws.size() == 1 &&
             editing.draws.front().mesh ==
                 first.draws.front().mesh &&
@@ -1013,6 +1035,16 @@ int main()
 
         const auto original = owner.transform().pose();
 
+        const auto showsConflict = [&]
+        {
+            const auto frame = collect();
+            return frame.draws.size() == 1 &&
+                   frame.draws.front().invalid &&
+                   frame.draws.front().id == id &&
+                   frame.draws.front().selected &&
+                   frame.pick(ray, std::nullopt) == id;
+        };
+
         auto pose = original;
 
         // Rotate an obstacle into the support while
@@ -1025,7 +1057,7 @@ int main()
 
         record(
             "A rotated obstacle blocks an unchanged support axis",
-            collect().draws.empty() &&
+            showsConflict() &&
             saved.approach(owner, scene) == Approach::Blocked &&
             group.selected() == id
         );
@@ -1039,8 +1071,8 @@ int main()
         owner.setPose(pose);
 
         record(
-            "An inverted contact hides the support without deletion",
-            collect().draws.empty() &&
+            "An inverted contact leaves the support visible and selectable",
+            showsConflict() &&
             saved.approach(owner, scene) == Approach::WrongSide &&
             group.items().size() == 1
         );
@@ -1055,7 +1087,7 @@ int main()
 
         record(
             "Translation can obstruct a support with a fixed base",
-            collect().draws.empty() &&
+            showsConflict() &&
             saved.approach(owner, scene) == Approach::Blocked
         );
 
@@ -1064,16 +1096,22 @@ int main()
         owner.setPose(original);
 
         record(
-            "Restoring the pose recovers the original support",
-            collect().draws.size() == 1 &&
+            "Restoring the pose clears the conflict",
+            collect().draws.size() == 1 && !collect().draws.front().invalid &&
             saved.approach(owner, scene) == Approach::Clear &&
             group.selected() == id
+        );
+
+        scene.applyPrintVolume({64, 64, 10});
+        record(
+            "Reduced height preserves the red support without validating it",
+            showsConflict() && !saved.evaluate(owner, scene).ready()
         );
 
         scene.clearPrintVolume();
 
         record(
-            "Invalid supports do not submit stale geometry",
+            "Missing print limits do not submit stale geometry",
             collect().draws.empty() &&
             group.items().size() == 1
         );
