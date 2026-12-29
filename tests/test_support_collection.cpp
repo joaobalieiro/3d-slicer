@@ -1327,6 +1327,34 @@ int main()
                body.bounds.minimum.z == 0 && body.bounds.maximum.z == 16;
     });
 
+    runner.run("All three presets are valid and retain the previous medium dimensions", [&]
+    {
+        const auto thin = supportPreset(SupportSize::Thin);
+        const auto mid = supportPreset(SupportSize::Medium);
+        const auto thick = supportPreset(SupportSize::Thick);
+        for (const auto& profile : {thin, mid, thick})
+        {
+            const Support s(pick(4, 6), ProjectedBase{}, profile);
+            const auto body = s.evaluate(object, scene);
+            if (!body.ready() || body.aboveContact() ||
+                s.clearance(object, scene) != Approach::Clear) return false;
+        }
+        return thin.shaftRadius < mid.shaftRadius && mid.shaftRadius < thick.shaftRadius &&
+               mid.footRadius == 1.8 && mid.shaftRadius == 0.55 && mid.tipRadius == 0.25;
+    });
+
+    runner.run("Above-contact warning uses the solid and never rejects a clear route", [&]
+    {
+        SupportCollection g;
+        const auto body = spatial.evaluate(owner, scene);
+        if (!body.aboveContact() || body.bounds.maximum.z != 16 ||
+            body.placement.axis->contact.z != 10) return false;
+        const auto id = g.insert(spatial, owner, scene);
+        return id && g.status(*id, owner, scene) == Approach::Clear &&
+               g.items().at(*id).evaluate(owner, scene).aboveContact() &&
+               g.check(spatial, owner, scene) == Approach::PeerHit;
+    });
+
     runner.run("Hidden roof still blocks a spatial support", [&]
     {
         const auto roof = layers(13);

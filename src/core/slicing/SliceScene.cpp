@@ -1,8 +1,10 @@
 #include "SliceScene.hpp"
+#include "BooleanRegions.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <map>
 #include <numeric>
 #include <set>
 #include <stdexcept>
@@ -105,7 +107,7 @@ namespace slicer::slicing
         using Diagnostics = std::vector<SliceDiagnostic>;
 
         std::shared_ptr<const geometry::Mesh> worldCopy(
-            const scene::ObjectState& object)
+            const scene::ObjectState& object, std::stop_token stop = {})
         {
             const scene::AffineMap map(object.transform());
             const auto& local = object.mesh();
@@ -116,10 +118,12 @@ namespace slicer::slicing
             // Only surfaceBounds(), never the full vertex box, drives the plan.
             for (const auto& vertex : local.vertices())
             {
+                if ((world->vertexCount() & 16383u) == 0 && stop.stop_requested()) return {};
                 world->addVertex(map.point(vertex));
             }
             for (const auto& face : local.faces())
             {
+                if ((world->faceCount() & 16383u) == 0 && stop.stop_requested()) return {};
                 const auto& v = face.indices;
                 world->addFace(v[0], v[1], v[2]);
             }
@@ -310,5 +314,177 @@ namespace slicer::slicing
             }
         }
         return finish();
+    }
+
+    namespace
+    {
+        // Use an interior chord instead of a centroid, which can fall in a hole.
+        // All boundaries of this connected material component participate.
+        std::optional<Point2> islandInterior(const std::vector<Segment2>& edges)
+        {
+            if (edges.empty()) return {};
+            double low = edges.front().from.y, high = low;
+            for (const auto& e : edges)
+            {
+                low = (std::min)(low, e.from.y);
+                high = (std::max)(high, e.from.y);
+            }
+            if (!(low < high)) return {};
+            const double mid = std::midpoint(low, high);
+            double a = low, b = high;
+            for (const auto& e : edges)
+            {
+                if (e.from.y <= mid) a = (std::max)(a, e.from.y);
+                else b = (std::min)(b, e.from.y);
+            }
+            // Avoid vertices on the ray and keep the chord near mid-height.
+            const double y = a < mid && mid < b ? mid : std::midpoint(a, b);
+            if (!(a < y && y < b)) return {};
+            std::vector<double> hits;
+            for (const auto& [p, q] : edges)
+            {
+                if ((p.y > y) == (q.y > y)) continue;
+                const double x = std::lerp(p.x, q.x, (y - p.y) / (q.y - p.y));
+                if (!std::isfinite(x)) return {};
+                hits.push_back(x);
+            }
+            if (hits.size() % 2) return {};
+            std::sort(hits.begin(), hits.end());
+            std::optional<Point2> best;
+            double width = 0;
+            for (std::size_t i = 1; i < hits.size(); i += 2)
+            {
+                const double x = std::midpoint(hits[i - 1], hits[i]);
+                const double span = hits[i] - hits[i - 1];
+                if (span > width && hits[i - 1] < x && x < hits[i])
+                {
+                    width = span;
+                    best = Point2{x, y};
+                }
+            }
+            return best;
+        }
+
+        void collectIslands(const scene::ObjectState& object, const BooleanOverlay& map,
+                            std::size_t layer, double previous, double z, IslandReport& out)
+        {
+            if (!map.graph.collapsed.empty())
+            {
+                ++out.unresolvedLayers;
+                return;
+            }
+
+            // Exactly the open-face criterion used by the layer support graph.
+            // Point and line contacts do not establish positive overlap.
+            std::vector<bool> covered(map.firstB);
+            for (std::size_t h = 0; h < map.left.size(); ++h)
+                if (map.left[h] == 3) covered.at(map.material.at(h)) = true;
+
+            std::map<std::size_t, std::vector<Segment2>> outlines;
+            const auto& graph = map.graph;
+            for (std::size_t h = 0; h < map.left.size(); ++h)
+            {
+                if (!(map.left[h] & 1) || (map.left[h ^ 1] & 1)) continue;
+                const auto id = map.material.at(h);
+                if (!covered.at(id))
+                    outlines[id].push_back({graph.vertices.at(graph.origin(h)),
+                                            graph.vertices.at(graph.origin(h ^ 1))});
+            }
+            for (const auto& entry : outlines)
+            {
+                const auto xy = islandInterior(entry.second);
+                if (xy)
+                {
+                    // Shoot from the preceding sample, never from below the whole
+                    // model. A lower shell must not steal an internal contact.
+                    const auto target = scene::SupportAnchor::pick(object, {
+                        {xy->x, xy->y, previous}, {0, 0, 1},
+                        std::nextafter(z - previous, (std::numeric_limits<double>::max)())
+                    });
+                    if (target)
+                    {
+                        const auto point = target->worldPoint(object);
+                        if (point && point->z > 0)
+                        {
+                            out.points.push_back({layer, *target, *point});
+                            continue;
+                        }
+                    }
+                }
+                ++out.unresolvedPoints;
+            }
+        }
+    }
+
+    IslandReport findMeshIslands(const scene::ObjectState& object,
+                                std::span<const SliceSolid> supports,
+                                double height, std::stop_token stop)
+    {
+        const auto bounds = object.surfaceBounds();
+        if (!bounds) throw std::invalid_argument("No model faces to inspect.");
+        const LayerPlan plan(bounds->maximum.z, height);
+        if (plan.status() != PlanStatus::Ready)
+            throw std::invalid_argument("Check layer height and model position above the bed.");
+
+        IslandReport out;
+        out.layers = plan.size();
+        const auto cancelled = [&]
+        {
+            out.points.clear();
+            out.cancelled = true;
+            return std::move(out);
+        };
+        if (stop.stop_requested()) return cancelled();
+        const SliceSolid part{{1}, worldCopy(object, stop), *bounds};
+        if (stop.stop_requested()) return cancelled();
+        SectionSweep sweep(part, plan);
+        std::vector<SectionSweep> cursors;
+        std::vector<RegionSet> feet;
+        cursors.reserve(supports.size());
+        feet.reserve(supports.size());
+        for (const auto& support : supports)
+        {
+            if (stop.stop_requested()) return cancelled();
+            cursors.emplace_back(support, plan);
+            feet.push_back(classifyRegions(sectionMesh(support, 0)));
+        }
+
+        auto lower = classifyRegions(bounds->minimum.z > 0
+            ? MeshSection{part.origin, 0} : sectionMesh(part, 0));
+        for (std::size_t k = 0; k < plan.size(); ++k)
+        {
+            if (stop.stop_requested()) return cancelled();
+            auto upper = classifyRegions(sweep.next());
+            if (!upper.area || !lower.area || std::any_of(feet.begin(), feet.end(),
+                    [](const auto& r) { return !r.area; }))
+            {
+                ++out.unresolvedLayers;
+            }
+            else if (*upper.area > 0)
+            {
+                try
+                {
+                    // Only part regions can create markers. Saved support material
+                    // counts as coverage only on the preceding plane.
+                    const auto map = projectRegionsXY(
+                        {std::span(&upper, 1)}, {std::span(&lower, 1), feet});
+                    collectIslands(object, map, k, lower.contours.section.z,
+                                   upper.contours.section.z, out);
+                }
+                catch (const std::logic_error&)
+                {
+                    ++out.unresolvedLayers;
+                }
+                catch (const std::overflow_error&)
+                {
+                    ++out.unresolvedLayers;
+                }
+            }
+            lower = std::move(upper);
+            if (k + 1 < plan.size())
+                for (std::size_t i = 0; i < feet.size(); ++i)
+                    feet[i] = classifyRegions(cursors[i].next());
+        }
+        return out;
     }
 }

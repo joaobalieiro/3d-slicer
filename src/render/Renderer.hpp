@@ -67,6 +67,7 @@ public:
      *
      * @param support Optional immutable support mesh in world mm.
      * @param invalid Draw a rejected preview in red.
+     * @param aboveContact Draw a nonblocking height warning in yellow.
      * @param cut Local plane for the model only, zero disables it.
      *
      * Draw the model first to discard expired buffers.
@@ -81,7 +82,8 @@ public:
         bool selected,
         const std::shared_ptr<const slicer::geometry::Mesh>& support = {},
         bool invalid = false,
-        std::array<float, 4> cut = {}
+        std::array<float, 4> cut = {},
+        bool aboveContact = false
     );
 
 private:

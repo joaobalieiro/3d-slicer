@@ -6,6 +6,10 @@
 
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDoubleSpinBox>
+#include <QSpinBox>
+#include <QThreadPool>
+#include <QTimer>
 #include <QFormLayout>
 #include <QKeySequence>
 #include <QLabel>
@@ -22,6 +26,11 @@
 #include <QVariant>
 #include <QVBoxLayout>
 
+#include <algorithm>
+#include <chrono>
+#include <future>
+#include <memory>
+#include <stop_token>
 #include <array>
 #include <cmath>
 #include <limits>
@@ -133,6 +142,62 @@ public:
             depth->setValue(500);
         });
 
+        sizes = new QComboBox;
+        sizes->addItems({"Thin", "Medium", "Thick", "Custom"});
+        sizes->setCurrentIndex(1);
+        sizes->setToolTip("Starting dimensions in mm. Edit any dimension for a custom profile.");
+        form->addRow("Support profile", sizes);
+
+        layerHeight = new QDoubleSpinBox;
+        layerHeight->setDecimals(3);
+        layerHeight->setRange(0.001, 100.0);
+        layerHeight->setSingleStep(0.01);
+        layerHeight->setValue(0.05);
+        layerHeight->setSuffix(" mm");
+        layerHeight->setKeyboardTracking(false);
+        form->addRow("Island check layer", layerHeight);
+
+        scan = new QPushButton("Show islands");
+        scan->setToolTip("Mark new model regions with no overlap on the preceding layer.");
+        form->addRow(scan);
+        islandText = new QLabel;
+        islandText->setWordWrap(true);
+        islandText->hide();
+        form->addRow(islandText);
+        islandNumber = new QSpinBox;
+        islandNumber->setPrefix("Island ");
+        islandNumber->setMinimum(1);
+        islandNumber->setKeyboardTracking(false);
+        islandNumber->hide();
+        useIsland = new QPushButton("Use island");
+        useIsland->hide();
+        form->addRow(islandNumber, useIsland);
+
+        islandTimer = new QTimer(this);
+        islandTimer->setInterval(60);
+        connect(islandTimer, &QTimer::timeout, this, [this] { receiveIslands(); });
+        connect(scan, &QPushButton::clicked, this, [this]
+        {
+            if (watching) clearIslands();
+            else startIslands();
+        });
+        connect(layerHeight, &QDoubleSpinBox::valueChanged, this, [this]
+        {
+            if (watching) startIslands();
+        });
+        connect(islandNumber, &QSpinBox::valueChanged, this, [this](int n)
+        {
+            highlightIsland(n - 1);
+        });
+        connect(useIsland, &QPushButton::clicked, this, [this]
+        {
+            chooseIsland(islandNumber->value() - 1);
+        });
+        connect(&v, &Viewport::islandPicked, this, [this](int index)
+        {
+            chooseIsland(index);
+        });
+
         const char* labels[]{
             "Foot radius",
             "Shaft radius",
@@ -166,12 +231,32 @@ public:
                 fields[i],
                 &QLineEdit::textEdited,
                 this,
-                [this]
+                [this, i]
                 {
+                    if (i < 8)
+                    {
+                        const QSignalBlocker block(sizes);
+                        sizes->setCurrentIndex(3);
+                    }
                     discard("Changed. Preview before saving.");
                 }
             );
         }
+
+        connect(sizes, &QComboBox::currentIndexChanged, this, [this](int index)
+        {
+            if (index < 0 || index >= 3) return;
+            using namespace slicer::scene;
+            const auto dimensions = supportPreset(static_cast<SupportSize>(index));
+            // Size does not change the base, the selected route or any joints.
+            writeDimensions(dimensions);
+            if (!v.m_supports.selected())
+            {
+                lastProfile = dimensions;
+                lastProfile.spatial = spatial->isChecked();
+            }
+            if (anchor) run(false);
+        });
 
         connect(
             fixed,
@@ -251,6 +336,14 @@ public:
 
         remove = new QPushButton("Delete support");
 
+        heightNotice = new QLabel;
+        heightNotice->setWordWrap(true);
+        heightNotice->setStyleSheet(
+            "QLabel { color: #262000; background: #ffe04a; padding: 7px; border-radius: 4px; }"
+        );
+        heightNotice->hide();
+        layout->addWidget(heightNotice);
+
         for (auto* button : {preview, save, cancel, remove})
         {
             layout->addWidget(button);
@@ -319,7 +412,21 @@ public:
             this,
             [this](const Anchor& target)
             {
+                // Preserve the user's current dimensions across a new surface pick.
+                std::array<QString, 8> dimensions;
+                for (std::size_t i = 0; i < dimensions.size(); ++i)
+                    dimensions[i] = fields[i]->text();
+                const int size = sizes->currentIndex();
+                const bool mode = spatial->isChecked();
                 load(std::nullopt);
+                {
+                    const QSignalBlocker holdSize(sizes);
+                    const QSignalBlocker holdMode(spatial);
+                    sizes->setCurrentIndex(size);
+                    spatial->setChecked(mode);
+                    for (std::size_t i = 0; i < dimensions.size(); ++i)
+                        fields[i]->setText(dimensions[i]);
+                }
                 v.m_node = 0;
                 if (v.m_objectSelected)
                 {
@@ -431,6 +538,7 @@ public:
             this,
             [this]
             {
+                clearIslands();
                 rebuild();
             }
         );
@@ -450,6 +558,11 @@ public:
             {
                 refreshPreview();
             }
+            else
+            {
+                savedHeightNotice();
+            }
+            updateIslandInputs();
         };
 
         connect(
@@ -471,6 +584,11 @@ public:
         rebuild();
     }
 
+    ~SupportPanel() override
+    {
+        islandStop.request_stop();
+    }
+
 private:
     /**
      * @brief Formats a finite millimeter value for decimal round trips.
@@ -482,16 +600,7 @@ private:
         return QLocale::c().toString(value, 'g', QLocale::FloatingPointShortest);
     }
 
-    Profile lastProfile{
-        1.8,
-        0.55,
-        0.25,
-        0.35,
-        0.65,
-        0.75,
-        0.25,
-        24
-    };
+    Profile lastProfile = slicer::scene::supportPreset(slicer::scene::SupportSize::Medium);
 
     Viewport& v;
     QTabWidget* tabs;
@@ -511,6 +620,190 @@ private:
 
     std::optional<Anchor> anchor;
 
+    using Solid = slicer::slicing::SliceSolid;
+    using Report = slicer::slicing::IslandReport;
+    QComboBox* sizes;
+    QLabel* heightNotice;
+    QPushButton* scan;
+    QDoubleSpinBox* layerHeight;
+    QSpinBox* islandNumber;
+    QPushButton* useIsland;
+    QLabel* islandText;
+    QTimer* islandTimer;
+    QString islandSummary;
+    bool watching = false;
+    std::stop_source islandStop;
+    std::future<Report> islandJob;
+    slicer::math::Matrix4 islandPose;
+    std::vector<Solid> savedBodies;
+
+    void clearIslands(const QString& reason = {})
+    {
+        watching = false;
+        islandStop.request_stop();
+        islandTimer->stop();
+        islandJob = {};
+        savedBodies.clear();
+        v.m_islands.clear();
+        v.m_islandIndex = -1;
+        v.projectIslands();
+        v.update();
+        scan->setText("Show islands");
+        islandText->setText(reason);
+        islandText->setVisible(!reason.isEmpty());
+        islandNumber->hide();
+        useIsland->hide();
+    }
+
+    // Read support caches only on the GUI thread. Never include a draft.
+    std::vector<Solid> coverage() const
+    {
+        using namespace slicer::scene;
+        std::vector<Solid> solids;
+        for (const auto& [id, item] : v.m_supports.items())
+        {
+            if (v.m_supports.status(id, *v.m_object, v.m_scene) != Support::Approach::Clear)
+                continue;
+            const auto body = item.evaluate(*v.m_object, v.m_scene);
+            if (body.ready()) solids.push_back({{1, id}, body.mesh, body.bounds});
+        }
+        return solids;
+    }
+
+    void startIslands()
+    {
+        clearIslands();
+        if (!v.m_object || !v.m_model)
+            return clearIslands("Open a model to inspect islands.");
+        try
+        {
+            watching = true;
+            islandPose = v.m_object->transform().modelMatrix();
+            savedBodies = coverage();
+            islandStop = std::stop_source{};
+            // The shared model owns the mesh borrowed by the pose snapshot.
+            // Neither the panel nor any other widget is captured by this task.
+            auto task = std::make_shared<std::packaged_task<Report()>>(
+                [model = v.m_model, object = *v.m_object, bodies = savedBodies,
+                 height = layerHeight->value(), stop = islandStop.get_token()]
+                {
+                    (void)model;
+                    return slicer::slicing::findMeshIslands(object, bodies, height, stop);
+                }
+            );
+            islandJob = task->get_future();
+            QThreadPool::globalInstance()->start([task] { (*task)(); });
+            scan->setText("Cancel island check");
+            islandText->setText("Comparing layers from the build plate...");
+            islandText->show();
+            islandTimer->start();
+        }
+        catch (const std::exception& e)
+        {
+            clearIslands(QString::fromUtf8(e.what()));
+        }
+    }
+
+    void updateIslandInputs()
+    {
+        if (!watching) return;
+        if (!v.m_object || islandPose.elements() != v.m_object->transform().modelMatrix().elements())
+            return clearIslands("Pose changed. Run Show islands again.");
+        const auto now = coverage();
+        const auto same = [](const Solid& a, const Solid& b)
+        {
+            return a.origin == b.origin && a.mesh == b.mesh;
+        };
+        if (!std::equal(now.begin(), now.end(), savedBodies.begin(), savedBodies.end(), same))
+            startIslands();
+    }
+
+    void receiveIslands()
+    {
+        if (!watching || !islandJob.valid() ||
+            islandJob.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+            return;
+        islandTimer->stop();
+        try
+        {
+            auto result = islandJob.get();
+            if (result.cancelled) return clearIslands();
+            if (result.points.size() > static_cast<std::size_t>((std::numeric_limits<int>::max)()))
+                return clearIslands("Too many contacts to display.");
+            v.m_islands = std::move(result.points);
+            scan->setText("Hide islands");
+            islandSummary = QString("%1 new island(s) across %2 sampled layers.")
+                .arg(static_cast<qulonglong>(v.m_islands.size()))
+                .arg(static_cast<qulonglong>(result.layers));
+            if (result.unresolvedLayers || result.unresolvedPoints)
+            {
+                islandSummary += QString(" Partial check. Unresolved transitions: %1. Unbound contacts: %2.")
+                    .arg(static_cast<qulonglong>(result.unresolvedLayers))
+                    .arg(static_cast<qulonglong>(result.unresolvedPoints));
+            }
+            islandText->setText(islandSummary);
+            if (!v.m_islands.empty())
+            {
+                const QSignalBlocker block(islandNumber);
+                islandNumber->setRange(1, static_cast<int>(v.m_islands.size()));
+                islandNumber->setValue(1);
+                islandNumber->show();
+                useIsland->show();
+                highlightIsland(0);
+            }
+        }
+        catch (const std::exception& e)
+        {
+            clearIslands(QString::fromUtf8(e.what()));
+        }
+    }
+
+    void highlightIsland(int index)
+    {
+        if (index < 0 || static_cast<std::size_t>(index) >= v.m_islands.size()) return;
+        v.m_islandIndex = index;
+        const auto& marker = v.m_islands[index];
+        islandText->setText(islandSummary +
+            QString(" Layer %1, Z %2 mm. Click a cyan point or use the selected island.")
+                .arg(static_cast<qulonglong>(marker.layer + 1))
+                .arg(marker.point.z, 0, 'f', 3));
+        v.projectIslands();
+        v.update();
+    }
+
+    void chooseIsland(int index)
+    {
+        if (index < 0 || static_cast<std::size_t>(index) >= v.m_islands.size()) return;
+        const auto target = v.m_islands[index].anchor;
+        islandNumber->setValue(index + 1);
+        emit v.supportPicked(target);
+    }
+
+    void showHeightNotice(const slicer::scene::Support& item, bool clear)
+    {
+        heightNotice->hide();
+        if (!clear || !v.m_object) return;
+        const auto body = item.evaluate(*v.m_object, v.m_scene);
+        if (!body.aboveContact()) return;
+        heightNotice->setText(
+            QString("Warning: the support reaches Z %1 mm, above its contact at Z %2 mm. "
+                    "The higher section prints later. The contact may be unsupported when it forms. "
+                    "You can still save this support.")
+                .arg(millimeters(body.bounds.maximum.z))
+                .arg(millimeters(body.placement.axis->contact.z)));
+        heightNotice->show();
+    }
+
+    void savedHeightNotice()
+    {
+        const auto id = v.m_supports.selected();
+        heightNotice->hide();
+        if (id && v.m_object)
+            showHeightNotice(v.m_supports.items().at(*id),
+                v.m_supports.status(*id, *v.m_object, v.m_scene) ==
+                    slicer::scene::Support::Approach::Clear);
+    }
+
     /**
      * @brief Discards only the temporary geometry.
      * @param text Status message displayed to the user.
@@ -518,6 +811,7 @@ private:
     void discard(const QString& text)
     {
         v.m_supportPreview.reset();
+        heightNotice->hide();
 
         save->setEnabled(false);
 
@@ -547,6 +841,25 @@ private:
             lines.join('\n')
         );
 
+        writeDimensions(p);
+        const QSignalBlocker block(sizes);
+        int index = 3;
+        for (int i = 0; i < 3; ++i)
+        {
+            using namespace slicer::scene;
+            const auto preset = supportPreset(static_cast<SupportSize>(i));
+            if (p.footRadius == preset.footRadius && p.shaftRadius == preset.shaftRadius &&
+                p.tipRadius == preset.tipRadius && p.footHeight == preset.footHeight &&
+                p.footTaperHeight == preset.footTaperHeight &&
+                p.tipTaperHeight == preset.tipTaperHeight &&
+                p.tipHeight == preset.tipHeight && p.segments == preset.segments)
+                index = i;
+        }
+        sizes->setCurrentIndex(index);
+    }
+
+    void writeDimensions(const Profile& p)
+    {
         const double values[]{
             p.footRadius,
             p.shaftRadius,
@@ -617,8 +930,8 @@ private:
         }
 
         load(v.m_supports.selected());
-
         refreshStatus();
+        updateIslandInputs();
     }
 
     /**
@@ -679,6 +992,11 @@ private:
                 {
                     label += " - invalid";
                 }
+            }
+
+            else if (entry.second.evaluate(*v.m_object, v.m_scene).aboveContact())
+            {
+                label += " - above contact";
             }
 
             // Preserve the selected item and avoid
@@ -772,6 +1090,7 @@ private:
 
         synchronizeEditor(v.m_supports.items().at(*id));
         discard("Selected. Preview changes before applying.");
+        savedHeightNotice();
     }
 
     /// Programmatic field updates must not trigger the manual-edit discard slots.
@@ -813,6 +1132,7 @@ private:
             draft, *v.m_object, v.m_scene, v.m_supports.selected()
         );
         save->setEnabled(!v.m_grab && path == Path::Clear);
+        showHeightNotice(draft, path == Path::Clear);
 
         QString reason;
         switch (path)

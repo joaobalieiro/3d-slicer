@@ -17,6 +17,7 @@
 #include "scene/PoseHistory.hpp"
 #include "scene/SceneState.hpp"
 #include "scene/SupportCollection.hpp"
+#include "slicing/SliceScene.hpp"
 #include "TransformGizmo.hpp"
 
 class Renderer;
@@ -177,6 +178,9 @@ public:
 
     /** @brief Synchronizes a pending support edit without changing history. */
     Q_SIGNAL void supportPreviewChanged();
+
+    /** @brief Select one detected contact without inserting a support. */
+    Q_SIGNAL void islandPicked(int index);
 
     /**
      * @brief Refreshes the support editor after
@@ -701,6 +705,10 @@ private:
      */
     void moveSupport(QPointF point);
 
+    std::vector<slicer::slicing::MeshIsland> m_islands;
+    int m_islandIndex = -1;
+    void projectIslands();
+
     slicer::scene::SupportCollection m_supports;
 
     // Temporary geometry independent of committed supports.
@@ -708,7 +716,8 @@ private:
 
     // The original indexed mesh remains available
     // independently of the OpenGL context lifecycle.
-    std::unique_ptr<const slicer::io::ImportedModel> m_model;
+    // The island worker may finish after this viewport replaces its model.
+    std::shared_ptr<const slicer::io::ImportedModel> m_model;
 
     // The object state borrows the original mesh.
     // Declaration order ensures that the borrowing state

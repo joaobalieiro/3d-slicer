@@ -11,6 +11,7 @@ uniform samplerBuffer uFaceNormals;
 uniform bool uRgbNormals;
 uniform mat3 uNormalMatrix;
 uniform bool uInvalid;
+uniform bool uAboveContact;
 
 out vec4 fragColor;
 
@@ -86,9 +87,11 @@ void main()
         ambientStrength + diffuseStrength * diffuse;
 
     // Keep the red channel fully lit even on backlit conflicts.
-    vec3 color = (uSupport && uInvalid)
-        ? vec3(1.0, 0.015 + 0.065 * diffuse, 0.02 + 0.03 * diffuse)
-        : baseColor * intensity;
+    vec3 color = baseColor * intensity;
+    if (uSupport && uInvalid)
+        color = vec3(1.0, 0.015 + 0.065 * diffuse, 0.02 + 0.03 * diffuse);
+    else if (uSupport && uAboveContact)
+        color = vec3(1.0, 0.83 + 0.15 * diffuse, 0.035);
 
     fragColor = vec4(color, 1.0);
 }

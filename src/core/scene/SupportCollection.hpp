@@ -1,5 +1,8 @@
 #pragma once
 
+#include <algorithm>
+#include <cmath>
+#include <limits>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -53,6 +56,17 @@ namespace slicer::scene
             return placement.ready() &&
                    status == BodyStatus::Ready &&
                    mesh;
+        }
+
+        /// Compare the entire solid, including elbows and slanted rings,
+        /// with the mesh contact in world mm. This is advisory only.
+        [[nodiscard]] bool aboveContact() const noexcept
+        {
+            if (!ready() || !placement.axis) return false;
+            const double top = bounds.maximum.z;
+            const double contact = placement.axis->contact.z;
+            const double scale = (std::max)({1.0, std::abs(top), std::abs(contact)});
+            return top - contact > 32 * std::numeric_limits<double>::epsilon() * scale;
         }
     };
 

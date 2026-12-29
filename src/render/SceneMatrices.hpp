@@ -57,6 +57,7 @@ namespace slicer::render
             scene::SupportId id{};
 
             bool invalid{};
+            bool aboveContact{};
         };
 
         geometry::AABB bounds;
@@ -217,11 +218,10 @@ namespace slicer::render
             {
                 frame.bounds.include(bounds.minimum);
                 frame.bounds.include(bounds.maximum);
+                const bool invalid = supports.status(id, *object, scene) != Path::Clear;
                 frame.draws.push_back({
-                    mesh,
-                    supports.selected() == id,
-                    id,
-                    supports.status(id, *object, scene) != Path::Clear
+                    mesh, supports.selected() == id, id, invalid,
+                    !invalid && item.evaluate(*object, scene).aboveContact()
                 });
             }
         }
@@ -231,11 +231,11 @@ namespace slicer::render
         {
             frame.bounds.include(draftBounds.minimum);
             frame.bounds.include(draftBounds.maximum);
+            const bool invalid =
+                supports.check(*preview, *object, scene, replacing) != Path::Clear;
             frame.draws.push_back({
-                draft,
-                false,
-                0,
-                supports.check(*preview, *object, scene, replacing) != Path::Clear
+                draft, false, 0, invalid,
+                !invalid && preview->evaluate(*object, scene).aboveContact()
             });
         }
 

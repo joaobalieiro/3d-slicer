@@ -39,7 +39,8 @@ void Renderer::renderMesh(
     bool selected,
     const std::shared_ptr<const slicer::geometry::Mesh>& support,
     bool invalid,
-    std::array<float, 4> cut
+    std::array<float, 4> cut,
+    bool aboveContact
 )
 {
     Buffers* buffers = nullptr;
@@ -123,6 +124,8 @@ void Renderer::renderMesh(
         "uInvalid",
         invalid ? 1 : 0
     );
+
+    m_shaderProgram.setUniformValue("uAboveContact", aboveContact ? 1 : 0);
 
     gl.glUniform4fv(m_shaderProgram.uniformLocation("uCut"), 1, cut.data());
 

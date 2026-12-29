@@ -1517,6 +1517,19 @@ void Viewport::mousePressEvent(QMouseEvent* event)
     {
         setFocus(Qt::MouseFocusReason);
 
+        if (!m_islands.empty() && m_transformGizmo &&
+            (event->modifiers() == Qt::NoModifier || event->modifiers() == Qt::ShiftModifier))
+        {
+            projectIslands();
+            const int marker = m_transformGizmo->islandAt(event->position());
+            if (marker >= 0)
+            {
+                emit islandPicked(marker);
+                event->accept();
+                return;
+            }
+        }
+
         // Shift-click requests a temporary support preview
         // without starting a transformation gesture.
         if (event->modifiers() == Qt::ShiftModifier)
@@ -1684,6 +1697,11 @@ void Viewport::replaceModel(
         );
     }
 
+    // Allocate the shared lifetime token before swapping the current scene.
+    std::shared_ptr<const slicer::io::ImportedModel> candidateModel(
+        std::move(candidate->model)
+    );
+
     // =========================================================
     // COMMIT MODEL REPLACEMENT
     // =========================================================
@@ -1699,7 +1717,7 @@ void Viewport::replaceModel(
     // Release the previous object state before replacing
     // the model that owns its referenced mesh.
     //
-    // Moving the unique_ptr preserves the address of
+    // Moving the owner preserves the address of
     // the candidate mesh and its internal containers.
     // Discard interaction state associated with the
     // previous object before committing its replacement.
@@ -1707,7 +1725,9 @@ void Viewport::replaceModel(
 
     m_object = std::move(candidateObject);
 
-    m_model = std::move(candidate->model);
+    m_model = std::move(candidateModel);
+    m_islands.clear();
+    m_islandIndex = -1;
 
     // Invalidate geometry associated with the previous
     // object only after successful model replacement.
@@ -1952,6 +1972,32 @@ void Viewport::initializeGL()
     }
 }
 
+void Viewport::projectIslands()
+{
+    if (!m_transformGizmo) return;
+    std::vector<QPointF> points;
+    if (!m_islands.empty() && m_object)
+    {
+        const auto view = m_camera.viewMatrix();
+        const double f = 0.5 * height() / std::tan(m_camera.verticalFovRadians() / 2);
+        points.reserve(m_islands.size());
+        for (const auto& marker : m_islands)
+        {
+            const auto p = slicer::math::transformPoint(view, marker.point);
+            QPointF pixel(-100, -100);
+            if (p.z < -1e-9)
+            {
+                const double x = width()*0.5 - f*p.x/p.z;
+                const double y = height()*0.5 + f*p.y/p.z;
+                if (x >= -10 && y >= -10 && x <= width()+10 && y <= height()+10)
+                    pixel = QPointF(x, y);
+            }
+            points.push_back(pixel);
+        }
+    }
+    m_transformGizmo->setIslands(std::move(points), m_islandIndex);
+}
+
 void Viewport::paintGL()
 {
     // =========================================================
@@ -1964,6 +2010,7 @@ void Viewport::paintGL()
     //
     // Only selected, renderable objects expose their
     // transformation controls.
+    projectIslands();
     if (m_transformGizmo && !syncSupport())
     {
         const bool gizmoVisible =
@@ -2136,7 +2183,9 @@ void Viewport::paintGL()
                         matrices.world,
                         draw.selected,
                         draw.mesh,
-                        draw.invalid
+                        draw.invalid,
+                        {},
+                        draw.aboveContact
                     );
                 }
                 catch (const std::exception& error)

@@ -627,6 +627,32 @@ public:
         setHighlightedAxis(std::nullopt);
     }
 
+    /// Screen coordinates in logical pixels. Markers also work with no selection.
+    void setIslands(std::vector<QPointF> points, int highlighted)
+    {
+        if (m_islands == points && m_highlightedIsland == highlighted) return;
+        m_islands = std::move(points);
+        m_highlightedIsland = highlighted;
+        update();
+    }
+
+    [[nodiscard]] int islandAt(QPointF p) const
+    {
+        double best = 81.0;
+        int hit = -1;
+        for (std::size_t i = 0; i < m_islands.size(); ++i)
+        {
+            const auto d = p - m_islands[i];
+            const double d2 = QPointF::dotProduct(d, d);
+            if (d2 < best)
+            {
+                hit = static_cast<int>(i);
+                best = d2;
+            }
+        }
+        return hit;
+    }
+
     /**
      * @brief Finds the nearest projected support control point.
      *
@@ -681,7 +707,7 @@ protected:
      */
     void paintEvent(QPaintEvent*) override
     {
-        if (!m_frame)
+        if (!m_frame && m_islands.empty())
         {
             return;
         }
@@ -697,6 +723,29 @@ protected:
             QPainter::TextAntialiasing,
             true
         );
+
+        if (!m_islands.empty())
+        {
+            painter.save();
+            for (const auto& p : m_islands)
+            {
+                if (!rect().adjusted(-8,-8,8,8).contains(p.toPoint())) continue;
+                painter.setPen(QPen(QColor(4, 26, 38), 2));
+                painter.setBrush(QColor(20, 235, 255));
+                painter.drawEllipse(p, 6, 6);
+                painter.setPen(QPen(QColor(4, 26, 38), 3));
+                painter.drawPoint(p);
+            }
+            if (m_highlightedIsland >= 0 &&
+                static_cast<std::size_t>(m_highlightedIsland) < m_islands.size())
+            {
+                painter.setBrush(Qt::NoBrush);
+                painter.setPen(QPen(Qt::white, 2));
+                painter.drawEllipse(m_islands[m_highlightedIsland], 10, 10);
+            }
+            painter.restore();
+        }
+        if (!m_frame) return;
 
         const auto& frame = *m_frame;
 
@@ -814,6 +863,9 @@ private:
     // =========================================================
     // VISUAL CONFIGURATION
     // =========================================================
+
+    std::vector<QPointF> m_islands;
+    int m_highlightedIsland = -1;
 
     std::vector<QPointF> m_nodes;
 

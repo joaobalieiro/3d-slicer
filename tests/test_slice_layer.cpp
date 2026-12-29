@@ -1508,5 +1508,106 @@ int main()
                f.reason == StackFailure::Reason::InvalidSection && f.layer == 6;
     });
 
+    run.run("A bed footprint is not a new island", []
+    {
+        const auto solid = box({1});
+        const ObjectState obj(*solid.mesh, solid.bounds);
+        const auto r = findMeshIslands(obj, {}, 0.5);
+        return r.layers == 20 && r.points.empty() && !r.unresolvedLayers;
+    });
+
+    run.run("Only the start of an elevated region produces a surface contact", []
+    {
+        const auto solid = box({1}, 0, 0, 4.1);
+        ObjectState obj(*solid.mesh, solid.bounds);
+        auto pose = obj.transform().pose();
+        pose.translation = {7, -3, 1};
+        obj.setPose(pose);
+        const auto r = findMeshIslands(obj, {}, 0.5);
+        if (r.points.size() != 1 || r.unresolvedLayers || r.unresolvedPoints) return false;
+        const auto& point = r.points[0];
+        const auto bound = point.anchor.worldPoint(obj);
+        return point.layer == 10 && bound && std::abs(bound->z - 5.1) < 1e-9 &&
+               std::abs(point.point.x - 7) < 1e-9 && point.anchor.worldNormal(obj)->z < 0;
+    });
+
+    run.run("An island in the first interval is compared with the bed section", []
+    {
+        const auto solid = box({1}, 0, 0, 0.01, 1);
+        const ObjectState obj(*solid.mesh, solid.bounds);
+        const auto r = findMeshIslands(obj, {}, 0.05);
+        return r.points.size() == 1 && r.points.front().layer == 0;
+    });
+
+    run.run("Two separate islands, one saved support and no repeated floating markers", []
+    {
+        geometry::Mesh mesh;
+        for (double x : {-9.0, 9.0})
+        {
+            const auto solid = box({1}, x, 0, 6, 4);
+            const auto base = mesh.vertexCount();
+            for (const auto& v : solid.mesh->vertices()) mesh.addVertex(v);
+            for (const auto& face : solid.mesh->faces())
+            {
+                const auto [a,b,c] = face.indices;
+                mesh.addFace(base+a, base+b, base+c);
+            }
+        }
+        const ObjectState obj(mesh, geometry::boundingBox(mesh).value());
+        const auto initial = findMeshIslands(obj, {}, 0.5);
+        if (initial.points.size() != 2) return false;
+        SceneState scene;
+        scene.applyPrintVolume({64,64,40});
+        const Support s(initial.points.front().anchor, ProjectedBase{},
+                        supportPreset(SupportSize::Medium));
+        const auto body = s.evaluate(obj, scene);
+        if (!body.ready() || s.clearance(obj, scene) != Support::Approach::Clear) return false;
+        const SliceSolid solid{{1,1}, body.mesh, body.bounds};
+        const auto r = findMeshIslands(obj, std::span(&solid, 1), 0.5);
+        return !r.unresolvedLayers && r.points.size() == 1 &&
+               r.points[0].point.x * initial.points[0].point.x < 0;
+    });
+
+    run.run("A hole cannot receive the representative island marker", []
+    {
+        geometry::Mesh mesh;
+        for (double scale : {1.0, 0.5})
+        {
+            const auto solid = box({1}, 0, 0, 4, 3);
+            const auto base = mesh.vertexCount();
+            for (const auto& v : solid.mesh->vertices())
+                mesh.addVertex({scale*v.x, scale*v.y, v.z});
+            for (const auto& face : solid.mesh->faces())
+            {
+                const auto [a,b,c] = face.indices;
+                if (!base) mesh.addFace(a,b,c);
+                else mesh.addFace(base+a, base+c, base+b);
+            }
+        }
+        const ObjectState obj(mesh, geometry::boundingBox(mesh).value());
+        const auto r = findMeshIslands(obj, {}, 0.5);
+        if (r.points.size() != 1) return false;
+        const auto& q = r.points.front().point;
+        return std::abs(q.x) > 2.5 && std::abs(q.x) < 5 && q.z == 4;
+    });
+
+    run.run("Unresolved input is not counted as an empty lower layer", []
+    {
+        const auto solid = box({1}, 0, 0, 2, 5, true);
+        const ObjectState obj(*solid.mesh, solid.bounds);
+        const auto r = findMeshIslands(obj, {}, 0.5);
+        return r.unresolvedLayers > 0 && r.points.empty();
+    });
+
+    run.run("A cancelled scan publishes no contacts", []
+    {
+        const auto solid = box({1}, 0, 0, 6, 4);
+        const ObjectState obj(*solid.mesh, solid.bounds);
+        std::stop_source stop;
+        stop.request_stop();
+        const auto r = findMeshIslands(obj, {}, 0.05, stop.get_token());
+        return r.cancelled && r.points.empty();
+    });
+
     return run.finish();
 }

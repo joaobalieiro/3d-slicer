@@ -165,6 +165,22 @@ namespace slicer::scene
         }
     };
 
+    /// Starting dimensions in mm. Manual profiles need no preset identifier.
+    enum class SupportSize { Thin, Medium, Thick };
+
+    [[nodiscard]] inline SupportProfile supportPreset(SupportSize size)
+    {
+        switch (size)
+        {
+        case SupportSize::Thin:
+            return {1.20, 0.35, 0.15, 0.30, 0.50, 0.60, 0.20, 24};
+        case SupportSize::Thick:
+            return {2.40, 0.80, 0.40, 0.45, 0.85, 1.00, 0.35, 24};
+        default:
+            return {1.80, 0.55, 0.25, 0.35, 0.65, 0.75, 0.25, 24};
+        }
+    }
+
     /**
      * @brief Builds a spatial sweep with two additional elbows.
      * @param axis Validated world endpoints in mm.

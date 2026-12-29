@@ -5,6 +5,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <stop_token>
 #include <variant>
 #include <vector>
 
@@ -178,4 +179,37 @@ namespace slicer::slicing
         double height,
         std::uint64_t revision
     );
+
+    struct MeshIsland
+    {
+        std::size_t layer; ///< First unsupported sample, zero-based.
+        scene::SupportAnchor anchor;
+        math::Vector3 point; ///< Actual entry on the original surface in world mm.
+    };
+
+    struct IslandReport
+    {
+        std::vector<MeshIsland> points;
+        std::size_t layers = 0;
+        std::size_t unresolvedLayers = 0;
+        std::size_t unresolvedPoints = 0;
+        bool cancelled = false;
+    };
+
+    /**
+     * @brief Find newly unsupported mesh regions by direct XY overlap.
+     * @param object Pose snapshot. Its immutable mesh must remain alive.
+     * @param supports Valid committed support bodies in world mm.
+     * @param height Layer thickness in mm, measured from the bed at Z = 0.
+     * @param stop Cancellation checked between sections.
+     * @return One bound contact per resolved island. Incomplete pairs are
+     *         counted separately and never treated as empty layers.
+     * Only two adjacent planes and the face schedules are retained.
+     * This inspection does not measure strength or certify accessibility.
+     */
+    [[nodiscard]] IslandReport findMeshIslands(
+        const scene::ObjectState& object,
+        std::span<const SliceSolid> supports,
+        double height,
+        std::stop_token stop = {});
 }
